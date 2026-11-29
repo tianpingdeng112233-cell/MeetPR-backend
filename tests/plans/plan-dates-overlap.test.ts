@@ -16,7 +16,9 @@ function date(n: number) {
   return utcDateOnly(d);
 }
 beforeEach(async () => {
-  ctx = await makeContext(undefined, { config: { COACH_PLAN_SHIFT_ENABLED: true } });
+  ctx = await makeContext(undefined, {
+    config: { COACH_PLAN_SHIFT_ENABLED: true, PLAN_REST_DAYS_ENABLED: true },
+  });
 });
 afterEach(async () => {
   await ctx.db.destroy();
@@ -34,8 +36,99 @@ async function seed(
     .execute();
   return p;
 }
+it.each(['implicit', 'explicit', 'placeholder'] as const)(
+  'publishes the next cycle on the previous cycle’s final %s rest day',
+  async (kind) => {
+    const old = await seed(0, 41);
+    if (kind !== 'implicit') {
+      await ctx.db
+        .insertInto('plan_days')
+        .values({
+          plan_id: old.planId,
+          week_number: 6,
+          day_of_week: 7,
+          is_rest: kind === 'explicit',
+          is_placeholder: kind === 'placeholder',
+        })
+        .execute();
+    }
+    const next = await seed(41, 124, 'draft');
+    const published = await request(ctx.app)
+      .post(`/plans/${next.planId}/publish?allow_empty_training_days=true`)
+      .set(auth(ctx.coachToken));
+    expect(published.status, JSON.stringify(published.body)).toBe(200);
+  },
+);
+
+it('keeps a shared boundary free for an empty slot but rejects scheduling a workout there later', async () => {
+  const old = await seed(0, 27);
+  const next = await seed(27, 54);
+  const rest = await ctx.db
+    .insertInto('plan_days')
+    .values({ plan_id: old.planId, week_number: 4, day_of_week: 7, is_rest: true })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const batch = () =>
+    request(ctx.app)
+      .post(`/plans/${old.planId}/days/batch?allow_empty_training_days=true`)
+      .set(auth(ctx.coachToken));
+  const empty = await batch().send({ day_types: [{ day_id: rest.id, is_rest: false }] });
+  expect(empty.status, JSON.stringify(empty.body)).toBe(200);
+  const filled = await batch().send({
+    delete_day_ids: [rest.id],
+    upsert_days: [
+      {
+        week_number: 4,
+        day_of_week: 7,
+        sort_order: 0,
+        exercises: [
+          {
+            exercise_id: ids.exercise,
+            is_main_lift: true,
+            sort_order: 0,
+            sets: [
+              {
+                set_number: 1,
+                target_reps: 5,
+                intensity_mode: 'weight',
+                target_value: '100',
+                set_type: 'working',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  expect(filled.status).toBe(409);
+  expect(filled.body).toMatchObject({
+    error: 'PLAN_DATES_OVERLAP',
+    conflicts: [{ id: next.planId }],
+  });
+});
+
+it('rejects shifting a workout onto an already shared boundary', async () => {
+  const old = await seed(0, 27);
+  const next = await seed(27, 54);
+  const shifted = await request(ctx.app)
+    .post(`/plans/${old.planId}/shift`)
+    .set(auth(ctx.coachToken))
+    .send({ anchor_date: date(0), offset_days: 27 });
+  expect(shifted.status).toBe(409);
+  expect(shifted.body).toMatchObject({
+    error: 'PLAN_DATES_OVERLAP',
+    required_shift_days: 1,
+    conflicts: [{ id: next.planId }],
+  });
+});
+
 it('rejects publishing an overlapping draft and publishes a disjoint draft', async () => {
   const old = await seed(0, 27);
+  await ctx.db
+    .updateTable('plan_days')
+    .set({ week_number: 4, day_of_week: 7 })
+    .where('id', '=', old.dayId)
+    .execute();
   const next = await seed(27, 54, 'draft');
   const conflict = await request(ctx.app)
     .post(`/plans/${next.planId}/publish`)
@@ -56,13 +149,29 @@ it('rejects publishing an overlapping draft and publishes a disjoint draft', asy
   ).toBe(200);
 });
 
+it('keeps date-order validation for a batch edit with an empty effective range', async () => {
+  const old = await seed(0, 27);
+  await seed(29, 56);
+  const shifted = await request(ctx.app)
+    .post(`/plans/${old.planId}/shift`)
+    .set(auth(ctx.coachToken))
+    .send({ anchor_date: date(0), offset_days: 1 });
+  expect(shifted.status).toBe(201);
+  const invalid = await request(ctx.app)
+    .post(`/plans/${old.planId}/days/batch`)
+    .set(auth(ctx.coachToken))
+    .send({ plan_patch: { start_date: date(31) } });
+  expect(invalid.status).toBe(400);
+  expect(invalid.body.error).toBe('VALIDATION_ERROR');
+});
+
 it('rejects moving a published start into its predecessor and accepts a disjoint start', async () => {
   await seed(0, 27);
   const next = await seed(28, 55);
   const bad = await request(ctx.app)
     .patch(`/plans/${next.planId}`)
     .set(auth(ctx.coachToken))
-    .send({ start_date: date(27) });
+    .send({ start_date: date(26) });
   expect(bad.status).toBe(409);
   expect(bad.body.error).toBe('PLAN_DATES_OVERLAP');
   const good = await request(ctx.app)
