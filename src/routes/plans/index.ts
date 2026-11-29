@@ -2270,6 +2270,17 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               sort_order: day.sort_order,
             })),
         ];
+        if (body.data.plan_patch) {
+          const mergedStartDate = normalizeDateOnly(
+            body.data.plan_patch.start_date ?? currentPlan.start_date,
+          );
+          const mergedEndDate = normalizeDateOnly(
+            body.data.plan_patch.end_date ?? currentPlan.end_date,
+          );
+          if (mergedEndDate < mergedStartDate) {
+            return { type: 'invalid-date-order' } as const;
+          }
+        }
         assertPlanDates(
           calendar,
           {
@@ -2281,16 +2292,6 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         );
 
         if (body.data.plan_patch) {
-          const mergedStartDate = normalizeDateOnly(
-            body.data.plan_patch.start_date ?? currentPlan.start_date,
-          );
-          const mergedEndDate = normalizeDateOnly(
-            body.data.plan_patch.end_date ?? currentPlan.end_date,
-          );
-          if (mergedEndDate < mergedStartDate) {
-            return { type: 'invalid-date-order' } as const;
-          }
-
           const patch: Record<string, unknown> = { updated_at: nextUpdatedAt };
           if (body.data.plan_patch.name !== undefined) patch.name = body.data.plan_patch.name;
           if (body.data.plan_patch.start_date !== undefined) {

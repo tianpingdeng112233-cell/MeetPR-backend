@@ -13,7 +13,8 @@ interface Range {
   end_date: string;
 }
 interface CalendarRange extends Range {
-  endsOnRestDay: boolean;
+  occupiedStart: string;
+  occupiedEnd: string;
 }
 interface CalendarChange {
   plan: Plan;
@@ -33,31 +34,27 @@ function range(
     days.filter((day) => !day.is_rest && !day.is_placeholder),
     shifts,
   );
-  const lastTrainingDate = trainingDays.reduce(
-    (last, day) => (day.effectiveDate > last ? day.effectiveDate : last),
-    '',
-  );
+  const start = normalizeDateOnly(plan.start_date);
+  let occupiedStart = start;
+  let occupiedEnd = start;
+  for (const { effectiveDate } of trainingDays) {
+    if (effectiveDate < occupiedStart) occupiedStart = effectiveDate;
+    if (effectiveDate > occupiedEnd) occupiedEnd = effectiveDate;
+  }
   return {
     id: plan.id,
     name: plan.name,
-    start_date: normalizeDateOnly(plan.start_date),
-    end_date: lastTrainingDate > end ? lastTrainingDate : end,
-    endsOnRestDay: lastTrainingDate < end,
+    start_date: start,
+    end_date: occupiedEnd > end ? occupiedEnd : end,
+    occupiedStart,
+    occupiedEnd,
   };
 }
 
 function overlap(a: CalendarRange, b: CalendarRange) {
-  const [earlier, later] = a.start_date <= b.start_date ? [a, b] : [b, a];
-  const end = earlier.end_date < later.end_date ? earlier.end_date : later.end_date;
-  if (end < later.start_date) return null;
-  if (
-    earlier.end_date === later.start_date &&
-    earlier.start_date < later.start_date &&
-    earlier.endsOnRestDay
-  ) {
-    return null;
-  }
-  return { start: later.start_date, end };
+  const start = a.occupiedStart > b.occupiedStart ? a.occupiedStart : b.occupiedStart;
+  const end = a.occupiedEnd < b.occupiedEnd ? a.occupiedEnd : b.occupiedEnd;
+  return start <= end ? { start, end } : null;
 }
 
 /** Lock the shared student before plan/day locks. NO KEY UPDATE permits FK checks by set-log writers. */
@@ -161,7 +158,8 @@ export function assertPlanDates(
         ...conflicts.map(
           (other) =>
             Math.floor(
-              (utcDate(after.end_date).getTime() - utcDate(other.start_date).getTime()) / 86400000,
+              (utcDate(after.occupiedEnd).getTime() - utcDate(other.occupiedStart).getTime()) /
+                86400000,
             ) + 1,
         ),
       )

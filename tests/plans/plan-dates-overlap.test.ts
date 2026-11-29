@@ -60,6 +60,39 @@ it.each(['implicit', 'explicit', 'placeholder'] as const)(
   },
 );
 
+it('publishes through the trailing rest days of three published cycles', async () => {
+  // Day 0 = Oct 14; the Nov 10 draft has one workout and 15 unfilled slots.
+  const long = await seed(0, 83);
+  const shortA = await seed(22, 28);
+  const shortB = await seed(22, 28);
+  for (const [plan, week, day] of [
+    [long, 4, 2],
+    [shortA, 1, 3],
+    [shortB, 1, 3],
+  ] as const) {
+    await ctx.db
+      .updateTable('plan_days')
+      .set({ week_number: week, day_of_week: day })
+      .where('id', '=', plan.dayId)
+      .execute();
+  }
+  const next = await seed(27, 54, 'draft');
+  for (let slot = 1; slot < 16; slot++) {
+    await ctx.db
+      .insertInto('plan_days')
+      .values({
+        plan_id: next.planId,
+        week_number: 1 + Math.floor(slot / 4),
+        day_of_week: 1 + (slot % 4),
+      })
+      .execute();
+  }
+  const published = await request(ctx.app)
+    .post(`/plans/${next.planId}/publish?allow_empty_training_days=true`)
+    .set(auth(ctx.coachToken));
+  expect(published.status, JSON.stringify(published.body)).toBe(200);
+});
+
 it('keeps a shared boundary free for an empty slot but rejects scheduling a workout there later', async () => {
   const old = await seed(0, 27);
   const next = await seed(27, 54);
@@ -149,6 +182,31 @@ it('rejects publishing an overlapping draft and publishes a disjoint draft', asy
   ).toBe(200);
 });
 
+it('protects a shifted workout that precedes its edited cycle start', async () => {
+  const next = await seed(1, 28);
+  const shift = await request(ctx.app)
+    .post(`/plans/${next.planId}/shift`)
+    .set(auth(ctx.coachToken))
+    .send({ anchor_date: date(1), offset_days: 4 });
+  expect(shift.status).toBe(201);
+  const move = await request(ctx.app)
+    .patch(`/plans/${next.planId}`)
+    .set(auth(ctx.coachToken))
+    .send({ start_date: date(9) });
+  expect(move.status).toBe(200);
+  const old = await seed(0, 27, 'draft');
+  await ctx.db
+    .updateTable('plan_days')
+    .set({ day_of_week: 6 })
+    .where('id', '=', old.dayId)
+    .execute();
+  const result = await request(ctx.app)
+    .post(`/plans/${old.planId}/publish`)
+    .set(auth(ctx.coachToken));
+  expect(result.status).toBe(409);
+  expect(result.body.error).toBe('PLAN_DATES_OVERLAP');
+});
+
 it('keeps date-order validation for a batch edit with an empty effective range', async () => {
   const old = await seed(0, 27);
   await seed(29, 56);
@@ -166,7 +224,12 @@ it('keeps date-order validation for a batch edit with an empty effective range',
 });
 
 it('rejects moving a published start into its predecessor and accepts a disjoint start', async () => {
-  await seed(0, 27);
+  const old = await seed(0, 27);
+  await ctx.db
+    .updateTable('plan_days')
+    .set({ week_number: 4, day_of_week: 7 })
+    .where('id', '=', old.dayId)
+    .execute();
   const next = await seed(28, 55);
   const bad = await request(ctx.app)
     .patch(`/plans/${next.planId}`)
@@ -223,6 +286,26 @@ it('rejects a coach shift across the next start with the minimum required follow
   ).toBe(201);
 });
 
+it('reports the shift needed for actual training inside a long trailing rest period', async () => {
+  const old = await seed(0, 83);
+  await seed(27, 54);
+  const result = await request(ctx.app)
+    .post(`/plans/${old.planId}/shift`)
+    .set(auth(ctx.coachToken))
+    .send({ anchor_date: date(0), offset_days: 27 });
+  expect(result.status).toBe(409);
+  expect(result.body.required_shift_days).toBe(1);
+});
+it('still rejects a second published cycle with the same start', async () => {
+  await seed(0, 83);
+  const next = await seed(0, 27, 'draft');
+  const result = await request(ctx.app)
+    .post(`/plans/${next.planId}/publish`)
+    .set(auth(ctx.coachToken));
+  expect(result.status).toBe(409);
+  expect(result.body.error).toBe('PLAN_DATES_OVERLAP');
+});
+
 it('does not bypass overlap protection through legacy individual day create or patch', async () => {
   const old = await seed(0, 20);
   await seed(28, 55);
@@ -245,7 +328,17 @@ it('does not bypass overlap protection through legacy individual day create or p
 
 it('allows unrelated edits and overlap reduction in existing overlapping plans but rejects expansion', async () => {
   const a = await seed(0, 35);
-  await seed(28, 55);
+  await ctx.db
+    .updateTable('plan_days')
+    .set({ week_number: 5, day_of_week: 7 })
+    .where('id', '=', a.dayId)
+    .execute();
+  const next = await seed(28, 55);
+  await ctx.db
+    .updateTable('plan_days')
+    .set({ week_number: 2 })
+    .where('id', '=', next.dayId)
+    .execute();
   expect(
     (
       await request(ctx.app)
@@ -262,10 +355,15 @@ it('allows unrelated edits and overlap reduction in existing overlapping plans b
         .send({ end_date: date(34) })
     ).status,
   ).toBe(200);
-  const bad = await request(ctx.app)
-    .patch(`/plans/${a.planId}`)
+  const shorter = await request(ctx.app)
+    .patch(`/plans/days/${a.dayId}`)
     .set(auth(ctx.coachToken))
-    .send({ end_date: date(36) });
+    .send({ day_of_week: 6 });
+  expect(shorter.status).toBe(200);
+  const bad = await request(ctx.app)
+    .patch(`/plans/days/${a.dayId}`)
+    .set(auth(ctx.coachToken))
+    .send({ day_of_week: 7 });
   expect(bad.status).toBe(409);
   expect(
     (
@@ -337,7 +435,7 @@ it('ignores rest days and other coaches; metadata-only plan_weeks adds no actual
   ).toBe(200);
 });
 
-it('checks batch end-date edits and leaves the rejected plan and tree intact', async () => {
+it('checks batch calendar and training edits and leaves the rejected plan and tree intact', async () => {
   const old = await seed(0, 20);
   await seed(28, 55);
   const bad = await request(ctx.app)
@@ -346,6 +444,7 @@ it('checks batch end-date edits and leaves the rejected plan and tree intact', a
     .send({
       plan_patch: { end_date: date(40), name: 'Must not persist' },
       delete_day_ids: [old.dayId],
+      upsert_days: [{ week_number: 5, day_of_week: 1, sort_order: 0, exercises: [] }],
     });
   expect(bad.status).toBe(409);
   const after = await request(ctx.app).get(`/plans/${old.planId}`).set(auth(ctx.coachToken));
