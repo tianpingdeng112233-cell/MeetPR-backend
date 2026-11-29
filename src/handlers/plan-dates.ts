@@ -12,27 +12,52 @@ interface Range {
   start_date: string;
   end_date: string;
 }
+interface CalendarRange extends Range {
+  endsOnRestDay: boolean;
+}
 interface CalendarChange {
   plan: Plan;
   days: Day[];
   shifts: CalendarPlanDayShift[];
-  siblings: Range[];
+  siblings: CalendarRange[];
 }
 
-function range(plan: Plan, days: readonly Day[], shifts: readonly CalendarPlanDayShift[]): Range {
+function range(
+  plan: Plan,
+  days: readonly Day[],
+  shifts: readonly CalendarPlanDayShift[],
+): CalendarRange {
+  const end = normalizeDateOnly(plan.end_date);
+  const trainingDays = effectivePlanDays(
+    plan,
+    days.filter((day) => !day.is_rest && !day.is_placeholder),
+    shifts,
+  );
+  const lastTrainingDate = trainingDays.reduce(
+    (last, day) => (day.effectiveDate > last ? day.effectiveDate : last),
+    '',
+  );
   return {
     id: plan.id,
     name: plan.name,
     start_date: normalizeDateOnly(plan.start_date),
-    end_date: effectivePlanDays(
-      plan,
-      days.filter((day) => !day.is_rest && !day.is_placeholder),
-      shifts,
-    ).reduce(
-      (end, day) => (day.effectiveDate > end ? day.effectiveDate : end),
-      normalizeDateOnly(plan.end_date),
-    ),
+    end_date: lastTrainingDate > end ? lastTrainingDate : end,
+    endsOnRestDay: lastTrainingDate < end,
   };
+}
+
+function overlap(a: CalendarRange, b: CalendarRange) {
+  const [earlier, later] = a.start_date <= b.start_date ? [a, b] : [b, a];
+  const end = earlier.end_date < later.end_date ? earlier.end_date : later.end_date;
+  if (end < later.start_date) return null;
+  if (
+    earlier.end_date === later.start_date &&
+    earlier.start_date < later.start_date &&
+    earlier.endsOnRestDay
+  ) {
+    return null;
+  }
+  return { start: later.start_date, end };
 }
 
 /** Lock the shared student before plan/day locks. NO KEY UPDATE permits FK checks by set-log writers. */
@@ -123,13 +148,10 @@ export function assertPlanDates(
   const after = range(plan, days, shifts);
   const conflicts = change.siblings
     .filter((other) => {
-      const lo = after.start_date > other.start_date ? after.start_date : other.start_date;
-      const hi = after.end_date < other.end_date ? after.end_date : other.end_date;
-      if (lo > hi) return false;
-      if (change.plan.status !== 'published') return true;
-      const oldLo = before.start_date > other.start_date ? before.start_date : other.start_date;
-      const oldHi = before.end_date < other.end_date ? before.end_date : other.end_date;
-      return oldLo > oldHi || lo < oldLo || hi > oldHi;
+      const next = overlap(after, other);
+      if (!next) return false;
+      const previous = change.plan.status === 'published' ? overlap(before, other) : null;
+      return !previous || next.start < previous.start || next.end > previous.end;
     })
     .sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id.localeCompare(b.id));
   if (!conflicts.length) return;
@@ -144,7 +166,10 @@ export function assertPlanDates(
         ),
       )
     : undefined;
-  throw new PlanDatesOverlap(conflicts, required);
+  throw new PlanDatesOverlap(
+    conflicts.map(({ id, name, start_date, end_date }) => ({ id, name, start_date, end_date })),
+    required,
+  );
 }
 
 export const planDatesErrorHandler: ErrorRequestHandler = (error: unknown, _req, res, next) => {

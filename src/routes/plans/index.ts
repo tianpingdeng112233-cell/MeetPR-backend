@@ -2250,7 +2250,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             .map((day) => ({
               ...day,
               is_rest: dayTypes.get(day.id) ?? day.is_rest,
-              is_placeholder: day.is_placeholder && !refilledIds.has(day.id),
+              is_placeholder:
+                !refilledIds.has(day.id) &&
+                (dayTypes.has(day.id) ? placeholderSwitches.has(day.id) : day.is_placeholder),
             })),
           ...body.data.upsert_days
             .filter((day) => !refills.has(day))
