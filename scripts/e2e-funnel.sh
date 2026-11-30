@@ -1,7 +1,7 @@
 #!/bin/bash
-# MeetPR 005 funnel 真环冒烟 — 新镜像 @ 固定 CLB IP
+# MeetPR 005 funnel 真环冒烟 — 国内环境，可用 BASE_URL 覆盖入口
 set -u
-BASE=http://121.40.160.241:3000
+BASE="${BASE_URL:-https://app.meetpr.cn}"
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ✅ $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  ❌ $1 — $2"; }
