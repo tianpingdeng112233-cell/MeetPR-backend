@@ -601,6 +601,7 @@ export async function makeContext(
   mem.public.none(fs.readFileSync('db/migrations/0085-set-log-weight-nullable.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0086-add-message-exercise-ref.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0088-set-log-warmup.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0092-set-video-object-deletions.sql', 'utf8'));
 
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();

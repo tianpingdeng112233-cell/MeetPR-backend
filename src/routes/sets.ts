@@ -293,7 +293,17 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
         res.status(400).json(validationEnvelope(params.error));
         return;
       }
-      const error = await deleteStudentAddedSetLog(deps.db, req.user.id, params.data.id);
+      const video = UuidSchema.optional().safeParse(req.query.videoId);
+      if (!video.success) {
+        res.status(400).json(validationEnvelope(video.error));
+        return;
+      }
+      const error = await deleteStudentAddedSetLog(
+        deps.db,
+        req.user.id,
+        params.data.id,
+        video.data,
+      );
       if (error !== null) {
         res.status(error === 'SET_NOT_FOUND' ? 404 : 409).json({ error });
         return;
