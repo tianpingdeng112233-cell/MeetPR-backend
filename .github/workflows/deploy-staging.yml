@@ -28,7 +28,8 @@ concurrency:
 env:
   REGISTRY: crpi-qh0hhca6eqlzbzy9.cn-hangzhou.personal.cr.aliyuncs.com
   IMAGE_REPO: meetpr/meetpr-backend
-  STAGING_BASE_URL: http://121.40.160.241:3000
+  STAGING_BASE_URL: https://app.meetpr.cn
+  LEGACY_BASE_URL: http://121.40.160.241:3000
   ALIYUN_CLI_VERSION: 3.4.6
   ALIYUN_CLI_SHA256: 9f7c993bd1b16c530f219bc1976bf78057879db4b1bae857b2952676eb7466f6
 
@@ -163,17 +164,20 @@ jobs:
             exit 1
           fi
 
-          HTML=$(curl -sS -m 15 -H 'Accept: text/html' "$STAGING_BASE_URL/")
-          ENTRY=$(echo "$HTML" | grep -o '/assets/index[^"]*\.js' | head -1)
-          if [ -z "$ENTRY" ]; then
-            echo "::error::GET / served no entry bundle — SPA missing?"
-            exit 1
-          fi
-          if ! curl -sS -m 15 "$STAGING_BASE_URL$ENTRY" | grep -qF '="";if(/^http'; then
-            echo "::error::Deployed bundle $ENTRY lacks the same-origin base marker — dev '/api' base shipped again?"
-            exit 1
-          fi
-          echo "OK: site serves $ENTRY with same-origin base; login route live"
+          for base in "$STAGING_BASE_URL" "$LEGACY_BASE_URL"; do
+            html=$(curl -fsS -m 15 -H 'Accept: text/html' "$base/")
+            if [[ ! $html =~ (/assets/index[^\"]*\.js) ]]; then
+              echo "::error::$base/ served no entry bundle — SPA missing?"
+              exit 1
+            fi
+            entry=${BASH_REMATCH[1]}
+            curl -fsS -m 15 "$base$entry" -o "$RUNNER_TEMP/entry.js"
+            if ! grep -qF '="";if(/^http' "$RUNNER_TEMP/entry.js"; then
+              echo "::error::$base$entry lacks the same-origin base marker — dev '/api' base shipped again?"
+              exit 1
+            fi
+            echo "OK: $base serves $entry with same-origin base"
+          done
 
       - name: Smoke check /health
         run: |
@@ -187,6 +191,15 @@ jobs:
           done
           echo "::error::/health did not return 200 within 150s of change order success"
           exit 1
+
+      - name: Smoke check legacy HTTP health
+        run: |
+          status=$(curl -fsS -m 15 -o /dev/null -w '%{http_code}' "$LEGACY_BASE_URL/health")
+          if [ "$status" != 200 ]; then
+            echo "::error::Legacy /health returned $status"
+            exit 1
+          fi
+          echo "Legacy HTTP health check passed."
 
       - name: Remind about the deploy ledger
         run: |

@@ -10,6 +10,8 @@ This file provides repository context for engineering agents. When using Codex, 
 
 MeetPR backend service. V1 scope: REST API for coach / student workflows, training plan management, set logging, simple auth.
 
+Domestic coaches access the service at `https://app.meetpr.cn`. The load balancer terminates TLS on port 443. The HTTP endpoint at `http://121.40.160.241:3000` remains available for installed apps.
+
 ## Stack
 
 | Layer      | Choice                                                                                         |

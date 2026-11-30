@@ -34,6 +34,8 @@ pnpm dev
 
 ## API and deployment
 
+Domestic coaches access the service at `https://app.meetpr.cn`. The load balancer terminates TLS on port 443. The HTTP endpoint at `http://121.40.160.241:3000` remains available for installed apps.
+
 The service implements authentication, coach/student workflows, plans, set logs, uploads, chat, and notifications. Route registration lives in [`src/routes/`](src/routes/); request, response, and authorization contracts live in the corresponding [`specs/`](specs/). Protected routes enforce authentication and resource ownership.
 
 Coach plan shifting extends the existing `POST/DELETE /plans/:id/shift` routes. Its `COACH_PLAN_SHIFT_ENABLED` gate defaults to `false`; the legacy student path remains compatible. Before enabling the coach path, follow [spec 045](specs/045-coach-plan-shift/SPEC.md) and the [0070 verification and rollout notes](docs/verification-0070-pg17-2026-09-14.md). Actual backup, migration, image, and gate evidence for the 2026-09-16 rollout lives in the [deployment record](docs/deployment-045-web101-53-2026-09-16.md).
