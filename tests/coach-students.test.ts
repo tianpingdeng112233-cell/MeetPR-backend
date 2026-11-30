@@ -387,6 +387,7 @@ it('counts only visible ready unviewed videos and keeps queries constant for fif
     )
     .execute();
   const roster = () => request(ctx.app).get('/coach/students').set(auth(ctx.coachToken));
+  await roster(); // Warm the shared suspension list before measuring per-request work.
   queries.length = 0;
   const first = await roster();
   expect(first.status).toBe(200);
@@ -823,6 +824,7 @@ it('bounds roster calendar rows to published plans and recent completions despit
       completed_at: new Date('2026-11-02T13:00:00Z'),
     })
     .execute();
+  await request(ctx.app).get('/coach/students').set(auth(ctx.coachToken));
   queries.length = 0;
   const roster = await request(ctx.app).get('/coach/students').set(auth(ctx.coachToken));
   expect(roster.status).toBe(200);

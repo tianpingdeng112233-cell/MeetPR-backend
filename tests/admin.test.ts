@@ -94,6 +94,9 @@ function makeContext(): TestContext {
     implementation: (value: string) => value.length,
   });
   mem.public.none(fs.readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
+  mem.public.none(
+    'ALTER TABLE users ADD COLUMN suspended_at timestamptz, ADD COLUMN suspended_by uuid',
+  );
   mem.public.none(fs.readFileSync('db/migrations/0044-add-admin-role.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0064-global-identity.sql', 'utf8'));
   // This reduced pg-mem fixture cannot apply the CHECK after 0064 rebuilds users.
@@ -727,4 +730,29 @@ describe('spec 053 admin usage aggregation', () => {
     ).toBe(false);
     await ctx.db.destroy();
   });
+});
+
+it('protects admins and shows current suspension in user list and detail', async () => {
+  const ctx = makeContext();
+  const action = (id: string, name: string, token = ctx.tokens.admin) =>
+    request(ctx.app)
+      .post('/admin/users/' + id + '/' + name)
+      .set(auth(token));
+  const row = async () =>
+    (
+      await request(ctx.app)
+        .get('/admin/users/' + ids.coach)
+        .set(auth(ctx.tokens.admin))
+    ).body.user as { suspendedAt: string | null };
+  expect((await action(ids.admin, 'suspend')).status).toBe(403);
+  expect((await action(ids.coach, 'suspend', ctx.tokens.coach)).status).toBe(403);
+  expect((await action(ids.coach, 'suspend')).status).toBe(200);
+  const suspended = await row();
+  expect(suspended.suspendedAt).toEqual(expect.any(String));
+  const list = await request(ctx.app).get('/admin/users').set(auth(ctx.tokens.admin));
+  expect(list.body.users).toContainEqual(
+    expect.objectContaining({ id: ids.coach, suspendedAt: suspended.suspendedAt }),
+  );
+  expect((await action(ids.coach, 'restore')).status).toBe(200);
+  expect((await row()).suspendedAt).toBeNull();
 });

@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 
 import type { Database } from '../db/types';
 import { effectivePlanDays } from '../domain/plan-calendar';
@@ -296,24 +296,34 @@ export async function renameCoachStudent(
 
 /** Conditional transition is also the concurrent/repeated-unbind gate. */
 export async function unbindCoachStudent(db: Kysely<Database>, coachId: string, studentId: string) {
-  return db.transaction().execute(async (trx) => {
-    const ended = await trx
-      .updateTable('bind_requests')
-      .set({ status: 'ended', ended_at: sql<Date>`now()` })
-      .where('coach_id', '=', coachId)
-      .where('student_id', '=', studentId)
-      .where('status', '=', 'accepted')
-      .returning(['id', 'student_id', 'ended_at'])
-      .executeTakeFirst();
-    if (!ended) return undefined;
+  return db.transaction().execute((trx) => endBond(trx, studentId, coachId));
+}
 
-    await trx
-      .updateTable('evaluation_periods')
-      .set({ completed_at: ended.ended_at, completion_type: 'cancelled' })
-      .where('coach_id', '=', coachId)
-      .where('student_id', '=', studentId)
-      .where('completed_at', 'is', null)
-      .execute();
-    return ended;
-  });
+export function unbindStudent(db: Kysely<Database>, studentId: string) {
+  return db.transaction().execute((trx) => endBond(trx, studentId));
+}
+
+async function endBond(trx: Transaction<Database>, studentId: string, coachId?: string) {
+  let update = trx
+    .updateTable('bind_requests')
+    .set({ status: 'ended', ended_at: sql<Date>`now()` })
+    .where('student_id', '=', studentId)
+    .where('status', '=', 'accepted');
+  if (coachId !== undefined) update = update.where('coach_id', '=', coachId);
+  const ended = await update.returning(['id', 'student_id', 'coach_id', 'ended_at']).execute();
+  const first = ended[0];
+  if (!first) return undefined;
+
+  await trx
+    .updateTable('evaluation_periods')
+    .set({ completed_at: first.ended_at, completion_type: 'cancelled' })
+    .where('student_id', '=', studentId)
+    .where(
+      'coach_id',
+      'in',
+      ended.map((bond) => bond.coach_id),
+    )
+    .where('completed_at', 'is', null)
+    .execute();
+  return first;
 }

@@ -12,13 +12,18 @@ const logger = pino({ level: 'silent' });
 
 async function addOutbox(
   ctx: Awaited<ReturnType<typeof makeContext>>,
-  options: { eventType?: string; attemptCount?: number; payload?: Record<string, unknown> } = {},
+  options: {
+    eventType?: string;
+    aggregateId?: string;
+    attemptCount?: number;
+    payload?: Record<string, unknown>;
+  } = {},
 ): Promise<string> {
   const row = await ctx.db
     .insertInto('notification_outbox')
     .values({
       event_type: options.eventType ?? 'coach_daily_digest',
-      aggregate_id: randomUUID(),
+      aggregate_id: options.aggregateId ?? randomUUID(),
       recipient_id: ids.coach,
       payload: JSON.stringify(
         options.payload ?? {
@@ -32,6 +37,36 @@ async function addOutbox(
     .returning('id')
     .executeTakeFirstOrThrow();
   return row.id;
+}
+
+async function queueChat(
+  ctx: Awaited<ReturnType<typeof makeContext>>,
+  preview: string,
+  seq: number,
+) {
+  const conversation = await ctx.db
+    .insertInto('conversations')
+    .values({ coach_id: ids.coach, student_id: ids.trainee })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const message = await ctx.db
+    .insertInto('messages')
+    .values({
+      conversation_id: conversation.id,
+      seq,
+      sender_id: ids.trainee,
+      kind: 'text',
+      body: preview,
+      client_id: randomUUID(),
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const outboxId = await addOutbox(ctx, {
+    eventType: 'chat_message',
+    aggregateId: message.id,
+    payload: { sender_name: '王晨曦', preview, conversation_id: conversation.id, seq },
+  });
+  return { conversationId: conversation.id, messageId: message.id, outboxId };
 }
 
 async function addToken(
@@ -312,18 +347,30 @@ describe('consumePushOutbox', () => {
     });
   });
 
+  it('skips a queued preview if the message was removed before delivery', async () => {
+    const ctx = await makeContext();
+    const { messageId, outboxId } = await queueChat(ctx, 'private preview', 1);
+    await addToken(ctx, 'aaaa');
+    await ctx.db
+      .updateTable('messages')
+      .set({ removed_at: new Date() })
+      .where('id', '=', messageId)
+      .execute();
+    const fake = fakeClient({ ok: true, status: 200 });
+    await consumePushOutbox(ctx.db, fake.client, now, logger);
+    expect(fake.send).not.toHaveBeenCalled();
+    expect(
+      await ctx.db
+        .selectFrom('notification_outbox')
+        .select(['status', 'last_error'])
+        .where('id', '=', outboxId)
+        .executeTakeFirst(),
+    ).toEqual({ status: 'failed', last_error: 'message_unavailable' });
+  });
+
   it('passes the builder collapse id on every send', async () => {
     const ctx = await makeContext();
-    const conversationId = randomUUID();
-    await addOutbox(ctx, {
-      eventType: 'chat_message',
-      payload: {
-        sender_name: '王晨曦',
-        preview: '今天练吗？',
-        conversation_id: conversationId,
-        seq: 3,
-      },
-    });
+    const { conversationId } = await queueChat(ctx, '今天练吗？', 3);
     await addToken(ctx, 'aaaa');
     const send = vi.fn<ApnsClient['send']>(() => Promise.resolve({ ok: true, status: 200 }));
 
@@ -366,19 +413,10 @@ describe('consumePushOutbox', () => {
 
   it('accepts an emoji preview truncated by code points on the write side', async () => {
     const ctx = await makeContext();
-    const conversationId = randomUUID();
     // 31 emoji = 31 code points but 62 UTF-16 code units: a code-unit cap
     // would permanently fail a row the write side considers valid.
     const preview = '😀'.repeat(31);
-    await addOutbox(ctx, {
-      eventType: 'chat_message',
-      payload: {
-        sender_name: '王晨曦',
-        preview,
-        conversation_id: conversationId,
-        seq: 4,
-      },
-    });
+    await queueChat(ctx, preview, 4);
     await addToken(ctx, 'aaaa');
     const send = vi.fn<ApnsClient['send']>(() => Promise.resolve({ ok: true, status: 200 }));
 

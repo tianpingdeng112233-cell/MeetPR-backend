@@ -1,4 +1,6 @@
 import type { sendOtp } from './services/sms';
+import type { Pool } from 'pg';
+import { createSuspensionCheck, type SuspensionCheck } from './services/account-suspension';
 import path from 'node:path';
 
 import compression from 'compression';
@@ -28,10 +30,12 @@ import { planImportJson } from './services/plan-import/json';
 
 export interface AppDeps {
   sendOtp?: typeof sendOtp | undefined;
+  isSuspended?: SuspensionCheck;
   planImportModel?: PlanImportModel | undefined;
   config: Config;
   logger: Logger;
   db: Kysely<Database>;
+  snapshotPool?: Pool | undefined;
   /** Absent when OSS env vars are not configured — /uploads/* answers 503. */
   oss?: OssService | undefined;
   /** Optional so HTTP-only tests and embeddings keep realtime publishing disabled. */
@@ -131,13 +135,16 @@ export function createApp(deps: AppDeps): Express {
   );
   app.use(createGlobalRateLimit(config));
 
+  const isSuspended = deps.isSuspended ?? createSuspensionCheck(deps.db, deps.snapshotPool);
   mountRoutes(app, {
+    isSuspended,
     config,
     db: deps.db,
+    snapshotPool: deps.snapshotPool,
     logger,
     hub: deps.hub,
     oss: deps.oss,
-    requireAuth: createRequireAuth(config),
+    requireAuth: createRequireAuth(config, isSuspended),
     planImportModel: deps.planImportModel,
     sendOtp: deps.sendOtp,
   });

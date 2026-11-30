@@ -92,6 +92,9 @@ function makeContext(configOverride: Partial<Config> = {}) {
     implementation: randomUUID,
   });
   mem.public.none(fs.readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
+  mem.public.none(
+    'ALTER TABLE users ADD COLUMN suspended_at timestamptz, ADD COLUMN suspended_by uuid',
+  );
   mem.public.none(fs.readFileSync('db/migrations/0039-multi-device-sessions.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0064-global-identity.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0065-email-channel.sql', 'utf8'));
@@ -331,6 +334,20 @@ describe.each(['apple', 'google'] as const)('POST /auth/%s', (provider) => {
     expect(first.body.user).not.toHaveProperty('timezone');
   });
 
+  it('rejects an existing suspended identity', async () => {
+    stubJwks();
+    const { app, db } = makeContext();
+    const login = () => providerRequest(app, provider, { subject: provider + '-suspended' });
+    const first = await login();
+    await db
+      .updateTable('users')
+      .set({ suspended_at: new Date() })
+      .where('id', '=', first.body.user.id as string)
+      .execute();
+    const denied = await login();
+    expect(denied.status).toBe(403);
+    expect(denied.body).toEqual({ error: 'ACCOUNT_SUSPENDED' });
+  });
   it('rejects a forged token', async () => {
     stubJwks();
     const { app } = makeContext();
@@ -651,6 +668,21 @@ describe('email identity', () => {
     expect(typeof login.body.refreshToken).toBe('string');
   });
 
+  it('rejects a suspended email account after verifying its password', async () => {
+    const { app, db } = makeContext();
+    const credentials = { email: 'held@example.com', password: 'password123' };
+    const first = await request(app)
+      .post('/auth/email/register')
+      .send({ ...credentials, role: 'coached_student' });
+    await db
+      .updateTable('users')
+      .set({ suspended_at: new Date() })
+      .where('id', '=', first.body.user.id as string)
+      .execute();
+    const denied = await request(app).post('/auth/email/login').send(credentials);
+    expect(denied.status).toBe(403);
+    expect(denied.body).toEqual({ error: 'ACCOUNT_SUSPENDED' });
+  });
   it('rejects bad credentials without revealing email existence', async () => {
     const { app } = makeContext();
     const missing = await request(app).post('/auth/email/login').send({

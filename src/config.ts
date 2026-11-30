@@ -138,6 +138,7 @@ export const ConfigSchema = z
       .trim()
       .pipe(z.union([z.literal(''), z.string().email()]))
       .optional(),
+    REPORT_NOTIFY_EMAIL: z.string().email().optional(),
     EMAIL_FROM: z.string().min(1).optional(),
     SIWA_KEY_ID: z.string().min(1).optional(),
     SIWA_TEAM_ID: z.string().min(1).optional(),

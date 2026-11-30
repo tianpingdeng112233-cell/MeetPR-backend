@@ -34,6 +34,25 @@ async function video(ctx: UploadsContext, token = ctx.traineeToken): Promise<str
 }
 
 describe('standalone chat video', () => {
+  it('sends a standalone video when its placeholder matches the word list and still checks user text', async () => {
+    const ctx = await makeUploadsContext();
+    const id = await conversation(ctx);
+    const attachment = await video(ctx);
+    await ctx.db.insertInto('coach_review_words').values({ word: '视频' }).execute();
+    const path = '/conversations/' + id + '/messages';
+    const post = (payload: Record<string, unknown>) =>
+      request(ctx.app)
+        .post(path)
+        .set(auth(ctx.traineeToken))
+        .send({ kind: 'text', ...payload });
+    expect(
+      (await post({ body: '[视频]', video_id: attachment, client_id: 'video-only' })).status,
+    ).toBe(201);
+    const text = await post({ body: '[视频]', client_id: 'typed-placeholder' });
+    expect(text.status).toBe(422);
+    expect(text.body.error).toBe('CONTENT_BLOCKED');
+  });
+
   it('never delivers a video whose deletion won a concurrent send race', async () => {
     const ctx = await makeUploadsContext();
     const id = await conversation(ctx);

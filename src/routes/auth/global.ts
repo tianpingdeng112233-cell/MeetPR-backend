@@ -166,11 +166,18 @@ async function findIdentity(
   trx: Transaction<Database>,
   provider: 'apple' | 'google',
   providerUid: string,
-): Promise<GlobalUserRow | undefined> {
+) {
   return trx
     .selectFrom('user_identities as identity')
     .innerJoin('users as user', 'user.id', 'identity.user_id')
-    .select(['user.id', 'user.phone', 'user.email', 'user.role', 'user.created_at'])
+    .select([
+      'user.id',
+      'user.phone',
+      'user.email',
+      'user.role',
+      'user.created_at',
+      'user.suspended_at',
+    ])
     .where('identity.provider', '=', provider)
     .where('identity.provider_uid', '=', providerUid)
     .forUpdate()
@@ -184,12 +191,19 @@ async function authenticateIdentity(
   role: UserRole,
   timezone: string,
 ): Promise<{ user: GlobalUserRow; jti: string; created: boolean } | string> {
-  const existingLogin = await deps.db.transaction().execute(async (trx) => {
-    const existing = await findIdentity(trx, provider, claims.subject);
-    if (!existing) return null;
+  async function loginExisting(
+    trx: Transaction<Database>,
+    existing: GlobalUserRow & { suspended_at: Date | null },
+  ) {
+    if (existing.suspended_at) return 'ACCOUNT_SUSPENDED' as const;
     const jti = randomUUID();
     await deps.createSession(trx, existing.id, jti);
     return { user: existing, jti, created: false };
+  }
+  const existingLogin = await deps.db.transaction().execute(async (trx) => {
+    const existing = await findIdentity(trx, provider, claims.subject);
+    if (!existing) return null;
+    return loginExisting(trx, existing);
   });
   if (existingLogin) return existingLogin;
 
@@ -208,9 +222,7 @@ async function authenticateIdentity(
       // request created the identity, this request becomes an ordinary login.
       const existing = await findIdentity(trx, provider, claims.subject);
       if (existing) {
-        const jti = randomUUID();
-        await deps.createSession(trx, existing.id, jti);
-        return { user: existing, jti, created: false };
+        return loginExisting(trx, existing);
       }
 
       const user = await trx
@@ -239,9 +251,7 @@ async function authenticateIdentity(
     return deps.db.transaction().execute(async (trx) => {
       const existing = await findIdentity(trx, provider, claims.subject);
       if (!existing) throw error;
-      const jti = randomUUID();
-      await deps.createSession(trx, existing.id, jti);
-      return { user: existing, jti, created: false };
+      return loginExisting(trx, existing);
     });
   }
 }
@@ -642,7 +652,7 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
         // session for the old password.
         const user = await trx
           .selectFrom('users')
-          .select(['id', 'phone', 'email', 'password_hash', 'role', 'created_at'])
+          .select(['id', 'phone', 'email', 'password_hash', 'role', 'created_at', 'suspended_at'])
           .where('id', '=', candidate.id)
           .forUpdate()
           .executeTakeFirst();
@@ -655,11 +665,16 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
           user.role !== 'self_train_student'
         )
           return null;
+        if (user.suspended_at) return 'ACCOUNT_SUSPENDED' as const;
 
         const jti = randomUUID();
         await deps.createSession(trx, user.id, jti);
         return { user, jti };
       });
+      if (login === 'ACCOUNT_SUSPENDED') {
+        res.status(403).json({ error: login });
+        return;
+      }
       if (!login) {
         res.status(401).json({ error: 'AUTH_INVALID_CREDENTIALS' });
         return;
