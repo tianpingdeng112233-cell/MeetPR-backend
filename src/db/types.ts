@@ -940,6 +940,7 @@ export interface Database {
   body_weight_records: BodyWeightRecordsTable;
   onboarding_uploads: OnboardingUploadsTable;
   attachments: AttachmentsTable;
+  set_video_object_deletions: { oss_key: string; next_attempt_at: Generated<Date> };
   video_markers: VideoMarkersTable;
   conversations: ConversationsTable;
   messages: MessagesTable;

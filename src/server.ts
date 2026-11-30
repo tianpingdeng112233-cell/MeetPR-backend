@@ -12,6 +12,7 @@ import { createLogger } from './logger';
 import { createRealtimeHub } from './realtime/hub';
 import { attachRealtimeUpgrade } from './realtime/upgrade';
 import { startActivityScheduler, startPushConsumerScheduler } from './jobs/scheduler';
+import { startSetVideoDeletionScheduler } from './jobs/set-video-object-deletions';
 import { createApnsClient } from './services/apns';
 import { selectStorageService } from './services/storage-selector';
 
@@ -38,6 +39,7 @@ function main(): void {
   });
   const wss = attachRealtimeUpgrade({ server, hub, config, logger });
   const scheduler = startActivityScheduler({ config, logger, db });
+  const videoDeletionScheduler = oss ? startSetVideoDeletionScheduler(db, oss, logger) : null;
   const pushScheduler = startPushConsumerScheduler({
     config,
     logger,
@@ -48,6 +50,7 @@ function main(): void {
   const shutdown = (signal: string): void => {
     logger.info({ signal }, 'server_shutdown_start');
     scheduler?.stop();
+    void videoDeletionScheduler?.stop();
     pushScheduler?.stop();
     wss.close();
     for (const socket of wss.clients) {
