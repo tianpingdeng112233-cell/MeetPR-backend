@@ -1,3 +1,4 @@
+import type { ContentFilter } from '../services/content-filter';
 import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
@@ -54,7 +55,9 @@ const FeedbackIdParamSchema = z.object({
   id: UuidSchema,
 });
 
-export function coachFeedbackRouter(deps: FeedbackRouterDeps): ExpressRouter {
+export function coachFeedbackRouter(
+  deps: FeedbackRouterDeps & { contentBlocked: ContentFilter },
+): ExpressRouter {
   const router = Router();
 
   router.post(
@@ -117,6 +120,10 @@ export function coachFeedbackRouter(deps: FeedbackRouterDeps): ExpressRouter {
         }
       }
 
+      if (await deps.contentBlocked(body.data.text)) {
+        res.status(422).json({ error: 'CONTENT_BLOCKED' });
+        return;
+      }
       const feedback = await createFeedback(deps.db, req.user.id, body.data);
       res.status(201).json(feedback);
     }),

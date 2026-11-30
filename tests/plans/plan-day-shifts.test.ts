@@ -245,6 +245,7 @@ async function makeContext(configOverride: Partial<Config> = {}): Promise<TestCo
     );
   `);
 
+  mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);

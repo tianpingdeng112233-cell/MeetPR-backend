@@ -795,3 +795,87 @@ describe('DELETE /videos/:videoId/markers/:markerId', () => {
     ).toEqual([]);
   });
 });
+
+it('blocks marker notes before persisting them', async () => {
+  const ctx = await makeContext();
+  const id = await seedVideo(ctx);
+  await ctx.db.insertInto('coach_review_words').values({ word: 'bad' }).execute();
+  const blocked = await request(ctx.app)
+    .post('/videos/' + id + '/markers')
+    .set(auth(ctx.coachToken))
+    .send({ time_ms: 2, note: 'ＢＡＤ' });
+  expect(blocked.status).toBe(422);
+  expect(blocked.body).toEqual({ error: 'CONTENT_BLOCKED' });
+  expect(
+    (
+      await request(ctx.app)
+        .get('/videos/' + id + '/markers')
+        .set(auth(ctx.traineeToken))
+    ).body.markers,
+  ).toEqual([]);
+});
+
+it('hides the removed coach feedback annotations and preserves the student video and later notes', async () => {
+  const ctx = await makeContext();
+  const id = await seedVideo(ctx);
+  const original = await seedMarker(ctx, id, { note: 'removed note' });
+  await ctx.db
+    .insertInto('feedback')
+    .values({
+      coach_id: ids.coach,
+      student_id: ids.trainee,
+      video_id: id,
+      text: 'old feedback',
+      removed_at: new Date(),
+    })
+    .execute();
+  const later = await ctx.db
+    .insertInto('video_markers')
+    .values({
+      video_id: id,
+      coach_id: ids.coach,
+      time_ms: 200,
+      level: 'info',
+      note: 'later',
+      created_at: new Date(Date.now() + 60000),
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  for (const token of [ctx.coachToken, ctx.traineeToken]) {
+    const response = await request(ctx.app)
+      .get('/videos/' + id + '/markers')
+      .set(auth(token));
+    expect(response.status).toBe(200);
+    expect(response.body.markers.map((m: { id: string }) => m.id)).toEqual([later.id]);
+    expect(response.body.markers).not.toContainEqual(expect.objectContaining({ id: original }));
+    const feedback = await request(ctx.app)
+      .get('/students/' + ids.trainee + '/feedback')
+      .set(auth(token));
+    expect(feedback.body.items[0]).toMatchObject({ removed: true, video: { id } });
+  }
+});
+
+it('withholds the annotation URL and rejects new markers after the source message is removed', async () => {
+  const oss = makeFakeOss();
+  const ctx = await makeContext(undefined, { oss: oss.service });
+  const video = await seedVideo(ctx);
+  const image = await seedAnnotation(ctx);
+  const markerId = await seedMarker(ctx, video, { attachmentId: image.id });
+  await ctx.db
+    .updateTable('messages')
+    .set({ removed_at: new Date() })
+    .where('attachment_id', '=', image.id)
+    .execute();
+  const path = '/videos/' + video + '/markers';
+  const list = await request(ctx.app).get(path).set(auth(ctx.traineeToken));
+  const create = await request(ctx.app)
+    .post(path)
+    .set(auth(ctx.coachToken))
+    .send({ time_ms: 300, attachment_id: image.id });
+  expect.soft(list.status).toBe(200);
+  expect
+    .soft(list.body.markers)
+    .toMatchObject([{ id: markerId, annotation_url: null, annotation_expires_in: null }]);
+  expect.soft(create.status).toBe(404);
+  expect(oss.calls.signGet).toEqual([]);
+});

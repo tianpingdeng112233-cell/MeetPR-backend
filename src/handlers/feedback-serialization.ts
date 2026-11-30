@@ -1,3 +1,4 @@
+import { REMOVED_CONTENT_TEXT } from '../domain/removed-content';
 import { serializeSetLogWeight } from './set-log-serialization';
 import { catalogName } from '../i18n/copy';
 import type { PreferredLocale } from '../i18n/locale';
@@ -23,6 +24,7 @@ export interface FeedbackResponse {
   plan_exercise_id: string | null;
   video_id: string | null;
   text: string;
+  removed?: true;
   posted_at: string;
   read_at: string | null;
 }
@@ -64,7 +66,8 @@ export function toFeedback(row: FeedbackRow): FeedbackResponse {
     day_date: dateOnly(row.day_date),
     plan_exercise_id: row.plan_exercise_id,
     video_id: row.video_id,
-    text: row.text,
+    text: row.removed_at ? REMOVED_CONTENT_TEXT : row.text,
+    ...(row.removed_at ? { removed: true as const } : {}),
     posted_at: timestamp(row.posted_at),
     read_at: row.read_at ? timestamp(row.read_at) : null,
   };

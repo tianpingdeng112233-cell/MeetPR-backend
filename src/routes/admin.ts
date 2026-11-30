@@ -1,3 +1,5 @@
+import { adminContentReportsRouter } from './admin-content-reports';
+import type { OssService } from '../services/oss';
 import { adminCoachReviewsRouter } from './admin-coach-reviews';
 import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
@@ -22,6 +24,7 @@ import { route, validationEnvelope } from './http';
 interface AdminRouterDeps {
   db: Kysely<Database>;
   onboarding?: CoachApplicationDeps;
+  oss?: OssService | undefined;
 }
 
 const IdParamSchema = z.object({ id: z.string().uuid() });
@@ -55,10 +58,55 @@ export function adminRouter(deps: AdminRouterDeps): ExpressRouter {
   if (deps.onboarding?.config.COACH_REVIEWS_ENABLED === true) {
     router.use('/coach-reviews', adminCoachReviewsRouter(deps.db));
   }
+  router.use('/reports', adminContentReportsRouter(deps.db, deps.oss));
   router.use('/custom-exercises', adminCustomExercisesRouter(deps.db));
 
   if (deps.onboarding?.config.COACH_ONBOARDING_ENABLED === true) {
     router.use('/coach-applications', adminCoachApplicationsRouter(deps.onboarding));
+  }
+
+  for (const action of ['suspend', 'restore'] as const) {
+    router.post(
+      '/users/:id/' + action,
+      route(async (req, res) => {
+        const params = IdParamSchema.safeParse(req.params);
+        if (!params.success) {
+          res.status(400).json(validationEnvelope(params.error));
+          return;
+        }
+        const id = params.data.id;
+        if (!req.user) {
+          res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+          return;
+        }
+        const by = req.user.id;
+        const result = await deps.db.transaction().execute(async (trx) => {
+          const user = await trx
+            .selectFrom('users')
+            .select(['role', 'suspended_at'])
+            .where('id', '=', id)
+            .forUpdate()
+            .executeTakeFirst();
+          if (!user) return { status: 404, error: 'USER_NOT_FOUND' };
+          if (user.role === 'admin' || id === by)
+            return { status: 403, error: 'AUTHORIZATION_FORBIDDEN' };
+          const suspend = action === 'suspend';
+          if (suspend !== Boolean(user.suspended_at)) {
+            await trx
+              .updateTable('users')
+              .set({ suspended_at: suspend ? new Date() : null, suspended_by: suspend ? by : null })
+              .where('id', '=', id)
+              .execute();
+          }
+          return undefined;
+        });
+        if (result) {
+          res.status(result.status).json({ error: result.error });
+          return;
+        }
+        res.json({});
+      }),
+    );
   }
 
   router.get(

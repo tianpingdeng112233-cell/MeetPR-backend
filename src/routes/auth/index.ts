@@ -79,7 +79,12 @@ interface TokenPair {
   refreshToken: string;
 }
 
+function respondToSuspendedRefresh(res: Response): void {
+  res.status(401).json({ error: 'AUTH_INVALID_REFRESH', reason: 'ACCOUNT_SUSPENDED' });
+}
+
 type RefreshResult =
+  | { status: 'suspended' }
   | {
       status: 'success';
       userId: string;
@@ -296,7 +301,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
       const login = await deps.db.transaction().execute(async (trx) => {
         const lockedUser = await trx
           .selectFrom('users')
-          .select(['id', 'phone', 'password_hash', 'role', 'created_at'])
+          .select(['id', 'phone', 'password_hash', 'role', 'created_at', 'suspended_at'])
           .where('phone', '=', body.data.phone)
           .forUpdate()
           .executeTakeFirst();
@@ -304,11 +309,16 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
 
         const passwordMatches = await bcrypt.compare(body.data.password, lockedUser.password_hash);
         if (!passwordMatches) return null;
+        if (lockedUser.suspended_at) return 'ACCOUNT_SUSPENDED' as const;
 
         const jti = randomUUID();
         await createSession(trx, lockedUser.id, jti);
         return { user: lockedUser, jti };
       });
+      if (login === 'ACCOUNT_SUSPENDED') {
+        res.status(403).json({ error: login });
+        return;
+      }
       if (!login) {
         res.status(401).json({ error: 'AUTH_INVALID_CREDENTIALS' });
         return;
@@ -377,7 +387,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
         const legacyUser = legacyRefresh
           ? await trx
               .selectFrom('users')
-              .select(['id', 'role', 'refresh_token_jti'])
+              .select(['id', 'role', 'refresh_token_jti', 'suspended_at'])
               .where('id', '=', payload.data.sub)
               .forUpdate()
               .executeTakeFirst()
@@ -391,6 +401,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             'sessions.refresh_token_jti',
             'users.id as user_id',
             'users.role',
+            'users.suspended_at',
           ])
           .where('sessions.user_id', '=', payload.data.sub)
           .where('sessions.refresh_token_jti', '=', payload.data.jti)
@@ -399,6 +410,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
           .executeTakeFirst();
 
         if (currentSession) {
+          if (currentSession.suspended_at) return { status: 'suspended' };
           const newJti = randomUUID();
           await trx
             .updateTable('sessions')
@@ -428,6 +440,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             'sessions.refresh_token_jti',
             'users.id as user_id',
             'users.role',
+            'users.suspended_at',
           ])
           .where('sessions.user_id', '=', payload.data.sub)
           .where('sessions.prev_jti', '=', payload.data.jti)
@@ -437,6 +450,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
           .executeTakeFirst();
 
         if (graceSession) {
+          if (graceSession.suspended_at) return { status: 'suspended' };
           return {
             status: 'success',
             userId: graceSession.user_id,
@@ -479,6 +493,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
           }
 
           if (legacyUser?.refresh_token_jti === payload.data.jti) {
+            if (legacyUser.suspended_at) return { status: 'suspended' };
             const newJti = randomUUID();
             await createSession(trx, legacyUser.id, newJti, payload.data.jti);
             return {
@@ -493,6 +508,10 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
         return { status: 'invalid', reuseDetected: false, sessionId: null };
       });
 
+      if (result.status === 'suspended') {
+        respondToSuspendedRefresh(res);
+        return;
+      }
       if (result.status === 'invalid') {
         if (result.reuseDetected) {
           deps.logger.warn(
