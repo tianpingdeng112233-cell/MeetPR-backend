@@ -26,7 +26,7 @@
 - **新举报邮件**：收件地址读环境变量 `REPORT_NOTIFY_EMAIL`，值不入仓。正文只有举报编号、理由、时间、后台地址，不含任何聊天内容和个人信息。发信失败只记日志，不影响举报成功。
 - **管理端**：`GET /admin/reports` 返回未关闭的举报，最早的在前，含举报人与被举报人的 id、显示名、角色，reason、explanation、created_at、age_seconds、`overdue`（超过 24 小时），以及 items（kind、id、发送时间、文字、图片或视频的短期签名地址、是否已移除）。`POST /admin/reports/:id/decision`，`{action:"keep"|"delete"|"close"}`：delete 把全部 items 标为已移除并关闭举报，没有 items 时返回 422；keep 和 close 只关闭。已关闭的返回 409。这组路由挂在现有 `/admin` 管理员守卫下，不受教练点评（063）开关影响，也不动 063 的举报表和页面。
 - **已移除内容的读取**：聊天消息接口对已移除的消息返回 `kind:"text"`、`body:"该内容已被移除"`、新增 `removed:true`，不带图片、视频、set_ref、exercise_ref。反馈接口对已移除的反馈把 `text` 换成同一句、加 `removed:true`、不带打点批注；学员自己的视频不受影响。旧版客户端不认识 `removed`，会把这句话当普通文字显示，不会解码失败。不新增 kind。
-- **停用**：`POST /admin/users/:id/suspend`、`POST /admin/users/:id/restore`，不能停用管理员和自己；管理端用户列表与详情加 `suspendedAt`。被停用账号的所有登录与换发令牌入口返回 403 `ACCOUNT_SUSPENDED`。已签发的令牌在停用后 60 秒内失效：带这种令牌的请求返回 401 `ACCOUNT_SUSPENDED`。现在鉴权是无状态 JWT、不查库，实现用进程内的停用名单、最多 60 秒刷新一次，不给每个请求加数据库查询。实装方先核实两端旧包收到 401 会回到登录页；不是的话停下来回报，不自行改契约。
+- **停用**：`POST /admin/users/:id/suspend`、`POST /admin/users/:id/restore`，不能停用管理员和自己；管理端用户列表与详情加 `suspendedAt`。被停用账号的登录入口返回 403 `ACCOUNT_SUSPENDED`。换发令牌 `/auth/refresh` 例外：返回 401 `{error:"AUTH_INVALID_REFRESH", reason:"ACCOUNT_SUSPENDED"}`，因为 iOS 1.0(44) 与安卓 CN19 及更早的包只在换发返回认识的错误码时才清会话回登录页，不认识的码会被当成网络错误而卡在原界面（2026-11-30 核实后修订）。新包看到 `reason` 弹停用提示，旧包走令牌过期的现有路径回登录页。已签发的令牌在停用后 60 秒内失效：带这种令牌的请求返回 401 `ACCOUNT_SUSPENDED`。现在鉴权是无状态 JWT、不查库，实现用进程内的停用名单、最多 60 秒刷新一次，不给每个请求加数据库查询。旧包带这种令牌的请求收到 401 后会去换发，由上面的换发规则把它送回登录页。
 - **学员解绑**：`POST /student/unbind`，已绑定的学员调用，与 `unbindCoachStudent` 走同一段事务逻辑（抽成共用函数，不复制），返回 200；没有有效绑定返回 409。不删会话、消息、举报。
 - **过滤**：`POST /conversations/:id/messages` 的文字、反馈的新建与修改、整日反馈、视频打点文字，入库前按 NFKC 归一加小写做包含匹配，只用词表这一条规则（`moderateCoachReview` 里的手机号、微信、QQ、链接规则不用于这里）。命中返回 422 `CONTENT_BLOCKED`，不落库。词表进程内缓存，最多 60 秒刷新。词表为空时不拦任何内容。
 
@@ -40,7 +40,7 @@
 - `CONTENT_BLOCKED` 是终态失败：提示后草稿留在输入框，不进重试队列，不显示重试按钮。视频反馈、动作留言等走同一发送通道的文字同样处理。
 - `removed:true` 的消息和反馈用灰色占位样式显示「该内容已被移除」，文案走本地三语，不直接用接口里的中文。
 - 解绑：有未同步的组记录时，沿用退出登录现有的那套拦截，先同步再解绑。学员自己解绑后落到现有的无教练状态，不显示「教练已与你解绑」那条提示。
-- 停用：登录收到 403 `ACCOUNT_SUSPENDED` 弹停用提示；使用中收到 401 `ACCOUNT_SUSPENDED` 回到登录页并弹同一提示。不清除本机未同步的训练记录，恢复后登录能继续同步；做不到就停下来回报。
+- 停用：登录收到 403 `ACCOUNT_SUSPENDED` 弹停用提示；使用中收到 401 `ACCOUNT_SUSPENDED`，或换发令牌收到带 `reason:"ACCOUNT_SUSPENDED"` 的 401，回到登录页并弹同一提示。不清除本机未同步的训练记录，恢复后登录能继续同步；做不到就停下来回报。
 - 简体、繁体、英文三语齐全；浅色深色都要对。
 
 **网页（031）。**
