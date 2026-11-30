@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style>
+</head>
+<body>
+<title>举报入口原型</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one phone-sized app frame; full screen on a phone, centered 390x844 on desktop. */
+:root{
+  --desk:#E4E6EA; --bg:#F5F6F8; --card:#FFFFFF; --text:#111827; --text2:#4B5563; --muted:#5C6371;
+  --hair:#E9EBEE; --border:#D1D5DB; --ring:#9CA3AF; --cta:#111827; --on-cta:#FFFFFF;
+  --gold:#B45309; --send:#D97706; --danger:#A33B40; --me:#E9E4DC; --gone:#EEF0F3; --thumb:#D9DCE2;
+  --toast:#111827; --on-toast:#FFFFFF; --scrim:rgba(17,24,39,.45); --shadow:rgba(17,24,39,.14);
+  --avatar:#E8890C; --on-avatar:#111827; --demo:#6B4FBB;
+  --sans:'IBM Plex Sans','PingFang SC','Noto Sans SC',system-ui,sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,monospace;
+  --display:'Archivo','IBM Plex Sans','PingFang SC',sans-serif;
+  --gl:max(16px, env(safe-area-inset-left, 0px)); --gr:max(16px, env(safe-area-inset-right, 0px));
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --desk:#000000; --bg:#0A0A0C; --card:#161618; --text:#EDEDED; --text2:#C8C8CC; --muted:#A1A1A6;
+  --hair:#232327; --border:#2E2E32; --ring:#6B6B72; --cta:#FFB800; --on-cta:#141414;
+  --gold:#FFB800; --send:#F5A623; --danger:#E08A8A; --me:#2C2820; --gone:#1C1C20; --thumb:#232327;
+  --toast:#EDEDED; --on-toast:#141414; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.5);
+  --avatar:#E8890C; --on-avatar:#111827; --demo:#B9A6F5; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --desk:#000000; --bg:#0A0A0C; --card:#161618; --text:#EDEDED; --text2:#C8C8CC; --muted:#A1A1A6;
+  --hair:#232327; --border:#2E2E32; --ring:#6B6B72; --cta:#FFB800; --on-cta:#141414;
+  --gold:#FFB800; --send:#F5A623; --danger:#E08A8A; --me:#2C2820; --gone:#1C1C20; --thumb:#232327;
+  --toast:#EDEDED; --on-toast:#141414; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.5);
+  --avatar:#E8890C; --on-avatar:#111827; --demo:#B9A6F5; color-scheme:dark }
+*{box-sizing:border-box}
+html,body{height:100%}
+body{background:var(--desk);color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.45;display:flex;align-items:center;justify-content:center}
+button,input,textarea{font-family:inherit;color:inherit}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent}
+button:active{opacity:.6}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--send);outline-offset:2px}
+.ph{width:100%;height:100%;background:var(--bg);position:relative;overflow:hidden;display:flex;flex-direction:column}
+@media (min-width:520px){ .ph{width:390px;height:min(844px,100%);border-radius:36px;box-shadow:0 20px 60px var(--shadow)} }
+.scr{flex:1;min-height:0;display:flex;flex-direction:column}
+.band{padding-left:var(--gl);padding-right:var(--gr)}
+.top{flex:none;height:44px;display:flex;align-items:center;justify-content:center}
+.demo{height:28px;padding:0 12px;border-radius:999px;border:1px dashed var(--demo);background:none;color:var(--demo);font-size:12px;font-weight:600}
+.hd{display:flex;align-items:center;gap:12px;padding-top:6px;padding-bottom:12px;border-bottom:1px solid var(--hair);flex:none;min-height:63px}
+.hd.plain{border-bottom:0}
+.hd .grow{flex:1;min-width:0}
+.av{width:40px;height:40px;border-radius:50%;background:var(--avatar);color:var(--on-avatar);font-weight:700;font-size:17px;display:flex;align-items:center;justify-content:center;flex:none}
+.hd h1{margin:0;font-size:21px;font-weight:800;line-height:1.2}
+.hd p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+.hd .ttl{flex:1;text-align:center;font-size:17px;font-weight:700;margin:0}
+.ib{width:44px;height:44px;border-radius:50%;background:var(--card);border:0;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px var(--shadow);flex:none;padding:0}
+.ib.on{background:var(--cta);color:var(--on-cta)}
+.tb{min-width:44px;height:44px;border:0;background:none;font-size:16px;font-weight:500;color:var(--text2);padding:0;text-align:left;flex:none}
+.sp{width:44px;flex:none}
+.tl{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-top:12px;padding-bottom:12px}
+.tl>:first-child{margin-top:auto}
+.row{display:flex;align-items:center;gap:10px;border:0;background:none;padding:0;text-align:left;width:100%;font-size:inherit;line-height:inherit}
+.row .fb{flex:1;min-width:0}
+.bub{background:var(--card);border-radius:18px;padding:10px 14px;max-width:min(280px,80%);align-self:flex-start;overflow-wrap:anywhere}
+.bub.me{background:var(--me);align-self:flex-end}
+.bub.gone{background:var(--gone);color:var(--muted);font-size:14px}
+.fb{background:var(--card);border-radius:18px;padding:12px 14px;align-self:stretch}
+.fb small{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+.vid{margin-top:10px;height:132px;border-radius:12px;background:var(--thumb);position:relative;display:flex;align-items:center;justify-content:center}
+.vid .play{width:40px;height:40px;border-radius:50%;background:rgba(17,24,39,.55);display:flex;align-items:center;justify-content:center}
+.vid .dur{position:absolute;right:8px;bottom:8px;background:rgba(17,24,39,.6);color:#fff;font-family:var(--mono);font-size:11px;border-radius:6px;padding:2px 6px}
+.dim{opacity:.38}
+.ck{width:24px;height:24px;border-radius:50%;border:1.5px solid var(--ring);background:var(--card);flex:none;display:flex;align-items:center;justify-content:center;color:var(--on-cta)}
+.ck.on{background:var(--cta);border-color:var(--cta)}
+.ck svg{display:none}
+.ck.on svg{display:block}
+.comp{display:flex;gap:10px;align-items:center;padding-top:10px;padding-bottom:12px;border-top:1px solid var(--hair);flex:none}
+.plus{width:44px;height:44px;border-radius:50%;background:var(--card);border:0;display:flex;align-items:center;justify-content:center;flex:none;padding:0}
+.inwrap{flex:1;min-width:0;height:44px;border-radius:999px;border:1px solid var(--border);background:var(--card);display:flex;align-items:center;padding:0 4px 0 16px;gap:6px}
+.inwrap input{flex:1;min-width:0;border:0;background:none;font-size:16px;height:100%;outline:none}
+.inwrap input::placeholder{color:var(--muted)}
+.send{width:36px;height:36px;border-radius:50%;background:var(--send);border:0;display:flex;align-items:center;justify-content:center;flex:none;padding:0;color:#fff}
+.tab{display:flex;padding-top:8px;padding-bottom:calc(10px + env(safe-area-inset-bottom, 0px));background:var(--card);border-top:1px solid var(--hair);flex:none}
+.tab button{flex:1;min-height:48px;border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:11px;color:var(--muted);padding:0}
+.tab button.on{color:var(--gold);font-weight:600}
+.menu{position:absolute;right:var(--gr);top:104px;width:168px;background:var(--card);border-radius:16px;box-shadow:0 12px 32px var(--shadow);padding:6px;z-index:5}
+.menu button{width:100%;height:48px;border:0;background:none;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:16px;font-weight:500;border-radius:10px}
+.toast{position:absolute;left:50%;transform:translateX(-50%);top:120px;background:var(--toast);color:var(--on-toast);border-radius:999px;padding:11px 18px;font-size:14px;font-weight:500;display:flex;gap:8px;align-items:center;white-space:nowrap;box-shadow:0 8px 24px var(--shadow);z-index:8}
+.foot{flex:none;padding-top:12px;padding-bottom:calc(16px + env(safe-area-inset-bottom, 0px));border-top:1px solid var(--hair);background:var(--card);display:flex;align-items:center;gap:14px}
+.foot.clear{border-top:0;background:none}
+.foot .n{font-size:14px;color:var(--text2);white-space:nowrap}
+.cta{height:52px;border-radius:999px;background:var(--cta);color:var(--on-cta);border:0;font-size:16px;font-weight:700;flex:1;width:100%}
+.cta:disabled{opacity:.3;cursor:default}
+.body{flex:1;min-height:0;overflow-y:auto;padding-top:4px;padding-bottom:16px;display:flex;flex-direction:column}
+.sec{font-size:13px;color:var(--muted);margin:18px 4px 8px}
+.card{background:var(--card);border-radius:20px;overflow:hidden;flex:none}
+.li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:54px;padding:0 16px;border:0;border-top:1px solid var(--hair);font-weight:600;color:var(--text2);font-size:16px;width:100%;background:none;text-align:left}
+.li:first-child{border-top:0}
+.li .v{display:flex;align-items:center;gap:8px;font-weight:400;font-size:14px;color:var(--muted)}
+.li.red{color:var(--danger)}
+.li.sel{color:var(--text)}
+.rd{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--ring);flex:none;display:flex;align-items:center;justify-content:center}
+.sel .rd{border-color:var(--cta)}
+.sel .rd::after{content:'';width:12px;height:12px;border-radius:50%;background:var(--cta)}
+.ta{margin-top:12px;background:var(--card);border-radius:20px;border:0;min-height:120px;padding:14px 16px;font-size:16px;resize:none;width:100%;flex:none}
+.ta::placeholder{color:var(--muted)}
+.ghost{height:52px;border-radius:20px;background:var(--card);border:1px solid var(--hair);font-size:16px;font-weight:700;width:100%;margin-top:16px;flex:none}
+.scrim{position:absolute;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center;padding:32px;z-index:10}
+.scrim.low{align-items:flex-end;padding:0}
+.alert{background:var(--card);border-radius:22px;padding:22px 20px 16px;width:100%;max-width:340px}
+.alert h2{margin:0 0 8px;font-size:18px;font-weight:700}
+.alert p{margin:0 0 18px;font-size:15px;color:var(--text2);overflow-wrap:anywhere}
+.btns{display:flex;gap:10px}
+.btns button{flex:1;height:48px;border-radius:999px;font-size:16px;font-weight:700;border:1px solid var(--border);background:var(--card)}
+.btns .dg{color:var(--danger)}
+.btns .pr{background:var(--cta);color:var(--on-cta);border-color:var(--cta)}
+.sheet{background:var(--card);border-radius:22px 22px 0 0;width:100%;padding:18px var(--gr) calc(18px + env(safe-area-inset-bottom, 0px)) var(--gl);display:flex;flex-direction:column;gap:10px;border-top:2px dashed var(--demo)}
+.sheet h2{margin:0;font-size:13px;font-weight:600;color:var(--demo)}
+.sheet button{height:48px;border-radius:14px;border:1px solid var(--border);background:none;font-size:15px;font-weight:600;text-align:left;padding:0 14px}
+.sheet p{margin:2px 0 0;font-size:13px;color:var(--muted)}
+.big{font-size:30px;font-weight:800;margin:6px 0 14px;line-height:1.2}
+.prof{padding:18px 16px;display:flex;align-items:center;gap:14px}
+.prof .pa{width:52px;height:52px;border-radius:50%;background:var(--gone);display:flex;align-items:center;justify-content:center;flex:none;color:var(--muted)}
+.prof b{display:block;font-size:17px}
+.prof span{font-size:13px;color:var(--muted)}
+.stack{display:flex;flex-direction:column;gap:12px}
+.field{background:var(--card);border:1px solid var(--hair);border-radius:18px;padding:12px 16px}
+.field small{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px}
+.field span{font-size:16px}
+.hero{font-family:var(--display);font-weight:800;font-size:44px;line-height:1.02;letter-spacing:-0.02em;margin:0}
+.bar{width:42px;height:3px;border-radius:2px;background:var(--send);margin-top:22px}
+.codes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:18px 0}
+.codes span{aspect-ratio:1/1.1;background:var(--card);border-radius:14px;border:1px solid var(--hair)}
+.orange{background:var(--send);color:#fff}
+@media (prefers-reduced-motion:no-preference){ .toast{animation:pop .18s ease-out} @keyframes pop{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}} }
+</style>
+
+<div class="ph" id="app">
+  <div class="top band"><button class="demo" id="demoBtn">演示控制</button></div>
+
+  <!-- 教练 tab：聊天 -->
+  <section class="scr" id="s-chat">
+    <div class="hd band" id="chatHd">
+      <div class="av" aria-hidden="true">演</div>
+      <div class="grow"><h1>演示教练</h1><p>反馈、留言和计划通知都在这里</p></div>
+      <button class="ib" id="moreBtn" aria-label="更多" aria-haspopup="menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.6" fill="currentColor"/><circle cx="10" cy="10" r="1.6" fill="currentColor"/><circle cx="16" cy="10" r="1.6" fill="currentColor"/></svg></button>
+    </div>
+    <div class="hd band" id="pickHd" hidden>
+      <button class="tb" id="pickCancel">取消</button>
+      <h1 class="ttl">选择要举报的内容</h1>
+      <span class="sp"></span>
+    </div>
+    <div class="tl band" id="tl"></div>
+    <form class="comp band" id="comp" autocomplete="off">
+      <button type="button" class="plus" aria-label="添加"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <div class="inwrap">
+        <input id="msg" type="text" placeholder="发消息给演示教练" aria-label="发消息给演示教练" enterkeyhint="send">
+        <button type="submit" class="send" id="sendBtn" aria-label="发送" hidden><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </form>
+    <div class="foot band" id="pickFoot" hidden>
+      <span class="n" id="pickN" hidden></span>
+      <button class="cta" id="pickNext">下一步</button>
+    </div>
+  </section>
+
+  <!-- 举报：理由与说明 -->
+  <section class="scr" id="s-reason" hidden>
+    <div class="hd plain band">
+      <button class="ib" id="reasonBack" aria-label="返回"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4L6.5 10l6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <h1 class="ttl">举报</h1><span class="sp"></span>
+    </div>
+    <div class="body band">
+      <div class="card" role="radiogroup" aria-label="举报理由" id="reasons"></div>
+      <textarea class="ta" id="note" placeholder="补充说明（选填）" aria-label="补充说明（选填）" maxlength="500"></textarea>
+    </div>
+    <div class="foot clear band"><button class="cta" id="submitBtn" disabled>提交</button></div>
+  </section>
+
+  <!-- 我的 tab -->
+  <section class="scr" id="s-me" hidden>
+    <div class="body band">
+      <h1 class="big">我的资料</h1>
+      <div class="card prof">
+        <div class="pa" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-4 4-5.5 7-5.5s6 1.5 7 5.5"/></svg></div>
+        <div><b>林晓</b><span>教练 · 演示教练</span></div>
+      </div>
+      <div class="stack" style="margin-top:12px">
+        <div class="card"><div class="li">关于我</div></div>
+        <div class="card"><div class="li">伤病记录</div></div>
+        <div class="card"><div class="li">比赛</div></div>
+        <div class="card"><button class="li" id="toSettings" style="color:var(--text)">设置<span class="v"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section class="scr" id="s-settings" hidden>
+    <div class="hd plain band">
+      <button class="ib" id="settingsBack" aria-label="返回"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4L6.5 10l6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <h1 class="ttl">设置</h1><span class="sp"></span>
+    </div>
+    <div class="body band">
+      <div class="sec" style="margin-top:4px">训练</div>
+      <div class="card"><div class="li" style="color:var(--text)">每天记录体重</div></div>
+      <div class="sec">偏好</div>
+      <div class="card"><div class="li" style="color:var(--text)">外观</div><div class="li" style="color:var(--text)">训练提醒<span class="v">关</span></div></div>
+      <div class="sec">账号</div>
+      <div class="card">
+        <div class="li">改密码</div>
+        <div class="li">导出训练数据</div>
+        <button class="li" id="unbindRow">解绑教练<span class="v">演示教练<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>
+        <div class="li red">注销账号</div>
+      </div>
+      <button class="ghost">退出登录</button>
+    </div>
+  </section>
+
+  <!-- 解绑之后：没有教练 -->
+  <section class="scr" id="s-invite" hidden>
+    <div class="body band">
+      <h1 class="big" style="margin-top:28px">输入教练邀请码</h1>
+      <div class="codes" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <button class="cta orange" style="flex:none;border-radius:18px" disabled>提交绑定申请</button>
+    </div>
+  </section>
+
+  <!-- 被停用后的登录页 -->
+  <section class="scr" id="s-login" hidden>
+    <div class="body band" style="padding-left:max(24px,var(--gl));padding-right:max(24px,var(--gr))">
+      <div style="flex:1;padding-top:64px"><p class="hero">Meet Your<br>PR Here.</p><div class="bar"></div></div>
+      <div class="stack">
+        <div class="field"><small>邮箱</small><span>student@example.com</span></div>
+        <div class="field"><small>密码</small><span>••••••••</span></div>
+        <button class="cta" id="loginBtn" style="flex:none;border-radius:18px">登录</button>
+      </div>
+    </div>
+  </section>
+
+  <nav class="tab" id="tab" aria-label="主导航">
+    <button data-tab="train"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 9v6M7 7v10M17 7v10M20 9v6M7 12h10"/></svg>训练</button>
+    <button data-tab="coach"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>教练</button>
+    <button data-tab="grow"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16h16M8 14l3-4 3 2 4-5"/></svg>成长</button>
+    <button data-tab="me"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-4 4-5.5 7-5.5s6 1.5 7 5.5"/></svg>我的</button>
+  </nav>
+
+  <div class="menu" id="menu" role="menu" hidden>
+    <button role="menuitem" id="reportItem"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18V3h10l-2 3.5 2 3.5H5"/></svg>举报</button>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <div class="scrim" id="unbindDlg" hidden>
+    <div class="alert" role="alertdialog" aria-labelledby="ub-t" aria-describedby="ub-d">
+      <h2 id="ub-t">解绑演示教练？</h2>
+      <p id="ub-d">解绑后，教练不能再给你发消息和反馈。你的训练记录会保留。</p>
+      <div class="btns"><button id="unbindNo">取消</button><button class="dg" id="unbindYes">解绑</button></div>
+    </div>
+  </div>
+  <div class="scrim" id="stopDlg" hidden>
+    <div class="alert" role="alertdialog" aria-labelledby="sp-t" aria-describedby="sp-d">
+      <h2 id="sp-t">账号已停用</h2>
+      <p id="sp-d">如有疑问，请联系 support@meetpr.cn</p>
+      <div class="btns"><button class="pr" id="stopOk">知道了</button></div>
+    </div>
+  </div>
+  <div class="scrim low" id="demoSheet" hidden>
+    <div class="sheet" role="dialog" aria-labelledby="dm-t">
+      <h2 id="dm-t">演示控制（不是产品界面）</h2>
+      <button id="dmRemove">平台删除被举报的内容</button>
+      <button id="dmStop">这个账号被平台停用</button>
+      <button id="dmReset">重新开始</button>
+      <p>发一条带「违禁词」三个字的消息，可以看到发送被拦下。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var $ = function(id){ return document.getElementById(id); };
+  var REASONS = ['骚扰辱骂','色情低俗','广告诈骗','违法违规','其他'];
+  var BLOCKED = ['违禁词'];
+  var PLAY = '<span class="play"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M4 2.5v9l7.5-4.5z" fill="#fff"/></svg></span><span class="dur">0:08</span>';
+  var CHECK = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.5l2.8 2.8L11 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  var S;
+  function fresh(){
+    return { tab:'coach', screen:'chat', picking:false, picked:{}, reported:[], removed:{}, reason:null, seq:10,
+      msgs:[
+        {id:1, from:'coach', kind:'fb', meta:'教练反馈 · 11/24周二 · 低杠位深蹲 · 第 1 组', text:'深蹲第一组速度很好，最后一组不要急着起杠。', video:true},
+        {id:2, from:'coach', kind:'fb', meta:'教练反馈 · 11/27周五', text:'本周总体恢复不错，睡眠继续保持。周末拉伸别省。'},
+        {id:3, from:'me', kind:'text', text:'收到，周四练完发你。'},
+        {id:4, from:'coach', kind:'text', text:'这周深蹲顶组加 5 公斤试试。'},
+        {id:5, from:'coach', kind:'text', text:'周末有空来馆里，我看看你的站距。'}
+      ] };
+  }
+  function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  function item(m){
+    if (S.removed[m.id]) return '<div class="bub gone">该内容已被移除</div>';
+    if (m.kind === 'fb') return '<div class="fb"><small>' + esc(m.meta) + '</small>' + esc(m.text) + (m.video ? '<div class="vid">' + PLAY + '</div>' : '') + '</div>';
+    return '<div class="bub' + (m.from === 'me' ? ' me' : '') + '">' + esc(m.text) + '</div>';
+  }
+  function renderChat(){
+    var html = S.msgs.map(function(m){
+      if (!S.picking) return item(m);
+      if (m.from !== 'coach' || S.removed[m.id]) return item(m).replace('class="', 'class="dim ');
+      var on = !!S.picked[m.id];
+      return '<button class="row" role="checkbox" aria-checked="' + on + '" data-pick="' + m.id + '"><span class="ck' + (on ? ' on' : '') + '">' + CHECK + '</span>' + item(m) + '</button>';
+    }).join('');
+    $('tl').innerHTML = html;
+    $('chatHd').hidden = S.picking; $('pickHd').hidden = !S.picking;
+    $('comp').hidden = S.picking; $('pickFoot').hidden = !S.picking;
+    var n = Object.keys(S.picked).length;
+    $('pickN').hidden = n === 0; $('pickN').textContent = '已选 ' + n + ' 条';
+  }
+  function renderReasons(){
+    $('reasons').innerHTML = REASONS.map(function(r){
+      var on = S.reason === r;
+      return '<button class="li' + (on ? ' sel' : '') + '" role="radio" aria-checked="' + on + '" data-reason="' + r + '">' + r + '<span class="rd"></span></button>';
+    }).join('');
+    $('submitBtn').disabled = !S.reason;
+  }
+  function render(){
+    ['chat','reason','me','settings','invite','login'].forEach(function(k){ $('s-' + k).hidden = S.screen !== k; });
+    var tabbed = (S.screen === 'chat' && !S.picking) || S.screen === 'me';
+    $('tab').hidden = !tabbed;
+    Array.prototype.forEach.call($('tab').children, function(b){ b.classList.toggle('on', b.dataset.tab === S.tab); });
+    $('menu').hidden = true; $('moreBtn').classList.remove('on');
+    if (S.screen === 'chat') { renderChat(); if (!S.picking) $('tl').scrollTop = $('tl').scrollHeight; }
+    if (S.screen === 'reason') renderReasons();
+  }
+  var toastTimer;
+  function toast(text){
+    var t = $('toast'); t.textContent = text; t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(function(){ t.hidden = true; }, 2600);
+  }
+  function reset(){ S = fresh(); $('msg').value = ''; $('note').value = ''; $('sendBtn').hidden = true;
+    ['unbindDlg','stopDlg','demoSheet','toast'].forEach(function(id){ $(id).hidden = true; }); render(); }
+
+  $('moreBtn').onclick = function(e){ e.stopPropagation(); var open = $('menu').hidden; $('menu').hidden = !open; this.classList.toggle('on', open); };
+  $('app').addEventListener('click', function(e){ if (!$('menu').hidden && !e.target.closest('#menu')) { $('menu').hidden = true; $('moreBtn').classList.remove('on'); } });
+  $('reportItem').onclick = function(){ S.picking = true; S.picked = {}; S.reason = null; $('note').value = ''; render(); };
+  $('pickCancel').onclick = function(){ S.picking = false; S.picked = {}; render(); };
+  $('tl').addEventListener('click', function(e){
+    var row = e.target.closest('[data-pick]'); if (!row) return;
+    var id = row.dataset.pick; if (S.picked[id]) delete S.picked[id]; else S.picked[id] = true;
+    var top = $('tl').scrollTop; renderChat(); $('tl').scrollTop = top;
+  });
+  $('pickNext').onclick = function(){ S.screen = 'reason'; render(); };
+  $('reasonBack').onclick = function(){ S.screen = 'chat'; render(); };
+  $('reasons').addEventListener('click', function(e){ var b = e.target.closest('[data-reason]'); if (!b) return; S.reason = b.dataset.reason; renderReasons(); });
+  $('submitBtn').onclick = function(){
+    S.reported = Object.keys(S.picked); S.picking = false; S.picked = {}; S.screen = 'chat'; render();
+    toast('已收到，24 小时内处理');
+  };
+  $('msg').addEventListener('input', function(){ $('sendBtn').hidden = !this.value.trim(); });
+  $('comp').addEventListener('submit', function(e){
+    e.preventDefault();
+    var text = $('msg').value.trim(); if (!text) return;
+    if (BLOCKED.some(function(w){ return text.indexOf(w) !== -1; })) { toast('内容含违规信息，无法发送'); return; }
+    S.msgs.push({id: ++S.seq, from:'me', kind:'text', text:text}); $('msg').value = ''; $('sendBtn').hidden = true; render();
+  });
+  $('tab').addEventListener('click', function(e){
+    var b = e.target.closest('[data-tab]'); if (!b) return;
+    if (b.dataset.tab === 'coach') { S.tab = 'coach'; S.screen = 'chat'; render(); }
+    if (b.dataset.tab === 'me') { S.tab = 'me'; S.screen = 'me'; render(); }
+  });
+  $('toSettings').onclick = function(){ S.screen = 'settings'; render(); };
+  $('settingsBack').onclick = function(){ S.screen = 'me'; render(); };
+  $('unbindRow').onclick = function(){ $('unbindDlg').hidden = false; };
+  $('unbindNo').onclick = function(){ $('unbindDlg').hidden = true; };
+  $('unbindYes').onclick = function(){ $('unbindDlg').hidden = true; S.screen = 'invite'; render(); };
+  $('loginBtn').onclick = function(){ $('stopDlg').hidden = false; };
+  $('stopOk').onclick = function(){ $('stopDlg').hidden = true; };
+  $('demoBtn').onclick = function(){ $('demoSheet').hidden = false; };
+  $('demoSheet').addEventListener('click', function(e){ if (e.target === this) this.hidden = true; });
+  $('dmRemove').onclick = function(){
+    var ids = S.reported.length ? S.reported : [String(S.msgs.filter(function(m){ return m.from === 'coach' && m.kind === 'text'; }).pop().id)];
+    ids.forEach(function(id){ S.removed[id] = true; });
+    $('demoSheet').hidden = true; S.tab = 'coach'; S.screen = 'chat'; S.picking = false; render();
+  };
+  $('dmStop').onclick = function(){ $('demoSheet').hidden = true; S.screen = 'login'; render(); $('stopDlg').hidden = false; };
+  $('dmReset').onclick = reset;
+  reset();
+
+  if (location.hash === '#selftest') {
+    var log = [], ok = function(name, cond){ log.push((cond ? 'PASS ' : 'FAIL ') + name); };
+    $('moreBtn').click(); ok('menu opens', !$('menu').hidden);
+    $('reportItem').click(); ok('pick mode', !$('pickHd').hidden && $('tab').hidden);
+    var rows = document.querySelectorAll('[data-pick]'); ok('only coach items pickable', rows.length === 4);
+    rows[2].click(); document.querySelectorAll('[data-pick]')[3].click(); ok('count shows 2', $('pickN').textContent === '已选 2 条');
+    $('pickNext').click(); ok('reason screen', !$('s-reason').hidden && $('submitBtn').disabled);
+    $('reasonBack').click(); ok('back keeps picks', $('pickN').textContent === '已选 2 条');
+    $('pickNext').click(); document.querySelector('[data-reason]').click(); ok('submit enabled', !$('submitBtn').disabled);
+    $('submitBtn').click(); ok('receipt toast', !$('toast').hidden && $('toast').textContent === '已收到，24 小时内处理' && !$('tab').hidden);
+    $('dmRemove').click(); ok('two removed', document.querySelectorAll('.gone').length === 2);
+    $('msg').value = '这是违禁词'; $('comp').dispatchEvent(new Event('submit', {cancelable:true})); ok('blocked send', $('toast').textContent === '内容含违规信息，无法发送' && $('msg').value !== '');
+    $('msg').value = '好的'; $('comp').dispatchEvent(new Event('submit', {cancelable:true})); ok('normal send', $('msg').value === '' && document.querySelectorAll('.bub.me').length === 2);
+    document.querySelector('[data-tab="me"]').click(); $('toSettings').click(); $('unbindRow').click(); ok('unbind dialog', !$('unbindDlg').hidden);
+    $('unbindYes').click(); ok('unbound lands on invite', !$('s-invite').hidden && $('tab').hidden);
+    $('dmStop').click(); ok('suspended dialog', !$('s-login').hidden && !$('stopDlg').hidden);
+    $('dmReset').click(); ok('reset', !$('s-chat').hidden && document.querySelectorAll('.gone').length === 0);
+    document.title = log.filter(function(l){ return l.indexOf('FAIL') === 0; }).length ? 'SELFTEST FAIL' : 'SELFTEST PASS';
+    var pre = document.createElement('pre'); pre.id = 'selftest'; pre.hidden = true; pre.textContent = log.join('\n'); document.body.appendChild(pre);
+  }
+})();
+</script>
+</body>
+</html>
