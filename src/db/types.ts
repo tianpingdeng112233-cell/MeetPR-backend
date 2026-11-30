@@ -219,6 +219,8 @@ type NullableNumericColumn = ColumnType<
 type NullableJsonColumn<T> = ColumnType<T | null, T | string | null | undefined, T | string | null>;
 
 export interface UsersTable {
+  suspended_at: NullableColumn<Date>;
+  suspended_by: NullableColumn<string>;
   id: Generated<string>;
   preferred_locale: NullableColumn<PreferredLocale>;
   phone: NullableColumn<string>;
@@ -677,6 +679,8 @@ export interface VariationLogsTable {
 }
 
 export interface FeedbackTable {
+  removed_at: NullableColumn<Date>;
+  removed_by: NullableColumn<string>;
   id: Generated<string>;
   coach_id: string;
   student_id: string;
@@ -737,6 +741,8 @@ export interface ConversationsTable {
 }
 
 export interface MessagesTable {
+  removed_at: NullableColumn<Date>;
+  removed_by: NullableColumn<string>;
   id: Generated<string>;
   conversation_id: string;
   // INTEGER intentionally stays a JS number on node-pg (chat wire contract).
@@ -957,6 +963,14 @@ export interface VipOrdersTable {
   refund_note: NullableColumn<string>;
   created_at: TimestampColumn;
 }
+export interface ReportSnapshot {
+  markers?: { id: string; time_ms: number; note: string; annotation_key: string | null }[];
+  sent_at: string;
+  text: string | null;
+  image_key: string | null;
+  video_key: string | null;
+}
+
 export interface Database {
   vip_orders: VipOrdersTable;
   vip_coupons: {
@@ -995,6 +1009,24 @@ export interface Database {
     after: ColumnType<unknown, string, never>;
     note: NullableColumn<string>;
     created_at: TimestampColumn;
+  };
+  content_reports: {
+    id: Generated<string>;
+    reporter_id: string;
+    reported_id: string;
+    conversation_id: string;
+    reason: 'harassment' | 'sexual' | 'ad_fraud' | 'illegal' | 'other';
+    explanation: NullableColumn<string>;
+    created_at: TimestampColumn;
+    closed_at: NullableColumn<Date>;
+    decision: NullableColumn<'keep' | 'delete' | 'close'>;
+    decided_by: NullableColumn<string>;
+  };
+  content_report_items: {
+    report_id: string;
+    kind: 'message' | 'feedback';
+    item_id: string;
+    snapshot: ColumnType<ReportSnapshot, string, never>;
   };
   listed_coaches: ListedCoachesTable;
   coach_review_accounts: CoachReviewAccountsTable;
