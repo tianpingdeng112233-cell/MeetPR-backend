@@ -121,6 +121,8 @@ export const ConfigSchema = z
     PAYMENT_PROVIDER: z.enum(['stub', 'live']).default('stub'),
     ...WechatCredentials.partial().shape,
     ...AlipayCredentials.partial().shape,
+    COACH_SELF_SIGNUP_ENABLED: BooleanEnvSchema.default('false'),
+    TRIAL_LEDGER_KEY: z.string().optional(),
     COACH_BILLING_ENFORCED: BooleanEnvSchema.default('false'),
     COACH_ONBOARDING_ENABLED: BooleanEnvSchema,
     COACH_ONBOARDING_URL: z.string().url().optional(),
@@ -167,6 +169,24 @@ export const ConfigSchema = z
     S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
   })
   .superRefine((config, ctx) => {
+    if (config.COACH_SELF_SIGNUP_ENABLED && !config.TRIAL_LEDGER_KEY?.trim()) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TRIAL_LEDGER_KEY'],
+        message: 'Required for coach self signup',
+      });
+    }
+    if (
+      config.NODE_ENV === 'production' &&
+      config.COACH_SELF_SIGNUP_ENABLED &&
+      config.SMS_PROVIDER === 'stub'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMS_PROVIDER'],
+        message: 'Coach self signup requires SMS delivery in production',
+      });
+    }
     if (config.JWT_ACCESS_SECRET === config.JWT_REFRESH_SECRET) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -342,6 +362,7 @@ export type Config = Omit<
   | 'SMS_PROVIDER'
   | 'STORAGE_BACKEND'
   | 'COACH_PLAN_SHIFT_ENABLED'
+  | 'COACH_SELF_SIGNUP_ENABLED'
   | 'COACH_BILLING_ENFORCED'
   | 'GOOGLE_CLIENT_IDS'
   | 'EMAIL_SIGNUP_VERIFICATION'
@@ -358,6 +379,7 @@ export type Config = Omit<
   EMAIL_SIGNUP_VERIFICATION?: ParsedConfig['EMAIL_SIGNUP_VERIFICATION'];
   MAIL_LOCALE?: ParsedConfig['MAIL_LOCALE'];
   STORAGE_BACKEND?: ParsedConfig['STORAGE_BACKEND'];
+  COACH_SELF_SIGNUP_ENABLED?: boolean;
   COACH_BILLING_ENFORCED?: boolean;
   COACH_PLAN_SHIFT_ENABLED?: ParsedConfig['COACH_PLAN_SHIFT_ENABLED'];
   GOOGLE_CLIENT_IDS?: ParsedConfig['GOOGLE_CLIENT_IDS'];

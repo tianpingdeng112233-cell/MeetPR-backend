@@ -19,7 +19,7 @@ import { route, validationEnvelope } from '../http';
 import { BCRYPT_COST } from './constants';
 import { codeHash, hashesEqual } from './email-code';
 import { emailRecoveryRouter } from './email-recovery';
-import { PasswordSchema } from './schemas';
+import { PasswordSchema, phoneBindingStatus, LoginRoleSchema } from './schemas';
 
 const APPLE_JWKS_URL = 'https://appleid.apple.com/auth/keys';
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
@@ -70,6 +70,7 @@ const EmailLoginBodySchema = z
 
 type GlobalAuthConfig = Pick<
   Config,
+  | 'COACH_SELF_SIGNUP_ENABLED'
   | 'EMAIL_SIGNUP_VERIFICATION'
   | 'MAIL_LOCALE'
   | 'SELF_SIGNUP_ROLES'
@@ -346,6 +347,7 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
       );
       res.status(200).json({
         user: clientUser(login.user, claims.email),
+        ...phoneBindingStatus(deps.config, login.user),
         ...tokens,
       });
     }),
@@ -403,6 +405,7 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
       );
       res.status(200).json({
         user: clientUser(login.user, claims.email),
+        ...phoneBindingStatus(deps.config, login.user),
         ...tokens,
       });
     }),
@@ -606,7 +609,10 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
   router.post(
     '/email/login',
     route(async (req, res) => {
-      const body = EmailLoginBodySchema.safeParse(req.body);
+      const schema = deps.config.COACH_SELF_SIGNUP_ENABLED
+        ? EmailLoginBodySchema.extend({ role: LoginRoleSchema })
+        : EmailLoginBodySchema;
+      const body = schema.safeParse(req.body);
       if (!body.success) {
         res.status(400).json(validationEnvelope(body.error));
         return;
@@ -641,6 +647,14 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
           .forUpdate()
           .executeTakeFirst();
         if (user?.password_hash !== candidate.password_hash) return null;
+        const role = 'role' in body.data ? body.data.role : undefined;
+        if (role === 'coach' && user.role !== 'coach') return null;
+        if (
+          role === 'student' &&
+          user.role !== 'coached_student' &&
+          user.role !== 'self_train_student'
+        )
+          return null;
 
         const jti = randomUUID();
         await deps.createSession(trx, user.id, jti);
@@ -656,7 +670,11 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
         { userId: login.user.id, role: login.user.role },
         'auth_email_login_success',
       );
-      res.status(200).json({ user: clientUser(login.user), ...tokens });
+      res.status(200).json({
+        user: clientUser(login.user),
+        ...tokens,
+        ...phoneBindingStatus(deps.config, login.user),
+      });
     }),
   );
 

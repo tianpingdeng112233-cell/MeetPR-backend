@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import type { Kysely, Selectable, Transaction, Updateable } from 'kysely';
 import type { CoachEntitlementsTable, Database, VipTier } from '../db/types';
 import { localCalendarDate, normalizeDateOnly, utcDate, utcDateOnly } from '../utils/date';
@@ -111,7 +112,7 @@ export async function importCount(db: Kysely<Database>, coachId: string) {
 export async function lockCoach(trx: Transaction<Database>, id: string) {
   return trx
     .selectFrom('users')
-    .select('id')
+    .select(['id', 'phone'])
     .where('id', '=', id)
     .where('role', '=', 'coach')
     .forUpdate()
@@ -204,15 +205,45 @@ export function nextCalendarMonth(day: string): string {
   date.setUTCMonth(date.getUTCMonth() + 1, Math.min(date.getUTCDate(), last.getUTCDate()));
   return utcDateOnly(date);
 }
+export function trialPhoneDigest(phone: string, key: string) {
+  return createHmac('sha256', key).update(phone).digest('hex');
+}
+
+export async function recordPhoneTrial(trx: Transaction<Database>, digest: string, day: string) {
+  const used = await trx
+    .selectFrom('coach_trial_ledger')
+    .select('phone_digest')
+    .where('phone_digest', '=', digest)
+    .executeTakeFirst();
+  if (used) return false;
+  const claimed = await trx
+    .insertInto('coach_trial_ledger')
+    .values({ phone_digest: digest, first_trial_on: day })
+    .onConflict((oc) => oc.column('phone_digest').doNothing())
+    .returning('phone_digest')
+    .executeTakeFirst();
+  return !!claimed;
+}
 export async function startCoachTrial(
   trx: Transaction<Database>,
   coachId: string,
   actor: string | null = null,
+  ledgerKey?: string,
 ) {
-  if (!(await lockCoach(trx, coachId))) throw new Error('COACH_NOT_FOUND');
+  const coach = await lockCoach(trx, coachId);
+  if (!coach) throw new Error('COACH_NOT_FOUND');
   const before = await entitlementRow(trx, coachId);
   if (before?.trial_started_on) return;
   const today = billingDay();
+  if (
+    coach.phone &&
+    ledgerKey &&
+    !(await recordPhoneTrial(trx, trialPhoneDigest(coach.phone, ledgerKey), today))
+  ) {
+    if (!before)
+      await trx.insertInto('coach_entitlements').values({ coach_user_id: coachId }).execute();
+    return;
+  }
   await changeEntitlement(
     trx,
     coachId,

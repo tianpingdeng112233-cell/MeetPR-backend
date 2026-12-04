@@ -86,6 +86,8 @@ export async function provisionCoach(
         email_at_provider: email,
       })
       .execute();
+    // This account has no phone. Its first verified phone binding records this
+    // trial in the ledger using the original start date.
     await startCoachTrial(trx, user.id);
     return 'created';
   });

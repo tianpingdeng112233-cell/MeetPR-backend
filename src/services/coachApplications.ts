@@ -58,6 +58,27 @@ export async function deliverCoachWelcome(
     return false;
   }
 }
+export async function createDefaultCoachInvite(trx: Transaction<Database>, coachId: string) {
+  // ON CONFLICT avoids poisoning the transaction on the vanishingly rare code collision.
+  let codeCreated = false;
+  for (let attempt = 0; attempt < 3 && !codeCreated; attempt++) {
+    const code = await trx
+      .insertInto('invite_codes')
+      .values({
+        coach_id: coachId,
+        code: generateInviteCode(),
+        type: 'personal_permanent',
+        max_uses: null,
+        expires_at: null,
+      })
+      .onConflict((oc) => oc.column('code').doNothing())
+      .returning('id')
+      .executeTakeFirst();
+    codeCreated = !!code;
+  }
+  if (!codeCreated) throw new Error('COACH_INVITE_CODE_EXHAUSTED');
+}
+
 export async function approveApplication(deps: CoachApplicationDeps, id: string, adminId: string) {
   const result = await deps.db.transaction().execute(async (trx) => {
     const application = await trx
@@ -110,25 +131,13 @@ export async function approveApplication(deps: CoachApplicationDeps, id: string,
       .insertInto('coach_profiles')
       .values({ user_id: user.id, display_name: application.name })
       .execute();
-    // ON CONFLICT avoids poisoning the transaction on the vanishingly rare code collision.
-    let codeCreated = false;
-    for (let attempt = 0; attempt < 3 && !codeCreated; attempt++) {
-      const code = await trx
-        .insertInto('invite_codes')
-        .values({
-          coach_id: user.id,
-          code: generateInviteCode(),
-          type: 'personal_permanent',
-          max_uses: null,
-          expires_at: null,
-        })
-        .onConflict((oc) => oc.column('code').doNothing())
-        .returning('id')
-        .executeTakeFirst();
-      codeCreated = !!code;
-    }
-    if (!codeCreated) throw new Error('COACH_INVITE_CODE_EXHAUSTED');
-    await startCoachTrial(trx, user.id, adminId);
+    await createDefaultCoachInvite(trx, user.id);
+    await startCoachTrial(
+      trx,
+      user.id,
+      adminId,
+      deps.config.COACH_SELF_SIGNUP_ENABLED ? deps.config.TRIAL_LEDGER_KEY : undefined,
+    );
     const token = await issueCoachSetup(trx, user.id);
     await trx
       .updateTable('coach_applications')

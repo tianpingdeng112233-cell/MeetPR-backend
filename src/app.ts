@@ -1,3 +1,4 @@
+import type { sendOtp } from './services/sms';
 import path from 'node:path';
 
 import compression from 'compression';
@@ -16,6 +17,7 @@ import { notFound } from './middleware/notFound';
 import { createGlobalRateLimit } from './middleware/rateLimit';
 import { requestId } from './middleware/requestId';
 import type { RealtimeHub } from './realtime/hub';
+import { coachSignupErrorHandler, isCoachSignupRequest } from './routes/auth/coach-signup';
 import { mountRoutes } from './routes';
 import { contactRequestsCors, contactRequestsPath } from './routes/contact-requests';
 import { inviteLandingPagesRouter } from './routes/invite-landing-pages';
@@ -24,6 +26,7 @@ import type { PlanImportModel } from './services/plan-import/model';
 import { planImportJson } from './services/plan-import/json';
 
 export interface AppDeps {
+  sendOtp?: typeof sendOtp | undefined;
   planImportModel?: PlanImportModel | undefined;
   config: Config;
   logger: Logger;
@@ -96,6 +99,13 @@ export function createApp(deps: AppDeps): Express {
   // Payment notifications need the exact signed body. VIP form parse errors
   // must be handled locally so the shared logger never receives a raw body.
   requestMiddleware.use(['/payments', '/coach/vip', '/admin/vip'], skipDefaults);
+  if (!config.COACH_SELF_SIGNUP_ENABLED) {
+    // Hide credential POSTs before parsing or logging their untrusted bodies.
+    requestMiddleware.use((req, res, next) => {
+      if (isCoachSignupRequest(req)) notFound(req, res, next);
+      else next();
+    });
+  }
   requestMiddleware.use(express.json({ limit: '1mb' }));
   app.use(requestMiddleware);
   if (config.FORCE_HTTPS) {
@@ -112,7 +122,12 @@ export function createApp(deps: AppDeps): Express {
     });
   }
   app.use(requestId);
-  app.use(pinoHttp({ logger }));
+  app.use(
+    pinoHttp({
+      logger,
+      ...(config.COACH_SELF_SIGNUP_ENABLED && { autoLogging: { ignore: isCoachSignupRequest } }),
+    }),
+  );
   app.use(createGlobalRateLimit(config));
 
   mountRoutes(app, {
@@ -123,6 +138,7 @@ export function createApp(deps: AppDeps): Express {
     oss: deps.oss,
     requireAuth: createRequireAuth(config),
     planImportModel: deps.planImportModel,
+    sendOtp: deps.sendOtp,
   });
 
   // Serve the bundled plan-web frontend (self-hosted, same-origin) when present.
@@ -149,6 +165,7 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.use(notFound);
+  if (config.COACH_SELF_SIGNUP_ENABLED) app.use(coachSignupErrorHandler(logger));
   app.use(createErrorHandler(logger));
 
   return app;

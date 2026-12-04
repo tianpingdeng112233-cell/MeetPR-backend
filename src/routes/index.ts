@@ -1,4 +1,6 @@
 import { vipRouters, vipErrors } from './vip-payments';
+import type { sendOtp } from '../services/sms';
+import { coachSignupRouter } from './auth/coach-signup';
 import { coachEntitlementRouter } from './coach-entitlements';
 import { contactRequestsRouter } from './contact-requests';
 import { coachReviewsRouter } from './coach-reviews';
@@ -46,6 +48,7 @@ import { videoMarkersRouter } from './video-markers';
 import type { OssService } from '../services/oss';
 
 interface RouteDeps {
+  sendOtp?: typeof sendOtp | undefined;
   planImportModel?: PlanImportModel | undefined;
   config: Config;
   db: Kysely<Database>;
@@ -70,14 +73,22 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     app.use('/dev/vip', deps.requireAuth, vip.dev);
   app.use('/app', appMinVersionRouter(deps.config));
 
+  if (deps.config.COACH_SELF_SIGNUP_ENABLED) {
+    app.use(coachSignupRouter(deps));
+    app.post('/coach-applications', (_req, res) => {
+      res.status(410).json({ error: 'APPLICATIONS_CLOSED' });
+    });
+  }
+  if (deps.config.COACH_ONBOARDING_ENABLED || deps.config.COACH_SELF_SIGNUP_ENABLED) {
+    app.use(coachOnboardingPagesRouter(deps.config.COACH_SELF_SIGNUP_ENABLED));
+  }
   if (deps.config.COACH_ONBOARDING_ENABLED === true) {
-    app.use(coachOnboardingPagesRouter());
     app.use('/coach-applications', coachApplicationsRouter(deps));
     app.use('/public/invites', publicInvitesRouter(deps.db));
   }
   app.use('/auth', authRouter({ config: deps.config, db: deps.db, logger: deps.logger }));
   if (deps.config.COACH_REVIEWS_ENABLED === true) {
-    app.use('/public/coach-reviews', coachReviewsRouter(deps));
+    app.use('/public/coach-reviews', coachReviewsRouter({ db: deps.db, config: deps.config }));
     app.use('/admin/coach-reviews', createOptionalAuth(deps.config), (req, res, next) => {
       if (req.user?.role !== 'admin') {
         res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
