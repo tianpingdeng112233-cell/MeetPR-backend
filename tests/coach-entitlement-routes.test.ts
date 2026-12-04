@@ -75,6 +75,13 @@ async function setup(enforced = true) {
   };
 }
 const adminPath = '/admin/coaches/' + ids.coach + '/entitlement';
+it.each([false, true])('reports billingEnforced=%s for an expired coach', async (enforced) => {
+  const { api, coach } = await setup(enforced);
+  const response = await api.get('/coach/entitlement').set(coach);
+  expect(response.status).toBe(200);
+  expect(response.body).toMatchObject({ status: 'expired', billingEnforced: enforced });
+});
+
 it('returns stored entitlement dates and tier even after the grace period ends', async () => {
   const { api, coach, admin } = await setup();
   const read = () => api.get('/coach/entitlement').set(coach);
