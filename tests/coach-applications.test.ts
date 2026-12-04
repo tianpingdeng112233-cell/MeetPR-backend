@@ -515,15 +515,26 @@ describe('coach applications', () => {
   });
   it('serves public coach page navigations while keeping coach APIs authenticated', async () => {
     const { app } = await context();
-    for (const path of ['/coach', '/coach/set-password', '/coach/welcome', '/coach/login']) {
+    const entry = fs.readFileSync('web/index.html', 'utf8');
+    for (const path of [
+      '/coach',
+      '/coach/register',
+      '/coach/set-password',
+      '/coach/welcome',
+      '/coach/login',
+    ]) {
       const response = await request(app).get(path).set('Accept', 'text/html');
       expect(response.status).toBe(200);
       expect(response.headers['content-type']).toContain('text/html');
+      expect(response.text).toBe(entry);
     }
     expect((await request(app).get('/coach/invite-codes').set('Accept', 'text/html')).status).toBe(
       401,
     );
     expect((await request(app).get('/coach').set('Accept', 'application/json')).status).toBe(401);
+    const json = await request(app).get('/coach/register').set('Accept', 'application/json');
+    expect(json.status).toBe(401);
+    expect(json.headers['content-type']).toContain('application/json');
     expect((await request(app).get('/coach/login').set('Accept', 'application/json')).status).toBe(
       401,
     );

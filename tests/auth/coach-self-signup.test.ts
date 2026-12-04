@@ -1,4 +1,5 @@
 import { randomBytes, createHmac, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { migrateCoachSignup } from '../helpers/coachSignupMigration';
 import { createPlanSchema, runMigration } from '../helpers/migrations';
@@ -490,8 +491,18 @@ it('retains the trial ledger after coach deletion and re-registers the same numb
 
 it('serves documented signup SPA entry URLs for browser navigation with signup enabled', async () => {
   const { api } = setup();
-  for (const path of ['/coach', '/coach/login', '/coach/reset', '/coach/welcome']) {
-    expect((await api.get(path).set('Accept', 'text/html')).status).toBe(200);
+  const entry = readFileSync('web/index.html', 'utf8');
+  for (const path of [
+    '/coach',
+    '/coach/register',
+    '/coach/login',
+    '/coach/reset',
+    '/coach/welcome',
+  ]) {
+    const response = await api.get(path).set('Accept', 'text/html');
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toContain('text/html');
+    expect(response.text).toBe(entry);
   }
   expect((await api.get('/coach/students').set('Accept', 'text/html')).status).toBe(401);
 });
