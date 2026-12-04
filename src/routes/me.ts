@@ -15,7 +15,14 @@ import { route, validationEnvelope } from './http';
 import { isSupportedTimeZone } from '../utils/timezone';
 
 export interface MeRouterDeps {
-  config: Pick<Config, 'APPLE_CLIENT_ID' | 'SIWA_KEY_ID' | 'SIWA_TEAM_ID' | 'SIWA_PRIVATE_KEY'>;
+  config: Pick<
+    Config,
+    | 'COACH_SELF_SIGNUP_ENABLED'
+    | 'APPLE_CLIENT_ID'
+    | 'SIWA_KEY_ID'
+    | 'SIWA_TEAM_ID'
+    | 'SIWA_PRIVATE_KEY'
+  >;
   db: Kysely<Database>;
   logger: Logger;
   fetch?: typeof fetch;
@@ -96,8 +103,17 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         return;
       }
 
+      const showTourStatus = deps.config.COACH_SELF_SIGNUP_ENABLED && user.role === 'coach';
+      const profile = showTourStatus
+        ? await deps.db
+            .selectFrom('coach_profiles')
+            .select('tour_completed_at')
+            .where('user_id', '=', user.id)
+            .executeTakeFirst()
+        : undefined;
       res.status(200).json({
         user: {
+          ...(showTourStatus && { tourPending: profile?.tour_completed_at === null }),
           id: user.id,
           phone: user.phone,
           email: user.email,

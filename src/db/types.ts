@@ -444,6 +444,7 @@ export interface PlanSetsTable {
 }
 
 export interface CoachProfilesTable {
+  tour_completed_at: NullableColumn<Date>;
   user_id: string;
   display_name: string;
   created_at: TimestampColumn;
@@ -927,6 +928,18 @@ export interface ContactRequestsTable {
 export interface Database {
   contact_requests: ContactRequestsTable;
   coach_entitlements: CoachEntitlementsTable;
+  coach_trial_ledger: { phone_digest: string; first_trial_on: string };
+  coach_signup_otps: {
+    phone_digest: string;
+    purpose: NullableColumn<'register' | 'login' | 'reset' | 'bind'>;
+    account_id: NullableColumn<string>;
+    code_hash: NullableColumn<string>;
+    expires_at: NullableColumn<Date>;
+    last_sent_at: NullableColumn<Date>;
+    send_day: NullableColumn<string>;
+    daily_count: Generated<number>;
+    attempts: Generated<number>;
+  };
   coach_entitlement_events: {
     id: Generated<string>;
     coach_user_id: string;
