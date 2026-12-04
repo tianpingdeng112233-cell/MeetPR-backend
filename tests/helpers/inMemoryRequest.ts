@@ -146,6 +146,7 @@ export function request(app: Express) {
   return {
     delete: (path: string) => new InMemoryTest(app, 'DELETE', path),
     get: (path: string) => new InMemoryTest(app, 'GET', path),
+    head: (path: string) => new InMemoryTest(app, 'HEAD', path),
     options: (path: string) => new InMemoryTest(app, 'OPTIONS', path),
     patch: (path: string) => new InMemoryTest(app, 'PATCH', path),
     post: (path: string) => new InMemoryTest(app, 'POST', path),

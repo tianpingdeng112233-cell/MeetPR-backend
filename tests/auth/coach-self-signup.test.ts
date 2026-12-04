@@ -492,19 +492,44 @@ it('retains the trial ledger after coach deletion and re-registers the same numb
 it('serves documented signup SPA entry URLs for browser navigation with signup enabled', async () => {
   const { api } = setup();
   const entry = readFileSync('web/index.html', 'utf8');
-  for (const path of [
-    '/coach',
-    '/coach/register',
-    '/coach/login',
-    '/coach/reset',
-    '/coach/welcome',
-  ]) {
+  for (const path of ['/coach', '/coach/register', '/coach/login', '/coach/reset']) {
     const response = await api.get(path).set('Accept', 'text/html');
     expect(response.status).toBe(200);
     expect(response.headers['content-type']).toContain('text/html');
     expect(response.text).toBe(entry);
   }
+  const welcome = await api.get('/coach/welcome?x=1').set('Accept', 'application/json');
+  expect(welcome.status).toBe(301);
+  expect(welcome.headers.location).toBe('/coach?x=1');
   expect((await api.get('/coach/students').set('Accept', 'text/html')).status).toBe(401);
+});
+
+it.each([
+  ['get', '/', 'application/json', '/coach'],
+  ['get', '/?a=1&b=2', 'text/html', '/coach?a=1&b=2'],
+  ['head', '/?k=%2f&k=+?raw', 'application/json', '/coach?k=%2f&k=+?raw'],
+  ['get', '/coach/welcome?x=1', 'text/html', '/coach?x=1'],
+  ['head', '/coach/welcome', 'application/json', '/coach'],
+] as const)(
+  'redirects %s %s with Accept %s before signup or auth',
+  async (method, path, accept, location) => {
+    const { api } = setup(false);
+    const response = await api[method](path).set('Accept', accept);
+    expect(response.status).toBe(301);
+    expect(response.headers.location).toBe(location);
+  },
+);
+
+it('preserves other methods, coach page spellings and the health check', async () => {
+  const { api } = setup();
+  expect((await api.post('/')).status).toBe(404);
+  expect((await api.post('/coach/welcome')).status).toBe(401);
+  for (const path of ['/coach/welcome/', '/Coach/Welcome']) {
+    expect((await api.get(path).set('Accept', 'text/html')).status).toBe(200);
+  }
+  const health = await api.get('/health');
+  expect(health.status).toBe(200);
+  expect(health.body).toEqual({ status: 'ok' });
 });
 
 it('counts a successful delivery on its Shanghai day when the provider crosses midnight', async () => {
