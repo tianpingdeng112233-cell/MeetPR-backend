@@ -1,3 +1,4 @@
+import { videoRestriction, requireVideo } from '../services/coach-entitlements';
 import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
@@ -19,6 +20,7 @@ import { uuidEquals } from '../utils/uuid';
 import { route, validationEnvelope } from './http';
 
 interface FeedbackRouterDeps {
+  billingEnforced?: boolean;
   db: Kysely<Database>;
   oss?: OssService | undefined;
 }
@@ -105,6 +107,7 @@ export function coachFeedbackRouter(deps: FeedbackRouterDeps): ExpressRouter {
       }
 
       if (body.data.video_id) {
+        await requireVideo(deps.db, deps.billingEnforced, req.user);
         const mayAttach = await coachMayAttachSetVideo(
           deps.db,
           req.user.id,
@@ -172,6 +175,7 @@ export function studentFeedbackRouter(deps: FeedbackRouterDeps): ExpressRouter {
         req.locale,
         deps.oss,
         req.headers['x-meetpr-caps'],
+        !!(await videoRestriction(deps.db, deps.billingEnforced, req.user)),
       );
       res.status(200).json({ items });
     }),

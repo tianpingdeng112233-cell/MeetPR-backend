@@ -102,6 +102,7 @@ export const ConfigSchema = z
     ALIYUN_SMS_TEMPLATE_CODE: z.string().trim().min(1).optional(),
     COACH_REVIEWS_ENABLED: BooleanEnvSchema,
     COACH_REVIEWS_CONTACT: z.string().max(1000).default(''),
+    COACH_BILLING_ENFORCED: BooleanEnvSchema.default('false'),
     COACH_ONBOARDING_ENABLED: BooleanEnvSchema,
     COACH_ONBOARDING_URL: z.string().url().optional(),
     MAIL_LOCALE: z.enum(['en', 'zh']).default('en'),
@@ -299,6 +300,7 @@ export type Config = Omit<
   | 'SMS_PROVIDER'
   | 'STORAGE_BACKEND'
   | 'COACH_PLAN_SHIFT_ENABLED'
+  | 'COACH_BILLING_ENFORCED'
   | 'GOOGLE_CLIENT_IDS'
   | 'EMAIL_SIGNUP_VERIFICATION'
   | 'MAIL_LOCALE'
@@ -313,6 +315,7 @@ export type Config = Omit<
   EMAIL_SIGNUP_VERIFICATION?: ParsedConfig['EMAIL_SIGNUP_VERIFICATION'];
   MAIL_LOCALE?: ParsedConfig['MAIL_LOCALE'];
   STORAGE_BACKEND?: ParsedConfig['STORAGE_BACKEND'];
+  COACH_BILLING_ENFORCED?: boolean;
   COACH_PLAN_SHIFT_ENABLED?: ParsedConfig['COACH_PLAN_SHIFT_ENABLED'];
   GOOGLE_CLIENT_IDS?: ParsedConfig['GOOGLE_CLIENT_IDS'];
 };

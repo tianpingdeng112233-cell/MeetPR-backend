@@ -72,6 +72,7 @@ class InMemoryAuthDb {
     });
     this.mem.public.none(fs.readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
     this.mem.public.none(fs.readFileSync('db/migrations/0066-add-user-timezone.sql', 'utf8'));
+    this.mem.public.none(fs.readFileSync('db/migrations/0095-coach-entitlements.sql', 'utf8'));
     if (options.applySessionsMigration !== false) this.applySessionsMigration();
 
     const { Pool } = this.mem.adapters.createPg();

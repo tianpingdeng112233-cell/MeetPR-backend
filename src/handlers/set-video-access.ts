@@ -76,6 +76,7 @@ export async function resolveSetVideoAccess(
 }
 
 export interface VideoPreview {
+  video_locked?: true;
   poster_url: string | null;
   duration_seconds: number | null;
 }
@@ -85,7 +86,9 @@ export async function videoPreview(
   key: string | null,
   oss: OssService | undefined,
   signOptions?: OssSignOptions,
+  locked = false,
 ): Promise<VideoPreview> {
+  if (locked) return { poster_url: null, duration_seconds: null, video_locked: true };
   return {
     poster_url:
       key !== null && oss?.signVideoPosterUrl

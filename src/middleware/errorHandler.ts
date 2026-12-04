@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler } from 'express';
+import { EntitlementRequired } from '../services/coach-entitlements';
 import type { Logger } from 'pino';
 
 /**
@@ -16,6 +17,10 @@ function isPayloadTooLarge(err: unknown): boolean {
 
 export function createErrorHandler(logger: Logger): ErrorRequestHandler {
   return (err, req, res, _next) => {
+    if (err instanceof EntitlementRequired) {
+      res.status(402).json(err.body);
+      return;
+    }
     logger.error({ err, reqId: req.id, path: req.path }, 'unhandled_error');
     if (res.headersSent) return;
     if (isPayloadTooLarge(err)) {

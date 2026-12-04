@@ -21,6 +21,7 @@ describe('config', () => {
     expect(config.LOG_LEVEL).toBe('info');
     expect(config.PUSH_ENABLED).toBe(false);
     expect(config.COACH_PLAN_SHIFT_ENABLED).toBe(false);
+    expect(config.COACH_BILLING_ENFORCED).toBe(false);
     expect(config.PUSH_DAILY_DIGEST_ENABLED).toBe(false);
     expect(config.SELF_SIGNUP_ROLES).toBeUndefined();
     expect(config.APPLE_CLIENT_ID).toBeUndefined();

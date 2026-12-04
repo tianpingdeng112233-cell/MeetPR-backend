@@ -1,3 +1,6 @@
+import type { Kysely } from 'kysely';
+import type { Database } from '../src/db/types';
+import { startCoachTrial } from '../src/services/coach-entitlements';
 import bcrypt from 'bcrypt';
 import { z } from 'zod';
 
@@ -37,6 +40,57 @@ const EnvSchema = z.object({
 
 const BCRYPT_COST = 10;
 
+export async function provisionCoach(
+  db: Kysely<Database>,
+  email: string,
+  passwordHash: string,
+  timezone: string,
+) {
+  return db.transaction().execute(async (trx) => {
+    const existing = await trx
+      .selectFrom('users')
+      .select(['id', 'role'])
+      .where('email', '=', email)
+      .executeTakeFirst();
+
+    if (existing !== undefined) {
+      if (existing.role !== 'coach') {
+        throw new Error(`EMAIL_TAKEN_BY_ROLE:${existing.role}`);
+      }
+      await trx
+        .updateTable('users')
+        .set({ password_hash: passwordHash })
+        .where('id', '=', existing.id)
+        .execute();
+      return 'rotated';
+    }
+
+    const user = await trx
+      .insertInto('users')
+      .values({
+        phone: null,
+        email,
+        email_verified_at: null,
+        password_hash: passwordHash,
+        role: 'coach',
+        timezone: timezone,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await trx
+      .insertInto('user_identities')
+      .values({
+        user_id: user.id,
+        provider: 'email',
+        provider_uid: email,
+        email_at_provider: email,
+      })
+      .execute();
+    await startCoachTrial(trx, user.id);
+    return 'created';
+  });
+}
+
 async function main(): Promise<void> {
   const parsed = EnvSchema.safeParse(process.env);
   if (!parsed.success) {
@@ -54,48 +108,7 @@ async function main(): Promise<void> {
   const pool = createPool(parsed.data.DATABASE_URL, {}, parsed.data.DATABASE_CA_CERT);
   const db = createDb(pool);
   try {
-    const outcome = await db.transaction().execute(async (trx) => {
-      const existing = await trx
-        .selectFrom('users')
-        .select(['id', 'role'])
-        .where('email', '=', email)
-        .executeTakeFirst();
-
-      if (existing !== undefined) {
-        if (existing.role !== 'coach') {
-          throw new Error(`EMAIL_TAKEN_BY_ROLE:${existing.role}`);
-        }
-        await trx
-          .updateTable('users')
-          .set({ password_hash: passwordHash })
-          .where('id', '=', existing.id)
-          .execute();
-        return 'rotated';
-      }
-
-      const user = await trx
-        .insertInto('users')
-        .values({
-          phone: null,
-          email,
-          email_verified_at: null,
-          password_hash: passwordHash,
-          role: 'coach',
-          timezone: parsed.data.COACH_TIMEZONE,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      await trx
-        .insertInto('user_identities')
-        .values({
-          user_id: user.id,
-          provider: 'email',
-          provider_uid: email,
-          email_at_provider: email,
-        })
-        .execute();
-      return 'created';
-    });
+    const outcome = await provisionCoach(db, email, passwordHash, parsed.data.COACH_TIMEZONE);
     console.log(`COACH_${outcome.toUpperCase()}`);
   } catch (error: unknown) {
     console.error('COACH_PROVISION_FAILED');

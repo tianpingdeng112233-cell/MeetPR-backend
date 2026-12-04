@@ -1,4 +1,10 @@
 import type { Kysely } from 'kysely';
+import {
+  boundStudents,
+  currentEntitlement,
+  EntitlementRequired,
+  lockCoach,
+} from '../services/coach-entitlements';
 import { sql } from 'kysely';
 
 import type {
@@ -197,6 +203,7 @@ export type RespondBindRequestResult =
   | { type: 'already-bound' };
 
 interface AcceptInput {
+  billingEnforced?: boolean;
   skip_evaluation: boolean;
   skip_reason: string | null;
   service_until?: string | null;
@@ -214,9 +221,23 @@ export async function acceptBindRequest(
 ): Promise<RespondBindRequestResult> {
   try {
     return await db.transaction().execute(async (trx): Promise<RespondBindRequestResult> => {
+      if (input.billingEnforced) await lockCoach(trx, coachId);
       const gate = await gatePendingRequest(trx, coachId, bindRequestId);
       if (gate.type !== 'ok') return gate;
 
+      if (input.billingEnforced) {
+        const entitlement = await currentEntitlement(trx, coachId);
+        if (entitlement.status === 'expired')
+          throw new EntitlementRequired('expired', entitlement.status);
+        if (entitlement.studentLimit !== null) {
+          const bound = await boundStudents(trx, coachId);
+          if (bound >= entitlement.studentLimit)
+            throw new EntitlementRequired('student_limit', entitlement.status, {
+              limit: entitlement.studentLimit,
+              bound,
+            });
+        }
+      }
       // Conditional transition: a concurrent cancel/reject/expiry between the
       // gate read and this write loses cleanly instead of being overwritten
       // (Codex review P1).

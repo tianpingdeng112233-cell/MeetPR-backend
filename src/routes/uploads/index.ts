@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { requireVideo } from '../../services/coach-entitlements';
 import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
@@ -36,6 +37,7 @@ const GET_URL_TTL_SECONDS = 900; // 15min invariant — do not extend (spec 004)
 const MAX_ACTIVE_UPLOADS_PER_OWNER = 10;
 
 interface UploadsRouterDeps {
+  billingEnforced?: boolean;
   db: Kysely<Database>;
   logger: Logger;
   pushEnabled?: boolean;
@@ -725,6 +727,29 @@ export function uploadsRouter(deps: UploadsRouterDeps): ExpressRouter {
           res.status(404).json({ error: 'ATTACHMENT_NOT_FOUND' });
           return;
         }
+        if (access.relation === 'bonded_coach')
+          await requireVideo(db, deps.billingEnforced, req.user);
+      } else if (
+        !uuidEquals(attachment.owner_id, req.user.id) &&
+        deps.billingEnforced &&
+        attachment.kind === 'chat_video' &&
+        req.user.role === 'coach'
+      ) {
+        const shared = await db
+          .selectFrom('messages as m')
+          .innerJoin('conversations as c', 'c.id', 'm.conversation_id')
+          .select('m.id')
+          .where('c.coach_id', '=', req.user.id)
+          .where('c.student_id', '=', attachment.owner_id)
+          .where('m.sender_id', '=', attachment.owner_id)
+          .where('m.video_id', '=', attachment.id)
+          .where('m.set_ref', 'is', null)
+          .executeTakeFirst();
+        if (!shared) {
+          res.status(404).json({ error: 'ATTACHMENT_NOT_FOUND' });
+          return;
+        }
+        await requireVideo(db, true, req.user);
       } else if (!uuidEquals(attachment.owner_id, req.user.id)) {
         if (attachment.kind === 'chat_image' || attachment.kind === 'chat_video') {
           res.status(404).json({ error: 'ATTACHMENT_NOT_FOUND' });

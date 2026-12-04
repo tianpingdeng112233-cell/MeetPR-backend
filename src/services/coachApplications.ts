@@ -1,3 +1,4 @@
+import { startCoachTrial } from './coach-entitlements';
 import { randomBytes } from 'node:crypto';
 import type { Transaction } from 'kysely';
 import { sql } from 'kysely';
@@ -127,6 +128,7 @@ export async function approveApplication(deps: CoachApplicationDeps, id: string,
       codeCreated = !!code;
     }
     if (!codeCreated) throw new Error('COACH_INVITE_CODE_EXHAUSTED');
+    await startCoachTrial(trx, user.id, adminId);
     const token = await issueCoachSetup(trx, user.id);
     await trx
       .updateTable('coach_applications')
