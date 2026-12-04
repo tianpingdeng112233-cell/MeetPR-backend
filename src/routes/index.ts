@@ -79,9 +79,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
       res.status(410).json({ error: 'APPLICATIONS_CLOSED' });
     });
   }
-  if (deps.config.COACH_ONBOARDING_ENABLED || deps.config.COACH_SELF_SIGNUP_ENABLED) {
-    app.use(coachOnboardingPagesRouter(deps.config.COACH_SELF_SIGNUP_ENABLED));
-  }
+  app.use(coachOnboardingPagesRouter(deps.config));
   if (deps.config.COACH_ONBOARDING_ENABLED === true) {
     app.use('/coach-applications', coachApplicationsRouter(deps));
     app.use('/public/invites', publicInvitesRouter(deps.db));

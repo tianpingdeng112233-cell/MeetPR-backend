@@ -19,6 +19,7 @@ import { requestId } from './middleware/requestId';
 import type { RealtimeHub } from './realtime/hub';
 import { coachSignupErrorHandler, isCoachSignupRequest } from './routes/auth/coach-signup';
 import { mountRoutes } from './routes';
+import { redirectToCoach } from './routes/coach-onboarding-pages';
 import { contactRequestsCors, contactRequestsPath } from './routes/contact-requests';
 import { inviteLandingPagesRouter } from './routes/invite-landing-pages';
 import type { OssService } from './services/oss';
@@ -150,6 +151,7 @@ export function createApp(deps: AppDeps): Express {
   // this backend also serves the iOS app, whose error handling expects JSON.
   // web/ is absent in dev (no build) — sendFile errors then fall through to notFound.
   const webDir = path.resolve(process.cwd(), 'web');
+  app.get(/^\/$/, redirectToCoach);
   app.use(express.static(webDir));
   app.use(inviteLandingPagesRouter(webDir, deps.db));
   app.use((req, res, next) => {

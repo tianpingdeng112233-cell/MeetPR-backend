@@ -165,9 +165,9 @@ jobs:
           fi
 
           for base in "$STAGING_BASE_URL" "$LEGACY_BASE_URL"; do
-            html=$(curl -fsS -m 15 -H 'Accept: text/html' "$base/")
+            html=$(curl -fsS -m 15 -H 'Accept: text/html' "$base/coach")
             if [[ ! $html =~ (/assets/index[^\"]*\.js) ]]; then
-              echo "::error::$base/ served no entry bundle — SPA missing?"
+              echo "::error::$base/coach served no entry bundle — SPA missing?"
               exit 1
             fi
             entry=${BASH_REMATCH[1]}
