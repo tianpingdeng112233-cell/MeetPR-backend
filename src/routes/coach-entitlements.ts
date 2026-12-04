@@ -42,8 +42,9 @@ export function coachEntitlementRouter(db: Kysely<Database>): ExpressRouter {
       }
       const id = req.user.id;
       const bound = await boundStudents(db, id);
+      const row = await entitlementRow(db, id);
       const { status, tier, studentLimit, until, graceUntil, daysLeft, importRule } =
-        resolveEntitlement(await entitlementRow(db, id), billingDay(), bound);
+        resolveEntitlement(row, billingDay(), bound);
       res.json({
         status,
         tier,
@@ -52,6 +53,12 @@ export function coachEntitlementRouter(db: Kysely<Database>): ExpressRouter {
         graceUntil,
         daysLeft,
         boundStudents: bound,
+        lastDates: {
+          trialUntil: row?.trial_until ?? null,
+          vipUntil: row?.vip_until ?? null,
+          legacyFreeUntil: row?.legacy_free_until ?? null,
+        },
+        lastTier: row?.vip_tier ?? null,
         trialImports:
           importRule === 'trial_total'
             ? { used: await importCount(db, id), limit: TRIAL_IMPORT_LIMIT }

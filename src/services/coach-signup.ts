@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import type { Config } from '../config';
-import type { Database } from '../db/types';
+import { WEB_LOGIN_ROLES, type Database } from '../db/types';
 import { billingDay, trialPhoneDigest } from './coach-entitlements';
 import { sendOtp } from './sms';
 import { normalizeDateOnly } from '../utils/date';
@@ -31,7 +31,8 @@ async function coachForPurpose(trx: Transaction<Database>, phone: string, purpos
     .selectFrom('users')
     .select('id')
     .where('phone', '=', phone)
-    .where('role', '=', 'coach')
+    .where('role', 'in', purpose === 'login' ? WEB_LOGIN_ROLES : ['coach'])
+    .orderBy(sql`(role = 'coach')`, 'desc')
     .executeTakeFirst();
   if (coach && (purpose === 'register' || purpose === 'bind'))
     throw new CoachSignupError(409, 'COACH_PHONE_TAKEN');

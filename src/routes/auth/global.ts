@@ -8,7 +8,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 
 import { selfSignupRoles, type Config } from '../../config';
-import { REGISTERABLE_ROLES, type Database, type UserRole } from '../../db/types';
+import { REGISTERABLE_ROLES, WEB_LOGIN_ROLES, type Database, type UserRole } from '../../db/types';
 import type { Logger } from '../../logger';
 import { createSignupEmailRateLimit, createSignupIpRateLimit } from '../../middleware/rateLimit';
 import { sendAlreadyRegisteredEmail, sendSignupCodeEmail } from '../../services/mail';
@@ -648,7 +648,7 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
           .executeTakeFirst();
         if (user?.password_hash !== candidate.password_hash) return null;
         const role = 'role' in body.data ? body.data.role : undefined;
-        if (role === 'coach' && user.role !== 'coach') return null;
+        if (role === 'coach' && !WEB_LOGIN_ROLES.includes(user.role)) return null;
         if (
           role === 'student' &&
           user.role !== 'coached_student' &&

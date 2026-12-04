@@ -155,7 +155,7 @@ async function calculate(db: DB, coach: string, selection: Selection, today: str
       : [];
   const bound = await boundStudents(db, coach);
   const { status } = resolveEntitlement(row, today, bound);
-  const free = status.startsWith('trial') || status.startsWith('legacy_free');
+  const free = status === 'trial' || status === 'legacy_free';
   const quote = quotePrice(
     selection,
     today,
@@ -165,7 +165,12 @@ async function calculate(db: DB, coach: string, selection: Selection, today: str
     periods,
     coupon?.percent_off ?? 0,
   );
-  return { quote, current, until, coupon };
+  return {
+    quote: { ...quote, couponPercentOff: coupon?.percent_off ?? null },
+    current,
+    until,
+    coupon,
+  };
 }
 export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDeps) {
   const mode = config.PAYMENT_PROVIDER ?? 'stub';
@@ -310,7 +315,7 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
       return (await calculate(db, coach, s, billingDay())).quote;
     },
     async create(coach: string, s: Selection, pay: PayChannel) {
-      const order = await db.transaction().execute(async (trx) => {
+      const checkout = await db.transaction().execute(async (trx) => {
         await requireCoach(trx, coach);
         const now = new Date();
         const {
@@ -333,7 +338,7 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
           .where('status', '=', 'closed')
           .where('superseded', '=', false)
           .execute();
-        return trx
+        const order = await trx
           .insertInto('vip_orders')
           .values({
             coach_user_id: coach,
@@ -353,13 +358,14 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
             quoted_vip_until: until,
             expires_at: new Date(now.getTime() + 900000),
           })
-          .returningAll()
+          .returning('id')
           .executeTakeFirstOrThrow();
+        return { orderId: order.id, couponPercentOff: q.couponPercentOff };
       });
-      if (!order) throw new VipError('PAYMENT_ALREADY_RECEIVED', 409);
+      if (!checkout) throw new VipError('PAYMENT_ALREADY_RECEIVED', 409);
       // Persist the reference before a remote call that can succeed despite a timeout.
       return db.transaction().execute(async (trx) => {
-        const pending = await own(trx, coach, order.id);
+        const pending = await own(trx, coach, checkout.orderId);
         if (pending.status !== 'pending' || pending.expires_at.getTime() <= Date.now())
           throw new VipError('ORDER_CLOSED', 409);
         const url = await callChannel(pending, 'create', (client) =>
@@ -370,7 +376,7 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
           }),
         );
         return {
-          orderId: pending.id,
+          ...checkout,
           payableCents: pending.payable_cents,
           expiresAt: pending.expires_at,
           ...url,

@@ -75,6 +75,32 @@ async function setup(enforced = true) {
   };
 }
 const adminPath = '/admin/coaches/' + ids.coach + '/entitlement';
+it('returns stored entitlement dates and tier even after the grace period ends', async () => {
+  const { api, coach, admin } = await setup();
+  const read = () => api.get('/coach/entitlement').set(coach);
+  const empty = await read();
+  expect(empty.status).toBe(200);
+  expect(empty.body).toMatchObject({
+    lastTier: null,
+    lastDates: { trialUntil: null, vipUntil: null, legacyFreeUntil: null },
+  });
+  const saved = await api.put(adminPath).set(admin).send({
+    trial_until: '2020-01-31',
+    legacy_free_until: '2020-06-30',
+    vip_tier: 'growth',
+    vip_until: '2020-12-01',
+    note: 'expired periods',
+  });
+  expect(saved.status).toBe(200);
+  expect((await read()).body).toMatchObject({
+    status: 'expired',
+    tier: null,
+    until: null,
+    lastTier: 'growth',
+    lastDates: { trialUntil: '2020-01-31', legacyFreeUntil: '2020-06-30', vipUntil: '2020-12-01' },
+  });
+});
+
 it('returns resolved coach status with flag off and audits manual changes under the live admin guard', async () => {
   const { api, coach, admin, adminId } = await setup(false);
   expect((await api.get('/coach/entitlement').set(coach)).body).toMatchObject({
@@ -401,24 +427,49 @@ it('preserves the existing student-only and delete-plan errors for an expired co
   );
   expect((await ctx.api.delete('/plans/' + planId).set(ctx.coach)).status).toBe(409);
 });
-const activeStatuses = [
-  'trial',
-  'trial_grace',
-  'vip',
-  'vip_grace',
-  'legacy_free',
-  'legacy_free_grace',
-  'off',
-] as const;
+it.each(['trial_until', 'legacy_free_until'] as const)(
+  'blocks plan creation the day after %s and exposes the stored end date',
+  async (field) => {
+    const ctx = await setup();
+    const yesterday = billingDay(new Date(Date.now() - 86400000));
+    await ctx.db
+      .updateTable('coach_entitlements')
+      .set({ [field]: yesterday })
+      .where('coach_user_id', '=', ids.coach)
+      .execute();
+    const state = await ctx.api.get('/coach/entitlement').set(ctx.coach);
+    expect(state.status).toBe(200);
+    expect(state.body).toMatchObject({
+      status: 'expired',
+      until: null,
+      graceUntil: null,
+      daysLeft: 0,
+      lastDates: { [field === 'trial_until' ? 'trialUntil' : 'legacyFreeUntil']: yesterday },
+    });
+    const plan = await ctx.api.post('/plans').set(ctx.coach).send({
+      trainee_id: ids.trainee,
+      name: 'Plan',
+      start_date: '2027-01-01',
+      end_date: '2027-01-28',
+      plan_weeks: 4,
+      source: 'coach',
+    });
+    expect([plan.status, plan.body]).toEqual([
+      402,
+      { error: 'ENTITLEMENT_REQUIRED', status: 'expired', reason: 'expired' },
+    ]);
+  },
+);
+const activeStatuses = ['trial', 'vip', 'vip_grace', 'legacy_free', 'off'] as const;
 async function setStatus(
   ctx: Awaited<ReturnType<typeof setup>>,
   status: (typeof activeStatuses)[number],
 ) {
   if (status === 'off') return;
-  const date = billingDay(new Date(Date.now() - (status.endsWith('_grace') ? 86400000 : 0)));
+  const date = billingDay(new Date(Date.now() - (status === 'vip_grace' ? 86400000 : 0)));
   const patch = status.startsWith('vip')
     ? { vip_tier: 'starter' as const, vip_student_limit: 10, vip_until: date }
-    : status.startsWith('trial')
+    : status === 'trial'
       ? { trial_until: date }
       : { legacy_free_until: date };
   await ctx.db
@@ -517,7 +568,7 @@ it.each(activeStatuses)(
 
     const video = await createReadyAttachment(ctx, ctx.traineeToken);
     const path = '/videos/' + video,
-      locked = status.startsWith('trial');
+      locked = status === 'trial';
     const feedback = { student_id: ids.trainee, video_id: video, text: 'review' };
     await ctx.db
       .insertInto('feedback')

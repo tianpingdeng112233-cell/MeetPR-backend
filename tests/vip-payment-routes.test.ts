@@ -71,6 +71,72 @@ async function setup(config: Partial<Config> = {}, logger?: pino.Logger) {
 const base = '/coach/vip',
   adm = '/admin/vip';
 const open = { kind: 'open', tier: 'starter', channel: 'wechat' };
+it.each(['quote', 'orders'])('reports the applied coupon percentage on %s', async (endpoint) => {
+  const { api, coach, admin } = await setup();
+  const coupon = await api
+    .post(adm + '/coupons')
+    .set(admin)
+    .send({
+      code: 'SAVE23',
+      percent_off: 23,
+      valid_from: '2020-01-01',
+      valid_until: '2099-01-01',
+    });
+  expect(coupon.status).toBe(201);
+  const selection = endpoint === 'orders' ? open : { kind: 'open', tier: 'starter' };
+  const submit = (code?: string) =>
+    api
+      .post(base + '/' + endpoint)
+      .set(coach)
+      .send({ ...selection, coupon: code });
+  const success = endpoint === 'orders' ? 201 : 200;
+  const applied = await submit('SAVE23');
+  expect([applied.status, applied.body.couponPercentOff, applied.body.payableCents]).toEqual([
+    success,
+    23,
+    19173,
+  ]);
+  const none = await submit();
+  expect([none.status, none.body.couponPercentOff, none.body.payableCents]).toEqual([
+    success,
+    null,
+    24900,
+  ]);
+  const invalid = await submit('UNKNOWN');
+  expect(invalid.status).toBe(422);
+  expect(invalid.body).toMatchObject({
+    error: 'INVALID_COUPON',
+    couponValid: false,
+    couponPercentOff: null,
+  });
+});
+
+it('lists all retail tiers for coaches including tiers ineligible for renewal', async () => {
+  const { api, coach, admin, traineeToken } = await setup();
+  const active = await api
+    .put('/admin/coaches/' + ids.coach + '/entitlement')
+    .set(admin)
+    .send({ vip_tier: 'growth', vip_until: '2099-12-31', note: 'active growth' });
+  expect(active.status).toBe(200);
+  const path = base + '/tiers';
+  expect((await api.get(path)).status).toBe(401);
+  expect((await api.get(path).set(auth(traineeToken))).status).toBe(403);
+  const catalog = await api.get(path).set(coach);
+  expect(catalog.status).toBe(200);
+  expect(catalog.body).toEqual({
+    tiers: [
+      { tier: 'starter', studentLimit: 10, listCents: 24900 },
+      { tier: 'growth', studentLimit: 25, listCents: 44900 },
+      { tier: 'senior', studentLimit: 50, listCents: 79900 },
+    ],
+  });
+  const rejected = await api
+    .post(base + '/quote')
+    .set(coach)
+    .send({ kind: 'renew', tier: 'starter' });
+  expect([rejected.status, rejected.body.error]).toEqual([422, 'RENEW_TIER_LOCKED']);
+});
+
 it('opens from trial, replaces checkout and records payment only once across three confirmations', async () => {
   const { db, api, coach } = await setup();
   await db

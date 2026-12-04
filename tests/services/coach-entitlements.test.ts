@@ -13,29 +13,60 @@ for (const [field, status, limit, video, rule] of [
   ['legacy_free_until', 'legacy_free', 50, true, 'per_student_daily'],
   ['trial_until', 'trial', null, false, 'trial_total'],
 ] as const) {
+  const graceEnd = status === 'vip' ? '2026-12-04' : null;
   it.each([
-    ['2026-12-01', status],
-    ['2026-12-02', status + '_grace'],
-    ['2026-12-04', status + '_grace'],
-    ['2026-12-05', 'expired'],
-  ])(field + ' inclusive end and grace on %s', (today, expected) => {
+    ['2026-11-30', status, 1],
+    ['2026-12-01', status, 0],
+    ['2026-12-02', status === 'vip' ? 'vip_grace' : 'expired', status === 'vip' ? 2 : 0],
+    ['2026-12-03', status === 'vip' ? 'vip_grace' : 'expired', status === 'vip' ? 1 : 0],
+    ['2026-12-04', status === 'vip' ? 'vip_grace' : 'expired', 0],
+    ['2026-12-05', 'expired', 0],
+  ] as const)(field + ' on %s returns %s with %i days left', (today, expected, daysLeft) => {
     const result = resolveEntitlement(
       { ...empty, [field]: '2026-12-01', vip_tier: 'growth', vip_student_limit: 25 },
       today,
       59,
     );
-    expect(result.status).toBe(expected);
-    if (expected !== 'expired')
+    expect(result).toMatchObject({ status: expected, daysLeft });
+    if (expected === 'expired') {
+      expect(result).toMatchObject({
+        until: null,
+        graceUntil: null,
+        canPlan: false,
+        canVideo: false,
+        importRule: 'blocked',
+      });
+    } else {
       expect(result).toMatchObject({
         studentLimit: limit,
         canPlan: true,
         canVideo: video,
         importRule: rule,
         until: '2026-12-01',
-        graceUntil: '2026-12-04',
+        graceUntil: graceEnd,
       });
+    }
   });
 }
+it('falls back to a still-active trial the day after the free month ends', () => {
+  expect(
+    resolveEntitlement(
+      {
+        ...empty,
+        legacy_free_until: '2026-12-01',
+        trial_until: '2026-12-08',
+      },
+      '2026-12-02',
+      0,
+    ),
+  ).toMatchObject({
+    status: 'trial',
+    until: '2026-12-08',
+    graceUntil: null,
+    daysLeft: 6,
+    canVideo: false,
+  });
+});
 it('prefers VIP grace over free month and trial, and expires an empty row', () => {
   expect(
     resolveEntitlement(

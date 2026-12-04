@@ -1,6 +1,6 @@
 import type { Logger } from '../../logger';
 import type { Transaction } from 'kysely';
-import type { Database } from '../../db/types';
+import { WEB_LOGIN_ROLES, type Database, type UserRole } from '../../db/types';
 import { requireRole } from '../../middleware/auth';
 import { storePasswordAndRevokeSessions } from '../../services/password';
 import bcrypt from 'bcrypt';
@@ -88,7 +88,12 @@ async function issueCoachSession(
   };
 }
 
-async function smsCoach(trx: Transaction<Database>, phone: string, accountId: string | null) {
+async function smsCoach(
+  trx: Transaction<Database>,
+  phone: string,
+  accountId: string | null,
+  roles: readonly UserRole[],
+) {
   const user =
     accountId &&
     (await trx
@@ -96,7 +101,7 @@ async function smsCoach(trx: Transaction<Database>, phone: string, accountId: st
       .select(['id', 'phone', 'role', 'created_at'])
       .where('id', '=', accountId)
       .where('phone', '=', phone)
-      .where('role', '=', 'coach')
+      .where('role', 'in', roles)
       .forUpdate()
       .executeTakeFirst());
   if (!user) throw new CoachSignupError(404, 'COACH_NOT_FOUND');
@@ -154,7 +159,7 @@ export function coachSignupRouter(deps: CoachSignupDeps & { requireAuth: Request
       if (!body.success) throw new CoachSignupError(422, 'VALIDATION_ERROR');
       const { phone, code } = body.data;
       const login = await withCoachOtp(deps, phone, 'login', code, async (trx, accountId) =>
-        issueCoachSession(deps, trx, await smsCoach(trx, phone, accountId)),
+        issueCoachSession(deps, trx, await smsCoach(trx, phone, accountId, WEB_LOGIN_ROLES)),
       );
       res.json(login);
     }),
@@ -166,7 +171,7 @@ export function coachSignupRouter(deps: CoachSignupDeps & { requireAuth: Request
       if (!body.success) throw new CoachSignupError(422, 'VALIDATION_ERROR');
       const { phone, code, password } = body.data;
       await withCoachOtp(deps, phone, 'reset', code, async (trx, accountId) => {
-        const user = await smsCoach(trx, phone, accountId);
+        const user = await smsCoach(trx, phone, accountId, ['coach']);
         await storePasswordAndRevokeSessions(
           trx,
           user.id,
