@@ -6,6 +6,7 @@ import {
 } from '../../domain/exercise-ref';
 import { randomUUID } from 'node:crypto';
 
+import { videoRestriction } from '../../services/coach-entitlements';
 import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import { sql } from 'kysely';
@@ -53,6 +54,7 @@ type SendMessageResult =
   | { outcome: 'message'; message: MessageRow; created: boolean };
 
 interface ConversationsRouterDeps {
+  billingEnforced?: boolean;
   db: Kysely<Database>;
   logger: Logger;
   pushEnabled?: boolean;
@@ -263,6 +265,7 @@ async function serializeMessage(
   oss: OssService | undefined,
   signOptions: OssSignOptions,
   signedVideoUrls = new Map<string, Promise<string>>(),
+  locked = false,
 ): Promise<MessageWire> {
   const isImage = row.kind === 'image';
   const imageUrl =
@@ -270,7 +273,7 @@ async function serializeMessage(
       ? await oss.signGetUrl(row.attachment_oss_key, IMAGE_URL_TTL_SECONDS, signOptions)
       : null;
   let videoUrl: string | null = null;
-  if (row.video_id !== null && oss && row.video_oss_key !== null) {
+  if (!locked && row.video_id !== null && oss && row.video_oss_key !== null) {
     let signedUrl = signedVideoUrls.get(row.video_oss_key);
     if (!signedUrl) {
       signedUrl = oss.signGetUrl(row.video_oss_key, IMAGE_URL_TTL_SECONDS, signOptions);
@@ -293,7 +296,12 @@ async function serializeMessage(
     exercise_ref: row.exercise_ref,
     ...(row.video_id !== null && row.set_ref === null ? { video_id: row.video_id } : {}),
     video_url: videoUrl,
-    ...(await videoPreview(row.video_id === null ? null : row.video_oss_key, oss, signOptions)),
+    ...(await videoPreview(
+      row.video_id === null ? null : row.video_oss_key,
+      oss,
+      signOptions,
+      locked,
+    )),
     video_expires_in: videoUrl === null ? null : IMAGE_URL_TTL_SECONDS,
     client_id: row.client_id,
     created_at: timestamp(row.created_at),
@@ -686,6 +694,9 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
         res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
         return;
       }
+      const locked =
+        selected.some((m) => m.video_id !== null && !uuidEquals(m.sender_id, user.id)) &&
+        !!(await videoRestriction(db, deps.billingEnforced, user));
       const signedVideoUrls = new Map<string, Promise<string>>();
       const messages = await Promise.all(
         selected.map((message) =>
@@ -704,6 +715,7 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
             oss,
             signOptions,
             signedVideoUrls,
+            locked && message.video_id !== null && !uuidEquals(message.sender_id, user.id),
           ),
         ),
       );

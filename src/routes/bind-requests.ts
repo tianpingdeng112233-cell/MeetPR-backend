@@ -21,6 +21,7 @@ import { route, validationEnvelope } from './http';
 import { ServiceUntilSchema } from './service-term-schema';
 
 interface BindRequestsRouterDeps {
+  billingEnforced?: boolean;
   db: Kysely<Database>;
   logger: Logger;
   pushEnabled?: boolean;
@@ -206,6 +207,7 @@ export function coachBindRequestsRouter(deps: BindRequestsRouterDeps): ExpressRo
       }
 
       const result = await acceptBindRequest(deps.db, req.user.id, params.data.id, {
+        billingEnforced: deps.billingEnforced === true,
         skip_evaluation: body.data.skip_evaluation,
         skip_reason: body.data.skip_reason ?? null,
         service_until: body.data.service_until ?? null,

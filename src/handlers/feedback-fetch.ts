@@ -49,6 +49,7 @@ export async function fetchCoachFeedback(
   locale?: PreferredLocale,
   oss?: OssService,
   caps?: string | string[],
+  locked = false,
 ): Promise<FeedbackWithVideoResponse[]> {
   const rows = await feedbackWithVideoQuery(db)
     .where('f.student_id', '=', studentId)
@@ -56,5 +57,5 @@ export async function fetchCoachFeedback(
     .orderBy('f.posted_at', 'desc')
     .execute();
 
-  return Promise.all(rows.map((row) => toFeedbackWithVideo(row, locale, oss, caps)));
+  return Promise.all(rows.map((row) => toFeedbackWithVideo(row, locale, oss, caps, locked)));
 }

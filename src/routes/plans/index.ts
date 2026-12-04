@@ -1,3 +1,4 @@
+import { requirePlan } from '../../services/coach-entitlements';
 import { randomUUID } from 'node:crypto';
 
 import { Router, type Router as ExpressRouter } from 'express';
@@ -108,6 +109,7 @@ import {
 } from './serialization';
 
 interface PlansRouterDeps {
+  billingEnforced?: boolean;
   db: Kysely<Database>;
   logger: Logger;
   pushEnabled?: boolean;
@@ -1268,6 +1270,21 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
           return;
         }
+        const routePath = (req.route as { path: string }).path;
+        if (
+          plan &&
+          deps.billingEnforced &&
+          routePath !== '/:id/pending-revision' &&
+          routePath !== '/days/:dayId/complete' &&
+          !(routePath === '/:id' && req.method === 'DELETE') &&
+          (plan.status === 'published' ||
+            (plan.status === 'paused' &&
+              req.method === 'PATCH' &&
+              routePath === '/:id' &&
+              (req.body as { status?: unknown } | undefined)?.status === 'published'))
+        ) {
+          await requirePlan(deps.db, deps.billingEnforced, user);
+        }
         next();
       })().catch(next);
     });
@@ -1283,6 +1300,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
+      await requirePlan(deps.db, deps.billingEnforced, user);
       const body = CreatePlanBodySchema.safeParse(req.body);
       if (!body.success) {
         res.status(400).json(validationEnvelope(body.error));
@@ -1764,6 +1782,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
+      await requirePlan(deps.db, deps.billingEnforced, user);
       const requester = await deps.db
         .selectFrom('users')
         .select('timezone')
@@ -1812,6 +1831,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (!plan || !uuidEquals(plan.coach_id, user.id)) {
           return { type: 'not-found' as const };
         }
+        await requirePlan(trx, deps.billingEnforced, user);
         if (plan.status !== 'draft') {
           return { type: 'not-draft' as const };
         }

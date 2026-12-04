@@ -1,3 +1,4 @@
+import { startCoachTrial } from '../../services/coach-entitlements';
 import bcrypt from 'bcrypt';
 import { randomUUID } from 'node:crypto';
 import {
@@ -266,6 +267,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             .executeTakeFirstOrThrow();
           const jti = randomUUID();
           await createSession(trx, user.id, jti);
+          if (user.role === 'coach') await startCoachTrial(trx, user.id);
           return { user, jti };
         });
       } catch (error: unknown) {

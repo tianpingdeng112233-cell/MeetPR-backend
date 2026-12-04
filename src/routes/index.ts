@@ -1,3 +1,4 @@
+import { coachEntitlementRouter } from './coach-entitlements';
 import { contactRequestsRouter } from './contact-requests';
 import { coachReviewsRouter } from './coach-reviews';
 import { createPreferredLocale } from '../middleware/preferred-locale';
@@ -54,6 +55,7 @@ interface RouteDeps {
 }
 
 export function mountRoutes(app: Express, deps: RouteDeps): void {
+  const billingEnforced = deps.config.COACH_BILLING_ENFORCED === true;
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
@@ -83,6 +85,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     '/plans',
     deps.requireAuth,
     plansRouter({
+      billingEnforced,
       db: deps.db,
       logger: deps.logger,
       pushEnabled: deps.config.PUSH_ENABLED,
@@ -94,11 +97,19 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use('/students', deps.requireAuth, studentSetsRouter({ db: deps.db }));
   app.use('/students', deps.requireAuth, studentReadinessRouter({ db: deps.db }));
   app.use('/students', deps.requireAuth, studentReviewsRouter({ db: deps.db }));
-  app.use('/students', deps.requireAuth, studentFeedbackRouter({ db: deps.db, oss: deps.oss }));
+  app.use(
+    '/students',
+    deps.requireAuth,
+    studentFeedbackRouter({ billingEnforced, db: deps.db, oss: deps.oss }),
+  );
   app.use('/students', deps.requireAuth, studentEvaluationsRouter({ db: deps.db }));
   app.use('/students', deps.requireAuth, studentOnboardingRouter({ db: deps.db }));
   app.use('/students', deps.requireAuth, bodyWeightsRouter({ db: deps.db }));
-  app.use('/students', deps.requireAuth, studentVideosRouter({ db: deps.db, oss: deps.oss }));
+  app.use(
+    '/students',
+    deps.requireAuth,
+    studentVideosRouter({ billingEnforced, db: deps.db, oss: deps.oss }),
+  );
   app.use('/students', deps.requireAuth, studentSignalsRouter({ db: deps.db }));
   app.use('/students', deps.requireAuth, studentTrainingStreakRouter({ db: deps.db }));
   app.use(
@@ -127,6 +138,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     '/conversations',
     deps.requireAuth,
     conversationsRouter({
+      billingEnforced,
       db: deps.db,
       logger: deps.logger,
       oss: deps.oss,
@@ -134,6 +146,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
       pushEnabled: deps.config.PUSH_ENABLED,
     }),
   );
+  app.use('/coach/entitlement', deps.requireAuth, coachEntitlementRouter(deps.db));
   app.use('/coach/plan-imports', deps.requireAuth, planImportsRouter(deps));
   app.use(
     '/coach',
@@ -142,12 +155,13 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   );
   app.use('/coach', deps.requireAuth, coachOverviewAlertsRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachExerciseStatsRouter({ db: deps.db }));
-  app.use('/coach', deps.requireAuth, coachFeedbackRouter({ db: deps.db }));
+  app.use('/coach', deps.requireAuth, coachFeedbackRouter({ billingEnforced, db: deps.db }));
   app.use('/coach', deps.requireAuth, coachInviteCodesRouter({ db: deps.db }));
   app.use(
     '/coach',
     deps.requireAuth,
     coachBindRequestsRouter({
+      billingEnforced,
       db: deps.db,
       logger: deps.logger,
       pushEnabled: deps.config.PUSH_ENABLED,
@@ -169,6 +183,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     '/uploads',
     deps.requireAuth,
     uploadsRouter({
+      billingEnforced,
       db: deps.db,
       logger: deps.logger,
       oss: deps.oss,
@@ -178,6 +193,6 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/videos',
     deps.requireAuth,
-    videoMarkersRouter({ db: deps.db, oss: deps.oss, logger: deps.logger }),
+    videoMarkersRouter({ billingEnforced, db: deps.db, oss: deps.oss, logger: deps.logger }),
   );
 }

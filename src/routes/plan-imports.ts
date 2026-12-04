@@ -12,7 +12,8 @@ import {
   claimWeekCall,
   DAILY_LIMIT,
   recordOutline,
-  remainingToday,
+  canStartOutline,
+  importQuota,
   shanghaiDay,
 } from '../services/plan-import/runs';
 import { parseWeeks } from '../services/plan-import/parse-weeks';
@@ -26,6 +27,7 @@ import {
   trimBlockOutlines,
   WeeksRequestSchema,
 } from '../services/plan-import/input';
+import { EntitlementRequired, currentEntitlement } from '../services/coach-entitlements';
 import { route } from './http';
 
 export function planImportsRouter(deps: {
@@ -35,6 +37,7 @@ export function planImportsRouter(deps: {
   planImportModel?: PlanImportModel | undefined;
 }): ExpressRouter {
   const router = Router();
+  const enforced = deps.config.COACH_BILLING_ENFORCED === true;
   const enabled = Boolean(deps.config.DEEPSEEK_API_KEY?.trim());
   const model =
     deps.planImportModel ??
@@ -49,7 +52,8 @@ export function planImportsRouter(deps: {
     route(async (req, res) => {
       try {
         await handler(req, res);
-      } catch {
+      } catch (error) {
+        if (error instanceof EntitlementRequired) throw error;
         // Error objects can contain provider responses or body-parser cell text.
         deps.logger.error({ coach_id: req.user?.id, result_code: 'INTERNAL_ERROR' }, 'plan_import');
         res.status(500).json({ error: 'internal_error' });
@@ -68,12 +72,15 @@ export function planImportsRouter(deps: {
         res.status(404).json({ error: 'TRAINEE_NOT_FOUND' });
         return;
       }
+      const quota =
+        enabled || enforced
+          ? await importQuota(deps.db, req.user.id, query.data.trainee_id, enforced)
+          : null;
       res.json({
         enabled,
-        daily_limit: DAILY_LIMIT,
-        remaining_today: enabled
-          ? await remainingToday(deps.db, req.user.id, query.data.trainee_id)
-          : 0,
+        ...(enforced && quota ? { rule: quota.rule } : {}),
+        daily_limit: quota?.limit ?? DAILY_LIMIT,
+        remaining_today: enabled ? (quota?.remaining ?? 0) : 0,
       });
     }),
   );
@@ -110,7 +117,7 @@ export function planImportsRouter(deps: {
       }
       const quotaError = () =>
         res.status(429).json({ error: 'IMPORT_DAILY_LIMIT', remaining_today: 0 });
-      if ((await remainingToday(deps.db, req.user.id, body.data.trainee_id)) === 0) {
+      if (!(await canStartOutline(deps.db, req.user.id, body.data.trainee_id, enforced))) {
         quotaError();
         return;
       }
@@ -143,13 +150,17 @@ export function planImportsRouter(deps: {
         res.status(422).json({ error: 'NO_TRAINING_WEEKS' });
         return;
       }
-      const run = await recordOutline(deps.db, {
-        coach_id: req.user.id,
-        trainee_id: body.data.trainee_id,
-        source: body.data.source,
-        input_chars: inputChars,
-        ...usage,
-      });
+      const run = await recordOutline(
+        deps.db,
+        {
+          coach_id: req.user.id,
+          trainee_id: body.data.trainee_id,
+          source: body.data.source,
+          input_chars: inputChars,
+          ...usage,
+        },
+        enforced,
+      );
       if (!run) {
         quotaError();
         return;
@@ -193,6 +204,9 @@ export function planImportsRouter(deps: {
         res.status(413).json({ error: 'PAYLOAD_TOO_LARGE' });
         return;
       }
+      // The outline already consumed quota. Check expiry before the run's day window.
+      if (enforced && (await currentEntitlement(deps.db, req.user.id)).status === 'expired')
+        throw new EntitlementRequired('expired', 'expired');
       const { start, end } = shanghaiDay();
       const run = await deps.db
         .selectFrom('plan_import_runs')

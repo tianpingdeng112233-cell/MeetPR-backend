@@ -18,7 +18,7 @@ const applicant = {
   device: 'both',
 };
 const databases: Kysely<Database>[] = [];
-async function context(enabled = true) {
+async function context(enabled = true, trace?: string[]) {
   const migrations = [
     '0001-init-users.sql',
     '0003.5-init-profile-tables.sql',
@@ -29,6 +29,7 @@ async function context(enabled = true) {
     '0065-email-channel.sql',
     '0066-add-user-timezone.sql',
     '0075-coach-applications.sql',
+    '0095-coach-entitlements.sql',
   ];
   let db: Kysely<Database>;
   if (process.env.SPEC093_TEST_DATABASE_URL) {
@@ -45,6 +46,16 @@ async function context(enabled = true) {
   } else {
     const mem = makeMigrationDb();
     for (const file of migrations) runMigration(mem, `db/migrations/${file}`);
+    if (trace) {
+      const record = (query: string) => {
+        const command =
+          /^(begin|rollback|commit)\b|^insert into "(users|coach_entitlements|coach_entitlement_events)"/i.exec(
+            query.trim(),
+          );
+        if (command) trace.push(command[1] ?? command[2] ?? '');
+      };
+      mem.on('query', record);
+    }
     const { Pool } = mem.adapters.createPg();
     db = createDb(new Pool());
   }
@@ -117,6 +128,19 @@ describe('coach applications', () => {
     const approved = await request(app).post(`/admin/coach-applications/${id}/approve`).set(auth);
     expect(approved.status).toBe(200);
     expect(approved.body).toMatchObject({ status: 'approved', welcome_email_sent: true });
+    const trial = await db
+      .selectFrom('coach_entitlements')
+      .selectAll()
+      .where('coach_user_id', '=', String(approved.body.user_id))
+      .executeTakeFirstOrThrow();
+    expect(trial.trial_started_on).toBeTruthy();
+    expect(trial.trial_until).toBeTruthy();
+    const events = await db
+      .selectFrom('coach_entitlement_events')
+      .selectAll()
+      .where('coach_user_id', '=', String(approved.body.user_id))
+      .execute();
+    expect(events).toMatchObject([{ kind: 'trial_started', actor_user_id: adminId }]);
     const welcome = mailContent(mail, 1);
     expect(welcome.text).toContain('7 天');
     expect(welcome.html).toContain('安装 App');
@@ -505,4 +529,99 @@ describe('coach applications', () => {
     );
     expect((await request(app).get('/coach/login')).status).toBe(401);
   });
+});
+it('provisions one Shanghai calendar month and never restarts a rotated account trial', async () => {
+  const { provisionCoach } = await import('../scripts/provision-coach-global');
+  const { db } = await context();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2028-01-30T16:00:00Z'));
+  try {
+    const email = 'provision@example.invalid';
+    expect(await provisionCoach(db, email, 'disabled', 'Asia/Shanghai')).toBe('created');
+    expect(await provisionCoach(db, email, 'rotated', 'Asia/Shanghai')).toBe('rotated');
+    const events = await db.selectFrom('coach_entitlement_events').selectAll().execute();
+    expect(events).toMatchObject([
+      {
+        kind: 'trial_started',
+        before: null,
+        after: { trial_started_on: '2028-01-31', trial_until: '2028-02-29' },
+      },
+    ]);
+    const student = 'student@example.invalid';
+    await db
+      .insertInto('users')
+      .values({ role: 'coached_student', email: student, password_hash: 'disabled' })
+      .execute();
+    await expect(provisionCoach(db, student, 'disabled', 'Asia/Shanghai')).rejects.toThrow(
+      'EMAIL_TAKEN_BY_ROLE',
+    );
+    expect(await db.selectFrom('coach_entitlements').selectAll().execute()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('starts a trial on the existing non-production coach phone registration path', async () => {
+  const { app, db } = await context();
+  const created = await request(app)
+    .post('/auth/register')
+    .send({ role: 'coach', phone: '+8613800000074', password: crypto.randomUUID() });
+  expect(created.status).toBe(201);
+  expect(
+    await db
+      .selectFrom('coach_entitlement_events')
+      .select('kind')
+      .where('coach_user_id', '=', String(created.body.user.id))
+      .execute(),
+  ).toEqual([{ kind: 'trial_started' }]);
+});
+it('rolls back provisioning when the trial event cannot be written', async () => {
+  const trace: string[] = [];
+  const { db } = await context(true, trace);
+  const { provisionCoach } = await import('../scripts/provision-coach-global');
+  await sql`ALTER TABLE coach_entitlement_events ADD CONSTRAINT test_refuse_trial CHECK (kind <> 'trial_started')`.execute(
+    db,
+  );
+  await expect(
+    provisionCoach(db, 'failure@example.invalid', 'disabled', 'Asia/Shanghai'),
+  ).rejects.toThrow(/test_refuse_trial/);
+  if (process.env.SPEC093_TEST_DATABASE_URL) {
+    expect(await db.selectFrom('users').select('id').execute()).toEqual([]);
+    expect(await db.selectFrom('coach_entitlements').selectAll().execute()).toEqual([]);
+  } else {
+    // pg-mem does not implement transaction rollback. Observe the SQL sent to the driver.
+    expect(trace).toEqual(['begin', 'users', 'coach_entitlements', 'rollback']);
+  }
+  expect(await db.selectFrom('coach_entitlement_events').selectAll().execute()).toEqual([]);
+});
+it('rolls back approval, trial and event together when the application cannot be finalized', async () => {
+  const trace: string[] = [];
+  const { db, app, adminId, auth } = await context(true, trace);
+  await db
+    .insertInto('users')
+    .values({ id: adminId, role: 'admin', password_hash: 'disabled' })
+    .execute();
+  const applied = await request(app).post('/coach-applications').send(applicant);
+  await sql`ALTER TABLE coach_applications ADD CONSTRAINT test_reject_approval CHECK (status <> 'approved')`.execute(
+    db,
+  );
+  trace.length = 0;
+  const r = await request(app)
+    .post('/admin/coach-applications/' + String(applied.body.id) + '/approve')
+    .set(auth);
+  expect(r.status).toBe(500);
+  if (process.env.SPEC093_TEST_DATABASE_URL) {
+    expect(await db.selectFrom('coach_entitlements').selectAll().execute()).toEqual([]);
+    expect(await db.selectFrom('coach_entitlement_events').selectAll().execute()).toEqual([]);
+    expect(await db.selectFrom('users').select('id').where('role', '=', 'coach').execute()).toEqual(
+      [],
+    );
+  } else {
+    expect(trace).toEqual([
+      'begin',
+      'users',
+      'coach_entitlements',
+      'coach_entitlement_events',
+      'rollback',
+    ]);
+  }
 });

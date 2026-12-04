@@ -898,6 +898,19 @@ export interface CoachStudentPlanViewsTable {
   seen_at: Date;
 }
 
+export type VipTier = 'starter' | 'growth' | 'senior' | 'custom';
+export interface CoachEntitlementsTable {
+  coach_user_id: string;
+  trial_started_on: NullableColumn<string>;
+  trial_until: NullableColumn<string>;
+  vip_tier: NullableColumn<VipTier>;
+  vip_student_limit: NullableColumn<number>;
+  vip_until: NullableColumn<string>;
+  legacy_free_until: NullableColumn<string>;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
+}
+
 export interface ContactRequestsTable {
   id: Generated<string>;
   kind: 'site_contact' | 'vip_capacity';
@@ -913,6 +926,17 @@ export interface ContactRequestsTable {
 
 export interface Database {
   contact_requests: ContactRequestsTable;
+  coach_entitlements: CoachEntitlementsTable;
+  coach_entitlement_events: {
+    id: Generated<string>;
+    coach_user_id: string;
+    kind: 'trial_started' | 'admin_set' | 'legacy_backfill';
+    actor_user_id: NullableColumn<string>;
+    before: NullableJsonColumn<unknown>;
+    after: ColumnType<unknown, string, never>;
+    note: NullableColumn<string>;
+    created_at: TimestampColumn;
+  };
   listed_coaches: ListedCoachesTable;
   coach_review_accounts: CoachReviewAccountsTable;
   coach_review_otps: CoachReviewOtpsTable;

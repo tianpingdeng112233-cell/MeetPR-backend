@@ -2,6 +2,13 @@ import type { Kysely } from 'kysely';
 import type { Database } from '../../db/types';
 import type { TokenUsage } from './model';
 
+import {
+  currentEntitlement,
+  EntitlementRequired,
+  importCount,
+  TRIAL_IMPORT_LIMIT,
+} from '../coach-entitlements';
+
 export const DAILY_LIMIT = 3;
 
 /** Calendar midnight in Shanghai, not the training-day cutover used elsewhere. */
@@ -16,6 +23,7 @@ export async function remainingToday(
   coachId: string,
   traineeId: string,
   now = new Date(),
+  limit = DAILY_LIMIT,
 ) {
   const { start, end } = shanghaiDay(now);
   const row = await db
@@ -26,9 +34,52 @@ export async function remainingToday(
     .where('created_at', '>=', start)
     .where('created_at', '<', end)
     .executeTakeFirstOrThrow();
-  return Math.max(0, DAILY_LIMIT - Number(row.count));
+  return Math.max(0, limit - Number(row.count));
 }
 
+export async function importQuota(
+  db: Kysely<Database>,
+  coachId: string,
+  traineeId: string,
+  enforced: boolean,
+  now = new Date(),
+) {
+  const state = enforced ? await currentEntitlement(db, coachId, now) : null;
+  const rule = state?.importRule ?? 'per_student_daily';
+  if (rule === 'blocked')
+    return { rule, limit: 0, remaining: 0, error: new EntitlementRequired('expired', 'expired') };
+  if (state && rule === 'trial_total') {
+    const limit = TRIAL_IMPORT_LIMIT;
+    const used = await importCount(db, coachId);
+    return {
+      rule,
+      limit,
+      remaining: Math.max(0, limit - used),
+      error:
+        used >= limit
+          ? new EntitlementRequired('trial_import_limit', state.status, { used, limit })
+          : null,
+    };
+  }
+  const limit = enforced ? 5 : DAILY_LIMIT;
+  return {
+    rule,
+    limit,
+    remaining: await remainingToday(db, coachId, traineeId, now, limit),
+    error: null,
+  };
+}
+export async function canStartOutline(
+  db: Kysely<Database>,
+  coachId: string,
+  traineeId: string,
+  enforced: boolean,
+  now = new Date(),
+) {
+  const quota = await importQuota(db, coachId, traineeId, enforced, now);
+  if (quota.error) throw quota.error;
+  return quota.remaining > 0;
+}
 export async function recordOutline(
   db: Kysely<Database>,
   input: {
@@ -37,6 +88,7 @@ export async function recordOutline(
     source: 'file' | 'paste';
     input_chars: number;
   } & TokenUsage,
+  enforced = false,
 ) {
   // Only the short quota check/insert is serialized. Never hold a lock during inference.
   return db.transaction().execute(async (tx) => {
@@ -47,7 +99,8 @@ export async function recordOutline(
       .forUpdate()
       .executeTakeFirstOrThrow();
     const now = new Date();
-    if ((await remainingToday(tx, input.coach_id, input.trainee_id, now)) === 0) return undefined;
+    if (!(await canStartOutline(tx, input.coach_id, input.trainee_id, enforced, now)))
+      return undefined;
     return tx
       .insertInto('plan_import_runs')
       .values({ ...input, created_at: now })

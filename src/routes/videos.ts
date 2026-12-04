@@ -1,5 +1,6 @@
 import { serializeSetLogWeight } from '../handlers/set-log-serialization';
 import { catalogName } from '../i18n/copy';
+import { videoRestriction } from '../services/coach-entitlements';
 import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
@@ -17,6 +18,7 @@ const WALL_LIMIT = 100; // Newest-first cap; paging is a post-V0.1 concern.
 const ParamsSchema = z.object({ id: z.string().uuid() });
 
 interface StudentVideosRouterDeps {
+  billingEnforced?: boolean;
   db: Kysely<Database>;
   oss?: OssService | undefined;
 }
@@ -98,10 +100,12 @@ export function studentVideosRouter(deps: StudentVideosRouterDeps): ExpressRoute
 
       const rows = await query.orderBy('a.created_at', 'desc').limit(WALL_LIMIT).execute();
 
+      const locked =
+        isBondedCoach && !!(await videoRestriction(db, deps.billingEnforced, req.user));
       const videos = await Promise.all(
         rows.map(async (row) => ({
           id: row.id,
-          ...(await videoPreview(row.oss_key, deps.oss)),
+          ...(await videoPreview(row.oss_key, deps.oss, undefined, locked)),
           set_log_id: row.set_log_id,
           plan_exercise_id: row.plan_exercise_id,
           exercise_name:

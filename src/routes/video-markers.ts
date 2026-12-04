@@ -1,3 +1,4 @@
+import { requireVideo } from '../services/coach-entitlements';
 import { Router, type Router as ExpressRouter } from 'express';
 import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
@@ -40,6 +41,7 @@ const CreateMarkerBodySchema = z
   }));
 
 interface VideoMarkersRouterDeps {
+  billingEnforced?: boolean;
   db: Kysely<Database>;
   oss?: OssService | undefined;
   logger?: { warn: (obj: unknown, msg: string) => void } | undefined;
@@ -118,6 +120,8 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
         res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
         return;
       }
+      if (access.relation === 'bonded_coach')
+        await requireVideo(db, deps.billingEnforced, req.user);
       if (access.video.status !== 'ready') {
         res.status(409).json({ error: 'ATTACHMENT_NOT_READY', status: access.video.status });
         return;
@@ -182,6 +186,7 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
         res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
         return;
       }
+      await requireVideo(db, deps.billingEnforced, req.user);
       if (access.video.status !== 'ready') {
         res.status(409).json({ error: 'ATTACHMENT_NOT_READY', status: access.video.status });
         return;
@@ -239,6 +244,7 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
         res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
         return;
       }
+      await requireVideo(db, deps.billingEnforced, req.user);
       if (access.video.status !== 'ready') {
         res.status(409).json({ error: 'ATTACHMENT_NOT_READY', status: access.video.status });
         return;
@@ -345,6 +351,7 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
         res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
         return;
       }
+      await requireVideo(db, deps.billingEnforced, req.user);
       if (access.video.status !== 'ready') {
         res.status(409).json({ error: 'ATTACHMENT_NOT_READY', status: access.video.status });
         return;

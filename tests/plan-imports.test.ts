@@ -14,7 +14,14 @@ import type {
 } from '../src/services/plan-import/model';
 
 import { request } from './helpers/inMemoryRequest';
-import { auth, config, ids, makeContext, type TestContext } from './helpers/studentActions';
+import {
+  auth,
+  config,
+  ids,
+  makeContext,
+  signToken,
+  type TestContext,
+} from './helpers/studentActions';
 
 const outline: Outline = {
   sheet: '2026',
@@ -62,14 +69,22 @@ const weekResult = (index: number): WeekResult => ({
   ],
 });
 
-async function enabledContext(model: PlanImportModel, logger = pino({ level: 'silent' })) {
+async function enabledContext(
+  model: PlanImportModel,
+  logger = pino({ level: 'silent' }),
+  billingEnforced = false,
+) {
   const ctx = await makeContext();
   contexts.push(ctx);
   await sql.raw(readFileSync('db/migrations/0076-plan-import-runs.sql', 'utf8')).execute(ctx.db);
   ctx.app = createApp({
     db: ctx.db,
     logger,
-    config: { ...config, DEEPSEEK_API_KEY: 'test-placeholder' },
+    config: {
+      ...config,
+      COACH_BILLING_ENFORCED: billingEnforced,
+      DEEPSEEK_API_KEY: 'test-placeholder',
+    },
     planImportModel: model,
   });
   return ctx;
@@ -3414,3 +3429,146 @@ it.each([
   expect(result.body.blocks[0].sheets).toEqual([first, last]);
   expect(result.body.weeks).toEqual(result.body.blocks[0].weeks);
 });
+it.each(['trial', 'trial_grace'])(
+  'shares ten %s outlines across students, finishes the tenth weeks call, and blocks it after expiry',
+  async (trialStatus) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+    const ctx = await enabledContext(
+      {
+        outline: vi.fn().mockResolvedValue(outline),
+        parseWeek: vi.fn().mockResolvedValue(weekResult(0)),
+      },
+      undefined,
+      true,
+    );
+    await sql
+      .raw(readFileSync('db/migrations/0095-coach-entitlements.sql', 'utf8'))
+      .execute(ctx.db);
+    await ctx.db
+      .updateTable('coach_entitlements')
+      .set({ trial_until: trialStatus === 'trial' ? '2026-12-01' : '2026-11-30' })
+      .where('coach_user_id', '=', ids.coach)
+      .execute();
+    await ctx.db
+      .insertInto('bind_requests')
+      .values({
+        student_id: ids.otherStudent,
+        coach_id: ids.coach,
+        status: 'accepted',
+        expired_at: new Date(),
+      })
+      .execute();
+    const api = request(ctx.app),
+      coach = auth(ctx.coachToken);
+    const start = (id: string) =>
+      api
+        .post('/coach/plan-imports')
+        .set(coach)
+        .send({ ...input, trainee_id: id });
+    let last = '';
+    for (let i = 0; i < 10; i++) {
+      const r = await start(i % 2 === 0 ? ids.trainee : ids.otherStudent);
+      expect(r.status).toBe(200);
+      last = String(r.body.import_id);
+    }
+    const status = () => api.get('/coach/plan-imports/status?trainee_id=' + ids.trainee).set(coach);
+    expect((await status()).body).toMatchObject({ remaining_today: 0, rule: 'trial_total' });
+    const stopped = await start(ids.trainee);
+    expect([stopped.status, stopped.body]).toEqual([
+      402,
+      {
+        error: 'ENTITLEMENT_REQUIRED',
+        status: trialStatus,
+        reason: 'trial_import_limit',
+        limit: 10,
+        used: 10,
+      },
+    ]);
+    const weeks = () =>
+      api
+        .post('/coach/plan-imports/' + last + '/weeks')
+        .set(coach)
+        .send({ header_cells: [], weeks: [{ index: 0, cells: [[1, 1, 'squat']] }] });
+    expect((await weeks()).status).toBe(200);
+    vi.setSystemTime(new Date('2026-12-04T16:00:00Z'));
+    // Renew only the access token. The original outline crosses Shanghai midnight.
+    Object.assign(coach, auth(signToken(ids.coach, 'coach')));
+    for (const r of [await start(ids.trainee), await weeks()])
+      expect([r.status, r.body]).toEqual([
+        402,
+        { error: 'ENTITLEMENT_REQUIRED', reason: 'expired', status: 'expired' },
+      ]);
+    expect((await status()).body).toMatchObject({ rule: 'blocked', remaining_today: 0 });
+  },
+);
+
+it.each(['vip', 'vip_grace', 'legacy_free', 'legacy_free_grace'])(
+  'allows five %s outlines per student and resets at Shanghai midnight',
+  async (status) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T15:59:00Z'));
+    const ctx = await enabledContext(
+      {
+        outline: vi.fn().mockResolvedValue(outline),
+        parseWeek: vi.fn().mockResolvedValue(weekResult(0)),
+      },
+      undefined,
+      true,
+    );
+    await sql
+      .raw(readFileSync('db/migrations/0095-coach-entitlements.sql', 'utf8'))
+      .execute(ctx.db);
+    await ctx.db
+      .updateTable('coach_entitlements')
+      .set(
+        status.startsWith('vip')
+          ? {
+              vip_tier: 'growth',
+              vip_student_limit: 25,
+              vip_until: status === 'vip' ? '2099-12-01' : '2026-11-30',
+            }
+          : { legacy_free_until: status === 'legacy_free' ? '2099-12-01' : '2026-11-30' },
+      )
+      .where('coach_user_id', '=', ids.coach)
+      .execute();
+    await ctx.db
+      .insertInto('bind_requests')
+      .values({
+        student_id: ids.otherStudent,
+        coach_id: ids.coach,
+        status: 'accepted',
+        expired_at: new Date(),
+      })
+      .execute();
+    const api = request(ctx.app),
+      coach = auth(ctx.coachToken);
+    const start = (id: string) =>
+      api
+        .post('/coach/plan-imports')
+        .set(coach)
+        .send({ ...input, trainee_id: id });
+    expect(
+      (await api.get('/coach/plan-imports/status?trainee_id=' + ids.trainee).set(coach)).body,
+    ).toMatchObject({ daily_limit: 5, rule: 'per_student_daily' });
+    let last = '';
+    for (let i = 0; i < 5; i++) {
+      const run = await start(ids.trainee);
+      expect(run.status).toBe(200);
+      last = String(run.body.import_id);
+    }
+    expect(
+      (
+        await api
+          .post('/coach/plan-imports/' + last + '/weeks')
+          .set(coach)
+          .send({ header_cells: [], weeks: [{ index: 0, cells: [[1, 1, 'squat']] }] })
+      ).status,
+    ).toBe(200);
+    const sixth = await start(ids.trainee);
+    expect([sixth.status, sixth.body.error]).toEqual([429, 'IMPORT_DAILY_LIMIT']);
+    expect((await start(ids.otherStudent)).status).toBe(200);
+    vi.setSystemTime(new Date('2026-12-01T16:00:00Z'));
+    expect((await start(ids.trainee)).status).toBe(200);
+  },
+);

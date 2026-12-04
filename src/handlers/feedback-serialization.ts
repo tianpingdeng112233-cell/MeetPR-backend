@@ -75,6 +75,7 @@ export async function toFeedbackWithVideo(
   locale?: PreferredLocale,
   oss?: OssService,
   caps?: string | string[],
+  locked = false,
 ): Promise<FeedbackWithVideoResponse> {
   return {
     ...toFeedback(row),
@@ -83,7 +84,7 @@ export async function toFeedbackWithVideo(
         ? null
         : {
             id: row.video_attachment_id,
-            ...(await videoPreview(row.video_oss_key, oss)),
+            ...(await videoPreview(row.video_oss_key, oss, undefined, locked)),
             exercise_name:
               row.video_exercise_name === null
                 ? null
