@@ -1,3 +1,5 @@
+import type { Selectable } from 'kysely';
+import type { ContactRequestsTable } from '../db/types';
 import { copy } from '../i18n/copy';
 const RESEND_EMAILS_URL = 'https://api.resend.com/emails';
 
@@ -15,7 +17,7 @@ export interface PasswordResetEmailInput extends MailInput {
 interface MailContent {
   subject: string;
   text: string;
-  html: string;
+  html?: string;
 }
 
 export async function sendPasswordResetEmail(
@@ -199,6 +201,30 @@ export async function sendCoachRejectionEmail(
       subject: 'MeetPR 教练申请结果',
       text: '你的本次 MeetPR 教练申请未通过。如有疑问，请联系邀请你参与内测的负责人。',
       html: '<p>你的本次 MeetPR 教练申请未通过。如有疑问，请联系邀请你参与内测的负责人。</p>',
+    },
+    fetchImpl,
+  );
+}
+
+type ContactNotification = Pick<
+  Selectable<ContactRequestsTable>,
+  'kind' | 'name' | 'reach' | 'message' | 'created_at'
+>;
+
+export async function sendContactRequestNotification(
+  input: MailInput & ContactNotification,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  return sendMail(
+    input,
+    {
+      subject: input.kind === 'site_contact' ? 'MeetPR 官网联系留言' : 'MeetPR VIP 定制咨询',
+      text: [
+        `称呼：${input.name}`,
+        `联系方式：${input.reach}`,
+        `留言：${input.message ?? ''}`,
+        `时间：${input.created_at.toISOString()}`,
+      ].join('\n'),
     },
     fetchImpl,
   );

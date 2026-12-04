@@ -898,7 +898,21 @@ export interface CoachStudentPlanViewsTable {
   seen_at: Date;
 }
 
+export interface ContactRequestsTable {
+  id: Generated<string>;
+  kind: 'site_contact' | 'vip_capacity';
+  name: string;
+  reach: string;
+  message: NullableColumn<string>;
+  coach_user_id: NullableColumn<string>;
+  wechat: NullableColumn<string>;
+  requested_students: NullableColumn<number>;
+  created_at: TimestampColumn;
+  handled_at: NullableColumn<Date>;
+}
+
 export interface Database {
+  contact_requests: ContactRequestsTable;
   listed_coaches: ListedCoachesTable;
   coach_review_accounts: CoachReviewAccountsTable;
   coach_review_otps: CoachReviewOtpsTable;
