@@ -203,3 +203,16 @@ export async function sendCoachRejectionEmail(
     fetchImpl,
   );
 }
+
+export function sendContentReportEmail(
+  input: MailInput,
+  report: { id: string; reason: string; created_at: Date },
+  adminUrl: string,
+) {
+  const text = [report.id, report.reason, report.created_at.toISOString(), adminUrl].join('\n');
+  return sendMail(
+    input,
+    { subject: 'MeetPR 新举报', text, html: `<p>${text.replaceAll('\n', '<br>')}</p>` },
+    fetch,
+  );
+}

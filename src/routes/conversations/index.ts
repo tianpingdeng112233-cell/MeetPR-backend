@@ -1,3 +1,5 @@
+import type { ContentFilter } from '../../services/content-filter';
+import { REMOVED_CONTENT_TEXT } from '../../domain/removed-content';
 import { ownsExerciseRef } from '../../handlers/exercise-ref';
 import {
   bodyMatchesExerciseRef,
@@ -45,6 +47,7 @@ type MessageRow = Selectable<MessagesTable>;
 type ValidationErrorEnvelope = ReturnType<typeof validationEnvelope>;
 type SendMessageResult =
   | { outcome: 'authorization_forbidden' }
+  | { outcome: 'content_blocked' }
   | { outcome: 'bind_required' }
   | { outcome: 'invalid_attachment' }
   | { outcome: 'not_found' }
@@ -53,6 +56,7 @@ type SendMessageResult =
   | { outcome: 'message'; message: MessageRow; created: boolean };
 
 interface ConversationsRouterDeps {
+  contentBlocked: ContentFilter;
   db: Kysely<Database>;
   logger: Logger;
   pushEnabled?: boolean;
@@ -75,7 +79,7 @@ interface VisibilityContext {
   showSetRefs: boolean;
 }
 
-interface MessageWire extends VideoPreview {
+interface VisibleMessageWire extends VideoPreview {
   id: string;
   conversation_id: string;
   seq: number;
@@ -93,6 +97,13 @@ interface MessageWire extends VideoPreview {
   client_id: string;
   created_at: string;
 }
+
+type MessageWire =
+  | VisibleMessageWire
+  | (Pick<
+      VisibleMessageWire,
+      'id' | 'conversation_id' | 'seq' | 'sender_id' | 'client_id' | 'created_at'
+    > & { kind: 'text'; body: string; removed: true });
 
 interface ConversationWire {
   id: string;
@@ -264,6 +275,19 @@ async function serializeMessage(
   signOptions: OssSignOptions,
   signedVideoUrls = new Map<string, Promise<string>>(),
 ): Promise<MessageWire> {
+  if (row.removed_at) {
+    return {
+      id: row.id,
+      conversation_id: row.conversation_id,
+      seq: row.seq,
+      sender_id: row.sender_id,
+      client_id: row.client_id,
+      created_at: timestamp(row.created_at),
+      kind: 'text',
+      body: REMOVED_CONTENT_TEXT,
+      removed: true,
+    };
+  }
   const isImage = row.kind === 'image';
   const imageUrl =
     isImage && oss && row.attachment_oss_key !== null
@@ -366,7 +390,17 @@ async function fetchConversationWire(
           .executeTakeFirst(),
     db
       .selectFrom('messages')
-      .select(['id', 'seq', 'kind', 'body', 'set_ref', 'exercise_ref', 'created_at', 'sender_id'])
+      .select([
+        'id',
+        'seq',
+        'kind',
+        'body',
+        'set_ref',
+        'exercise_ref',
+        'removed_at',
+        'created_at',
+        'sender_id',
+      ])
       .where('conversation_id', '=', conversation.id)
       .where(visibleMessagePredicate(visibility))
       .orderBy('seq', 'desc')
@@ -391,9 +425,10 @@ async function fetchConversationWire(
       ? {
           id: lastMessage.id,
           seq: lastMessage.seq,
-          kind: lastMessage.kind,
-          preview:
-            lastMessage.set_ref !== null
+          kind: lastMessage.removed_at ? 'text' : lastMessage.kind,
+          preview: lastMessage.removed_at
+            ? REMOVED_CONTENT_TEXT
+            : lastMessage.set_ref !== null
               ? lastMessage.set_ref.source === 'planned'
                 ? '[训练计划]'
                 : '[训练分享]'
@@ -402,7 +437,7 @@ async function fetchConversationWire(
                 : (lastMessage.body ?? ''),
           created_at: timestamp(lastMessage.created_at),
           sender_id: lastMessage.sender_id,
-          exercise_ref: lastMessage.exercise_ref,
+          exercise_ref: lastMessage.removed_at ? null : lastMessage.exercise_ref,
         }
       : null,
     last_message_at: visibility.showSetRefs
@@ -750,6 +785,56 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
         return;
       }
 
+      const findReplay = async (
+        executor: DbExecutor,
+      ): Promise<Extract<SendMessageResult, { outcome: 'message' }> | undefined> => {
+        const existing = await executor
+          .selectFrom('messages')
+          .selectAll()
+          .where('conversation_id', '=', conversation.id)
+          .where('sender_id', '=', user.id)
+          .where('client_id', '=', body.data.client_id)
+          .executeTakeFirst();
+        if (existing) {
+          if (!messagePayloadMatches(existing, body.data)) {
+            logger.warn(
+              {
+                conversationId: conversation.id,
+                senderId: user.id,
+                existingMessageId: existing.id,
+              },
+              'chat_message_idempotency_payload_mismatch',
+            );
+          }
+          return { outcome: 'message', message: existing, created: false };
+        }
+
+        return undefined;
+      };
+      // Load outside the transaction so a busy connection pool can still read the word list.
+      const standaloneVideo =
+        body.data.kind === 'text' &&
+        body.data.video_id !== undefined &&
+        body.data.set_ref === undefined &&
+        body.data.body === '[视频]';
+      let result: SendMessageResult | undefined;
+      if (body.data.kind === 'text' && !standaloneVideo) {
+        result = await findReplay(db);
+        if (
+          result &&
+          !canonicalPairMatches(
+            conversation,
+            await resolveCanonicalAcceptedBond(db, conversation.student_id),
+          )
+        ) {
+          result = { outcome: 'bind_required' };
+        }
+      }
+      const blocked =
+        !result &&
+        body.data.kind === 'text' &&
+        !standaloneVideo &&
+        (await deps.contentBlocked(body.data.body));
       const executeSendAttempt = async (): Promise<SendMessageResult> =>
         db.transaction().execute(async (trx) => {
           const canonical = await resolveCanonicalAcceptedBond(trx, conversation.student_id);
@@ -759,27 +844,10 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
 
           // D1/D2b ordering is intentional: idempotency first, attachment lock
           // second, then the conversation allocation lock before any write.
-          const existing = await trx
-            .selectFrom('messages')
-            .selectAll()
-            .where('conversation_id', '=', conversation.id)
-            .where('sender_id', '=', user.id)
-            .where('client_id', '=', body.data.client_id)
-            .executeTakeFirst();
-          if (existing) {
-            if (!messagePayloadMatches(existing, body.data)) {
-              logger.warn(
-                {
-                  conversationId: conversation.id,
-                  senderId: user.id,
-                  existingMessageId: existing.id,
-                },
-                'chat_message_idempotency_payload_mismatch',
-              );
-            }
-            return { outcome: 'message', message: existing, created: false };
-          }
+          const existing = await findReplay(trx);
+          if (existing) return existing;
 
+          if (blocked) return { outcome: 'content_blocked' };
           let exerciseRef: ExerciseRefV1 | null = null;
           if (body.data.kind === 'text' && body.data.exercise_ref !== undefined) {
             const parsed = ExerciseRefV1Schema.safeParse(body.data.exercise_ref);
@@ -1065,32 +1133,14 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
           return { outcome: 'message', message: inserted, created: true };
         });
 
-      let result: SendMessageResult | undefined;
-      for (let attempt = 1; attempt <= MAX_SEQUENCE_ALLOCATION_ATTEMPTS; attempt += 1) {
+      for (let attempt = 1; !result && attempt <= MAX_SEQUENCE_ALLOCATION_ATTEMPTS; attempt += 1) {
         try {
           result = await executeSendAttempt();
           break;
         } catch (error) {
           if (isMessageIdempotencyConflict(error)) {
-            const raced = await db
-              .selectFrom('messages')
-              .selectAll()
-              .where('conversation_id', '=', conversation.id)
-              .where('sender_id', '=', user.id)
-              .where('client_id', '=', body.data.client_id)
-              .executeTakeFirst();
-            if (!raced) throw error;
-            if (!messagePayloadMatches(raced, body.data)) {
-              logger.warn(
-                {
-                  conversationId: conversation.id,
-                  senderId: user.id,
-                  existingMessageId: raced.id,
-                },
-                'chat_message_idempotency_payload_mismatch',
-              );
-            }
-            result = { outcome: 'message', message: raced, created: false };
+            result = await findReplay(db);
+            if (!result) throw error;
             break;
           }
           if (!isMessageSequenceConflict(error)) throw error;
@@ -1109,6 +1159,10 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
         return;
       }
 
+      if (result.outcome === 'content_blocked') {
+        res.status(422).json({ error: 'CONTENT_BLOCKED' });
+        return;
+      }
       if (result.outcome === 'bind_required') {
         res.status(403).json({ error: 'CHAT_BIND_REQUIRED' });
         return;

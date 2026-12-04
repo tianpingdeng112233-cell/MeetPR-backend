@@ -1,3 +1,5 @@
+import { annotationSources, visibleVideoMarkers } from '../db/video-markers';
+import type { ContentFilter } from '../services/content-filter';
 import { Router, type Router as ExpressRouter } from 'express';
 import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
@@ -40,6 +42,7 @@ const CreateMarkerBodySchema = z
   }));
 
 interface VideoMarkersRouterDeps {
+  contentBlocked: ContentFilter;
   db: Kysely<Database>;
   oss?: OssService | undefined;
   logger?: { warn: (obj: unknown, msg: string) => void } | undefined;
@@ -129,30 +132,14 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
         return;
       }
 
-      const rows = await db
-        .selectFrom('video_markers')
-        .leftJoin('attachments as annotation', 'annotation.id', 'video_markers.attachment_id')
+      const rows = await visibleVideoMarkers(db, access.video.owner_id)
         .selectAll('video_markers')
-        .select([
-          'annotation.oss_key as annotation_oss_key',
-          'annotation.status as annotation_status',
-        ])
+        .select('annotation.oss_key as annotation_oss_key')
         .where('video_markers.video_id', '=', access.video.id)
-        .orderBy('video_markers.time_ms', 'asc')
-        .orderBy('video_markers.created_at', 'asc')
-        .orderBy('video_markers.id', 'asc')
         .execute();
 
       const markers = await Promise.all(
-        rows.map((row) =>
-          serializeMarker(
-            row,
-            row.annotation_status === 'ready' ? row.annotation_oss_key : null,
-            oss,
-            signOptions,
-            logger,
-          ),
-        ),
+        rows.map((row) => serializeMarker(row, row.annotation_oss_key, oss, signOptions, logger)),
       );
       res.status(200).json({ markers });
     }),
@@ -243,6 +230,10 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
         res.status(409).json({ error: 'ATTACHMENT_NOT_READY', status: access.video.status });
         return;
       }
+      if (body.data.note && (await deps.contentBlocked(body.data.note))) {
+        res.status(422).json({ error: 'CONTENT_BLOCKED' });
+        return;
+      }
       const user = req.user;
       const signOptions = await requesterOssSignOptions(db, oss, user.id, logger);
       if (signOptions === null) {
@@ -273,14 +264,12 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
           // the conversation between this coach and THIS video's owner. A
           // coach's image from another student's thread (or a never-sent
           // orphan) must not become visible to this student via the marker.
-          const provenance = await trx
-            .selectFrom('messages as m')
-            .innerJoin('conversations as c', 'c.id', 'm.conversation_id')
+          const provenance = await annotationSources(trx, access.video.owner_id)
             .select('m.id')
             .where('m.attachment_id', '=', annotation.id)
             .where('c.coach_id', '=', user.id)
-            .where('c.student_id', '=', access.video.owner_id)
             .limit(1)
+            .forShare()
             .executeTakeFirst();
           if (!provenance) {
             return { outcome: 'not_found' as const };

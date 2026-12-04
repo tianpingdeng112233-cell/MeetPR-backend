@@ -1,3 +1,7 @@
+import type { Pool } from 'pg';
+import type { SuspensionCheck } from '../services/account-suspension';
+import { createContentFilter } from '../services/content-filter';
+import { contentReportsRouter } from './content-reports';
 import { coachReviewsRouter } from './coach-reviews';
 import { createPreferredLocale } from '../middleware/preferred-locale';
 import type { Express, RequestHandler } from 'express';
@@ -43,9 +47,11 @@ import { videoMarkersRouter } from './video-markers';
 import type { OssService } from '../services/oss';
 
 interface RouteDeps {
+  isSuspended: SuspensionCheck;
   planImportModel?: PlanImportModel | undefined;
   config: Config;
   db: Kysely<Database>;
+  snapshotPool?: Pool | undefined;
   logger: Logger;
   hub?: RealtimeHub | undefined;
   oss?: OssService | undefined;
@@ -53,6 +59,7 @@ interface RouteDeps {
 }
 
 export function mountRoutes(app: Express, deps: RouteDeps): void {
+  const contentBlocked = createContentFilter(deps.db, deps.snapshotPool);
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
@@ -68,15 +75,23 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use('/auth', authRouter({ config: deps.config, db: deps.db, logger: deps.logger }));
   if (deps.config.COACH_REVIEWS_ENABLED === true) {
     app.use('/public/coach-reviews', coachReviewsRouter(deps));
-    app.use('/admin/coach-reviews', createOptionalAuth(deps.config), (req, res, next) => {
-      if (req.user?.role !== 'admin') {
-        res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
-        return;
-      }
-      next();
-    });
+    app.use(
+      '/admin/coach-reviews',
+      createOptionalAuth(deps.config, deps.isSuspended),
+      (req, res, next) => {
+        if (req.user?.role !== 'admin') {
+          res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
+          return;
+        }
+        next();
+      },
+    );
   }
-  app.use('/admin', deps.requireAuth, adminRouter({ db: deps.db, onboarding: deps }));
+  app.use(
+    '/admin',
+    deps.requireAuth,
+    adminRouter({ db: deps.db, oss: deps.oss, onboarding: deps }),
+  );
   app.use(
     '/plans',
     deps.requireAuth,
@@ -124,7 +139,9 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/conversations',
     deps.requireAuth,
+    contentReportsRouter(deps),
     conversationsRouter({
+      contentBlocked,
       db: deps.db,
       logger: deps.logger,
       oss: deps.oss,
@@ -140,7 +157,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   );
   app.use('/coach', deps.requireAuth, coachOverviewAlertsRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachExerciseStatsRouter({ db: deps.db }));
-  app.use('/coach', deps.requireAuth, coachFeedbackRouter({ db: deps.db }));
+  app.use('/coach', deps.requireAuth, coachFeedbackRouter({ contentBlocked, db: deps.db }));
   app.use('/coach', deps.requireAuth, coachInviteCodesRouter({ db: deps.db }));
   app.use(
     '/coach',
@@ -154,13 +171,13 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use('/coach', deps.requireAuth, coachEvaluationsRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachOneRmRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachSignalsRouter({ db: deps.db, logger: deps.logger }));
-  app.use('/student', deps.requireAuth, studentRouter());
+  app.use('/student', deps.requireAuth, studentRouter(deps.db));
   // Analytics ingest (SPEC 008). optional-auth (NOT requireAuth): pre-login
   // onboarding events must not 401. The whole /events surface is exempt from the
   // global per-IP limiter and carries its own anon_id-keyed fail-open limiter.
   app.use(
     '/events',
-    createOptionalAuth(deps.config),
+    createOptionalAuth(deps.config, deps.isSuspended),
     eventsRouter({ db: deps.db, logger: deps.logger, config: deps.config }),
   );
   app.use(
@@ -176,6 +193,6 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/videos',
     deps.requireAuth,
-    videoMarkersRouter({ db: deps.db, oss: deps.oss, logger: deps.logger }),
+    videoMarkersRouter({ contentBlocked, db: deps.db, oss: deps.oss, logger: deps.logger }),
   );
 }

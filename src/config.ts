@@ -110,6 +110,7 @@ export const ConfigSchema = z
     DEEPSEEK_BASE_URL: HttpsUrlSchema.optional(),
     DEEPSEEK_MODEL: z.string().trim().min(1).optional(),
     PLAN_IMPORT_DEBUG_DIR: z.string().trim().min(1).optional(),
+    REPORT_NOTIFY_EMAIL: z.string().email().optional(),
     EMAIL_FROM: z.string().min(1).optional(),
     SIWA_KEY_ID: z.string().min(1).optional(),
     SIWA_TEAM_ID: z.string().min(1).optional(),
