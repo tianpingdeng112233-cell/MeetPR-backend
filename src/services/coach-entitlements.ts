@@ -131,7 +131,7 @@ export async function changeEntitlement(
     | 'trial_started_on'
     | 'legacy_free_until'
   >,
-  kind: 'admin_set' | 'trial_started' | 'legacy_backfill',
+  kind: Database['coach_entitlement_events']['kind'],
   actor: string | null,
   note: string | null,
 ) {

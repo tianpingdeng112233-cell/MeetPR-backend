@@ -25,6 +25,22 @@ const SelfSignupRolesSchema = z
   )
   .optional();
 
+export const WechatCredentials = z.object({
+  WECHAT_MCH_ID: z.string(),
+  WECHAT_APP_ID: z.string(),
+  WECHAT_API_V3_KEY: z.string(),
+  WECHAT_CERT_SERIAL: z.string(),
+  WECHAT_MERCHANT_PRIVATE_KEY: z.string(),
+  WECHAT_PLATFORM_KEY_ID: z.string(),
+  WECHAT_PLATFORM_PUBLIC_KEY: z.string(),
+});
+export const AlipayCredentials = z.object({
+  ALIPAY_APP_ID: z.string(),
+  ALIPAY_SELLER_ID: z.string(),
+  ALIPAY_APP_PRIVATE_KEY: z.string(),
+  ALIPAY_PUBLIC_KEY: z.string(),
+});
+
 export const ConfigSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -102,6 +118,9 @@ export const ConfigSchema = z
     ALIYUN_SMS_TEMPLATE_CODE: z.string().trim().min(1).optional(),
     COACH_REVIEWS_ENABLED: BooleanEnvSchema,
     COACH_REVIEWS_CONTACT: z.string().max(1000).default(''),
+    PAYMENT_PROVIDER: z.enum(['stub', 'live']).default('stub'),
+    ...WechatCredentials.partial().shape,
+    ...AlipayCredentials.partial().shape,
     COACH_BILLING_ENFORCED: BooleanEnvSchema.default('false'),
     COACH_ONBOARDING_ENABLED: BooleanEnvSchema,
     COACH_ONBOARDING_URL: z.string().url().optional(),
@@ -214,7 +233,24 @@ export const ConfigSchema = z
       }
     }
 
+    if (config.PAYMENT_PROVIDER === 'live') {
+      for (const key of [
+        ...WechatCredentials.keyof().options,
+        ...AlipayCredentials.keyof().options,
+      ]) {
+        if (!config[key]?.trim())
+          ctx.addIssue({ code: 'custom', path: [key], message: 'Required for live payments' });
+      }
+      if (Buffer.byteLength(config.WECHAT_API_V3_KEY ?? '') !== 32)
+        ctx.addIssue({ code: 'custom', path: ['WECHAT_API_V3_KEY'], message: 'Expected 32 bytes' });
+    }
     if (config.NODE_ENV !== 'production') return;
+    if (config.COACH_BILLING_ENFORCED && config.PAYMENT_PROVIDER === 'stub')
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PAYMENT_PROVIDER'],
+        message: 'Live payments required with production billing',
+      });
 
     if (config.COACH_REVIEWS_ENABLED === true && config.SMS_PROVIDER === 'stub') {
       ctx.addIssue({
@@ -302,6 +338,7 @@ type ParsedConfig = z.infer<typeof ConfigSchema>;
 // loadConfig materializes their defaults.
 export type Config = Omit<
   ParsedConfig,
+  | 'PAYMENT_PROVIDER'
   | 'SMS_PROVIDER'
   | 'STORAGE_BACKEND'
   | 'COACH_PLAN_SHIFT_ENABLED'
@@ -313,6 +350,7 @@ export type Config = Omit<
   | 'MIN_ANDROID_VERSION_CODE'
   | 'COACH_REVIEWS_CONTACT'
 > & {
+  PAYMENT_PROVIDER?: ParsedConfig['PAYMENT_PROVIDER'];
   SMS_PROVIDER?: ParsedConfig['SMS_PROVIDER'];
   COACH_REVIEWS_CONTACT?: ParsedConfig['COACH_REVIEWS_CONTACT'];
   MIN_IOS_BUILD?: ParsedConfig['MIN_IOS_BUILD'];

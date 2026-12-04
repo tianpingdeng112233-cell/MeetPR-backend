@@ -49,7 +49,15 @@ function execute(
   body: unknown,
 ): Promise<InMemoryResponse> {
   return new Promise((resolve, reject) => {
-    const payload = body === undefined ? '' : JSON.stringify(body);
+    const explicitType = Object.entries(headers).find(
+      ([key]) => key.toLowerCase() === 'content-type',
+    )?.[1];
+    const payload =
+      typeof body === 'string' && explicitType
+        ? body
+        : body === undefined
+          ? ''
+          : JSON.stringify(body);
     const socket = new MemorySocket();
     Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
     const request = new IncomingMessage(socket as unknown as Socket);
@@ -67,7 +75,7 @@ function execute(
       ...(payload.length === 0
         ? {}
         : {
-            'content-type': 'application/json',
+            'content-type': explicitType ?? 'application/json',
             'content-length': String(Buffer.byteLength(payload)),
           }),
     };

@@ -93,6 +93,9 @@ export function createApp(deps: AppDeps): Express {
     pendingRevisionJsonError,
   );
   requestMiddleware.use('/coach/plan-imports', ...planImportJson());
+  // Payment notifications need the exact signed body. VIP form parse errors
+  // must be handled locally so the shared logger never receives a raw body.
+  requestMiddleware.use(['/payments', '/coach/vip', '/admin/vip'], skipDefaults);
   requestMiddleware.use(express.json({ limit: '1mb' }));
   app.use(requestMiddleware);
   if (config.FORCE_HTTPS) {

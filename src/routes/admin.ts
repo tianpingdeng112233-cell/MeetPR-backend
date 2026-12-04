@@ -1,3 +1,4 @@
+import { adminVipRouter } from './admin-vip';
 import { adminEntitlementRouter } from './coach-entitlements';
 import { adminCoachReviewsRouter } from './admin-coach-reviews';
 import { Router, type Router as ExpressRouter } from 'express';
@@ -53,6 +54,7 @@ export function adminRouter(deps: AdminRouterDeps): ExpressRouter {
     })().catch(next);
   });
 
+  router.use('/vip', adminVipRouter(deps.db));
   router.use(adminEntitlementRouter(deps.db));
   if (deps.onboarding?.config.COACH_REVIEWS_ENABLED === true) {
     router.use('/coach-reviews', adminCoachReviewsRouter(deps.db));
