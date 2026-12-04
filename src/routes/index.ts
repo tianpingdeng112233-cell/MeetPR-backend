@@ -163,7 +163,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
       pushEnabled: deps.config.PUSH_ENABLED,
     }),
   );
-  app.use('/coach/entitlement', deps.requireAuth, coachEntitlementRouter(deps.db));
+  app.use('/coach/entitlement', deps.requireAuth, coachEntitlementRouter(deps.db, billingEnforced));
   app.use('/coach/plan-imports', deps.requireAuth, planImportsRouter(deps));
   app.use(
     '/coach',

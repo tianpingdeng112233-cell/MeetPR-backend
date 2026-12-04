@@ -30,7 +30,10 @@ const changes = z
   .refine((body) => Object.keys(body).length > 1);
 const limits = { starter: 10, growth: 25, senior: 50 };
 
-export function coachEntitlementRouter(db: Kysely<Database>): ExpressRouter {
+export function coachEntitlementRouter(
+  db: Kysely<Database>,
+  billingEnforced: boolean,
+): ExpressRouter {
   const router = Router();
   router.get(
     '/',
@@ -46,6 +49,7 @@ export function coachEntitlementRouter(db: Kysely<Database>): ExpressRouter {
       const { status, tier, studentLimit, until, graceUntil, daysLeft, importRule } =
         resolveEntitlement(row, billingDay(), bound);
       res.json({
+        billingEnforced,
         status,
         tier,
         studentLimit,
