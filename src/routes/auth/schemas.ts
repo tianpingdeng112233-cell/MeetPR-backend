@@ -23,6 +23,17 @@ export const LoginBodySchema = z.object({
   password: PasswordSchema,
 });
 
+export const LoginRoleSchema = z.enum(['coach', 'student']).optional();
+export function phoneBindingStatus(
+  config: { COACH_SELF_SIGNUP_ENABLED?: boolean },
+  user: { role: string; phone: string | null },
+) {
+  return config.COACH_SELF_SIGNUP_ENABLED
+    ? { needsPhone: user.role === 'coach' && user.phone === null }
+    : {};
+}
+export const RoleLoginBodySchema = LoginBodySchema.extend({ role: LoginRoleSchema });
+
 // The shipped iOS client encodes bodies with a snake_case strategy and sends
 // `refresh_token`; plan-web sends `refreshToken`. Accept both spellings and
 // normalize to `refreshToken` so live clients keep working (hard rule #8).

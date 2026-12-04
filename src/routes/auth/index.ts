@@ -28,6 +28,8 @@ import { BCRYPT_COST } from './constants';
 import {
   LegacyRefreshTokenPayloadSchema,
   LoginBodySchema,
+  RoleLoginBodySchema,
+  phoneBindingStatus,
   RefreshBodySchema,
   RefreshTokenPayloadSchema,
   RegisterBodySchema,
@@ -47,6 +49,8 @@ export type AuthConfig = Pick<
   | 'JWT_ISSUER'
   | 'AUTH_ALLOW_LEGACY_TOKENS'
   | 'NODE_ENV'
+  | 'COACH_SELF_SIGNUP_ENABLED'
+  | 'TRIAL_LEDGER_KEY'
   | 'REGISTRATION_ENABLED'
   | 'REGISTRATION_ALLOWLIST'
   | 'SELF_SIGNUP_ROLES'
@@ -84,6 +88,7 @@ type RefreshResult =
   | {
       status: 'success';
       userId: string;
+      phone: string | null;
       role: UserRole;
       jti: string;
     }
@@ -93,7 +98,7 @@ type RefreshResult =
       sessionId: string | null;
     };
 
-function toClientUser(row: ClientUserRow): ClientUser {
+export function toClientUser(row: ClientUserRow): ClientUser {
   return {
     id: row.id,
     phone: row.phone,
@@ -217,7 +222,9 @@ function isUsersPhoneUniqueViolation(error: unknown): boolean {
   const record = error as { code?: unknown; constraint?: unknown };
   return (
     record.code === '23505' &&
-    (record.constraint === undefined || record.constraint === 'users_phone_key')
+    (record.constraint === undefined ||
+      record.constraint === 'users_phone_key' ||
+      record.constraint === 'users_phone_role_key')
   );
 }
 
@@ -252,9 +259,19 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
 
       const passwordHash = await bcrypt.hash(body.data.password, BCRYPT_COST);
 
-      let registration: { user: ClientUserRow; jti: string };
-      try {
-        registration = await deps.db.transaction().execute(async (trx) => {
+      const register = () =>
+        deps.db.transaction().execute(async (trx) => {
+          if (!deps.config.COACH_SELF_SIGNUP_ENABLED) {
+            // Preserve global phone uniqueness at the legacy endpoint after 0096,
+            // including two concurrent registrations in different role groups.
+            await sql`SET LOCAL transaction_isolation TO 'serializable'`.execute(trx);
+            const taken = await trx
+              .selectFrom('users')
+              .select('id')
+              .where('phone', '=', body.data.phone)
+              .executeTakeFirst();
+            if (taken) return null;
+          }
           const user = await trx
             .insertInto('users')
             .values({
@@ -267,9 +284,30 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             .executeTakeFirstOrThrow();
           const jti = randomUUID();
           await createSession(trx, user.id, jti);
-          if (user.role === 'coach') await startCoachTrial(trx, user.id);
+          if (user.role === 'coach')
+            await startCoachTrial(
+              trx,
+              user.id,
+              null,
+              deps.config.COACH_SELF_SIGNUP_ENABLED ? deps.config.TRIAL_LEDGER_KEY : undefined,
+            );
           return { user, jti };
         });
+      let registration;
+      try {
+        // A serialization failure rolls back all writes. Retry on a fresh snapshot.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            registration = await register();
+            break;
+          } catch (error) {
+            if (
+              attempt >= 3 ||
+              !(error && typeof error === 'object' && 'code' in error && error.code === '40001')
+            )
+              throw error;
+          }
+        }
       } catch (error: unknown) {
         if (isUsersPhoneUniqueViolation(error)) {
           res.status(409).json({ error: 'AUTH_PHONE_TAKEN' });
@@ -278,6 +316,10 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
         throw error;
       }
 
+      if (!registration) {
+        res.status(409).json({ error: 'AUTH_PHONE_TAKEN' });
+        return;
+      }
       const { user, jti } = registration;
       const tokens = signTokenPair(deps.config, user.id, user.role, jti);
       deps.logger.info({ userId: user.id, role: user.role }, 'auth_register_success');
@@ -289,17 +331,26 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
   router.post(
     '/login',
     route(async (req, res) => {
-      const body = LoginBodySchema.safeParse(req.body);
+      const schema = deps.config.COACH_SELF_SIGNUP_ENABLED ? RoleLoginBodySchema : LoginBodySchema;
+      const body = schema.safeParse(req.body);
       if (!body.success) {
         res.status(400).json(validationEnvelope(body.error));
         return;
       }
 
       const login = await deps.db.transaction().execute(async (trx) => {
-        const lockedUser = await trx
+        let query = trx
           .selectFrom('users')
           .select(['id', 'phone', 'password_hash', 'role', 'created_at'])
-          .where('phone', '=', body.data.phone)
+          .where('phone', '=', body.data.phone);
+        const role = 'role' in body.data ? body.data.role : undefined;
+        if (role === 'coach') query = query.where('role', '=', 'coach');
+        if (role === 'student')
+          query = query.where('role', 'in', ['coached_student', 'self_train_student']);
+        // Rollback of the rollout may leave a dual-role phone in the database.
+        const lockedUser = await query
+          .orderBy(sql`(role = 'coach')`, 'asc')
+          .limit(1)
           .forUpdate()
           .executeTakeFirst();
         if (!lockedUser) return null;
@@ -321,6 +372,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
 
       res.status(200).json({
         user: toClientUser(login.user),
+        ...phoneBindingStatus(deps.config, login.user),
         ...tokens,
       });
     }),
@@ -379,7 +431,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
         const legacyUser = legacyRefresh
           ? await trx
               .selectFrom('users')
-              .select(['id', 'role', 'refresh_token_jti'])
+              .select(['id', 'phone', 'role', 'refresh_token_jti'])
               .where('id', '=', payload.data.sub)
               .forUpdate()
               .executeTakeFirst()
@@ -393,6 +445,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             'sessions.refresh_token_jti',
             'users.id as user_id',
             'users.role',
+            'users.phone',
           ])
           .where('sessions.user_id', '=', payload.data.sub)
           .where('sessions.refresh_token_jti', '=', payload.data.jti)
@@ -418,6 +471,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             status: 'success',
             userId: currentSession.user_id,
             role: currentSession.role,
+            phone: currentSession.phone,
             jti: newJti,
           };
         }
@@ -430,6 +484,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             'sessions.refresh_token_jti',
             'users.id as user_id',
             'users.role',
+            'users.phone',
           ])
           .where('sessions.user_id', '=', payload.data.sub)
           .where('sessions.prev_jti', '=', payload.data.jti)
@@ -443,6 +498,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
             status: 'success',
             userId: graceSession.user_id,
             role: graceSession.role,
+            phone: graceSession.phone,
             jti: graceSession.refresh_token_jti,
           };
         }
@@ -487,6 +543,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
               status: 'success',
               userId: legacyUser.id,
               role: legacyUser.role,
+              phone: legacyUser.phone,
               jti: newJti,
             };
           }
@@ -509,7 +566,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
       const tokens = signTokenPair(deps.config, result.userId, result.role, result.jti);
       deps.logger.info({ userId: result.userId, role: result.role }, 'auth_refresh_success');
 
-      res.status(200).json(tokens);
+      res.status(200).json({ ...tokens, ...phoneBindingStatus(deps.config, result) });
     }),
   );
 
