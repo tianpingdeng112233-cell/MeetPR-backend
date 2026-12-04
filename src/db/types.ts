@@ -911,7 +911,21 @@ export interface CoachEntitlementsTable {
   updated_at: TimestampColumn;
 }
 
+export interface ContactRequestsTable {
+  id: Generated<string>;
+  kind: 'site_contact' | 'vip_capacity';
+  name: string;
+  reach: string;
+  message: NullableColumn<string>;
+  coach_user_id: NullableColumn<string>;
+  wechat: NullableColumn<string>;
+  requested_students: NullableColumn<number>;
+  created_at: TimestampColumn;
+  handled_at: NullableColumn<Date>;
+}
+
 export interface Database {
+  contact_requests: ContactRequestsTable;
   coach_entitlements: CoachEntitlementsTable;
   coach_entitlement_events: {
     id: Generated<string>;

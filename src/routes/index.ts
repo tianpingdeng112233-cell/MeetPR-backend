@@ -1,4 +1,5 @@
 import { coachEntitlementRouter } from './coach-entitlements';
+import { contactRequestsRouter } from './contact-requests';
 import { coachReviewsRouter } from './coach-reviews';
 import { createPreferredLocale } from '../middleware/preferred-locale';
 import type { Express, RequestHandler } from 'express';
@@ -60,6 +61,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   });
 
   app.use(createPreferredLocale(deps.config, deps.db, deps.logger));
+  app.use(contactRequestsRouter(deps));
   app.use('/app', appMinVersionRouter(deps.config));
 
   if (deps.config.COACH_ONBOARDING_ENABLED === true) {

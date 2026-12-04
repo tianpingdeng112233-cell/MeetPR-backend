@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import compression from 'compression';
 import cors from 'cors';
-import express, { type ErrorRequestHandler, type Express } from 'express';
+import express, { type ErrorRequestHandler, type Express, type RequestHandler } from 'express';
 import helmet from 'helmet';
 import type { Kysely } from 'kysely';
 import pinoHttp from 'pino-http';
@@ -17,6 +17,7 @@ import { createGlobalRateLimit } from './middleware/rateLimit';
 import { requestId } from './middleware/requestId';
 import type { RealtimeHub } from './realtime/hub';
 import { mountRoutes } from './routes';
+import { contactRequestsCors, contactRequestsPath } from './routes/contact-requests';
 import { inviteLandingPagesRouter } from './routes/invite-landing-pages';
 import type { OssService } from './services/oss';
 import type { PlanImportModel } from './services/plan-import/model';
@@ -57,7 +58,18 @@ export function createApp(deps: AppDeps): Express {
       ...(config.FORCE_HTTPS ? {} : { strictTransportSecurity: false }),
     }),
   );
-  app.use(
+  // Contact POSTs use their own body parser after HTTPS enforcement and limiting.
+  // Handle their preflight here, before the default CORS policy answers OPTIONS.
+  const requestMiddleware = express.Router();
+  const skipDefaults: RequestHandler = (_req, res, next) => {
+    res.vary('Origin');
+    next('router');
+  };
+  requestMiddleware
+    .route(contactRequestsPath)
+    .post(contactRequestsCors, skipDefaults)
+    .options(contactRequestsCors, skipDefaults);
+  requestMiddleware.use(
     cors({
       origin:
         config.CORS_ORIGIN === '*' ? true : config.CORS_ORIGIN.split(',').map((s) => s.trim()),
@@ -72,12 +84,17 @@ export function createApp(deps: AppDeps): Express {
   // gets an uncompressed response. ETags stay stable because Express derives
   // them from the pre-compression body, which is what lets the iOS catalogue
   // cache revalidate with If-None-Match.
-  app.use(compression());
+  requestMiddleware.use(compression());
   // Pending-revision content is capped at 1 MiB after serializing `content` alone.
   // Allow room for the envelope so the route can apply that exact cap.
-  app.use('/plans/:id/pending-revision', express.json({ limit: '2mb' }), pendingRevisionJsonError);
-  app.use('/coach/plan-imports', ...planImportJson());
-  app.use(express.json({ limit: '1mb' }));
+  requestMiddleware.use(
+    '/plans/:id/pending-revision',
+    express.json({ limit: '2mb' }),
+    pendingRevisionJsonError,
+  );
+  requestMiddleware.use('/coach/plan-imports', ...planImportJson());
+  requestMiddleware.use(express.json({ limit: '1mb' }));
+  app.use(requestMiddleware);
   if (config.FORCE_HTTPS) {
     app.use((req, res, next) => {
       // TLS terminates at the trusted reverse proxy. /health is kept available
