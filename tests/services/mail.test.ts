@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  sendContactRequestNotification,
   sendPasswordResetEmail,
   sendSignupCodeEmail,
   sendAlreadyRegisteredEmail,
@@ -160,3 +162,31 @@ describe('coach welcome guide', () => {
     expect(payload.html).not.toContain('/coach/login?');
   });
 });
+
+it.each(['site_contact', 'vip_capacity'] as const)(
+  'sends a plain-text %s notification through the injected transport',
+  async (kind) => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    await sendContactRequestNotification(
+      {
+        apiKey: randomUUID(),
+        from: 'sender@example.test',
+        to: 'inbox@example.test',
+        kind,
+        name: 'Coach',
+        reach: 'wx-test',
+        message: '<b>test</b>',
+        created_at: new Date('2026-01-01T12:00:00Z'),
+      },
+      transport,
+    );
+    expect(transport).toHaveBeenCalledOnce();
+    const body = transport.mock.calls[0]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('Expected a JSON mail payload');
+    const payload = JSON.parse(body) as { to: string[]; text: string; html?: string };
+    expect(payload.to).toEqual(['inbox@example.test']);
+    for (const field of ['Coach', 'wx-test', '<b>test</b>', '2026-01-01T12:00:00.000Z'])
+      expect(payload.text).toContain(field);
+    expect(payload.html).toBeUndefined();
+  },
+);
