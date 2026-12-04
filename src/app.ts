@@ -96,6 +96,9 @@ export function createApp(deps: AppDeps): Express {
     pendingRevisionJsonError,
   );
   requestMiddleware.use('/coach/plan-imports', ...planImportJson());
+  // Payment notifications need the exact signed body. VIP form parse errors
+  // must be handled locally so the shared logger never receives a raw body.
+  requestMiddleware.use(['/payments', '/coach/vip', '/admin/vip'], skipDefaults);
   if (!config.COACH_SELF_SIGNUP_ENABLED) {
     // Hide credential POSTs before parsing or logging their untrusted bodies.
     requestMiddleware.use((req, res, next) => {

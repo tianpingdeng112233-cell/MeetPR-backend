@@ -1,3 +1,4 @@
+import { vipRouters, vipErrors } from './vip-payments';
 import type { sendOtp } from '../services/sms';
 import { coachSignupRouter } from './auth/coach-signup';
 import { coachEntitlementRouter } from './coach-entitlements';
@@ -65,6 +66,11 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
 
   app.use(createPreferredLocale(deps.config, deps.db, deps.logger));
   app.use(contactRequestsRouter(deps));
+  const vip = vipRouters(deps);
+  app.use('/payments', vip.notifications);
+  app.use('/coach/vip', deps.requireAuth, vip.coach, vipErrors);
+  if (deps.config.NODE_ENV !== 'production' && (deps.config.PAYMENT_PROVIDER ?? 'stub') === 'stub')
+    app.use('/dev/vip', deps.requireAuth, vip.dev);
   app.use('/app', appMinVersionRouter(deps.config));
 
   if (deps.config.COACH_SELF_SIGNUP_ENABLED) {

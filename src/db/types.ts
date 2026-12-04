@@ -925,7 +925,51 @@ export interface ContactRequestsTable {
   handled_at: NullableColumn<Date>;
 }
 
+export type OrderKind = 'open' | 'upgrade' | 'renew';
+export type OrderStatus = 'pending' | 'paid' | 'closed' | 'refunded';
+export type PayChannel = 'wechat' | 'alipay';
+export interface VipOrdersTable {
+  id: Generated<string>;
+  out_trade_no: string;
+  coach_user_id: string;
+  kind: OrderKind;
+  tier: Exclude<VipTier, 'custom'>;
+  list_cents: number;
+  credit_cents: number;
+  coupon_id: NullableColumn<string>;
+  discount_cents: number;
+  payable_cents: number;
+  channel: PayChannel;
+  provider: 'stub' | 'live';
+  status: OrderStatus;
+  expires_at: Date;
+  paid_at: NullableColumn<Date>;
+  provider_txn_id: NullableColumn<string>;
+  needs_refund: Generated<boolean>;
+  superseded: Generated<boolean>;
+  quoted_vip_tier: NullableColumn<VipTier>;
+  quoted_vip_until: NullableColumn<string>;
+  period_start: NullableColumn<string>;
+  period_until: NullableColumn<string>;
+  refunded_at: NullableColumn<Date>;
+  refund_note: NullableColumn<string>;
+  created_at: TimestampColumn;
+}
 export interface Database {
+  vip_orders: VipOrdersTable;
+  vip_coupons: {
+    id: Generated<string>;
+    code: string;
+    percent_off: number;
+    valid_from: string;
+    valid_until: string;
+    max_uses: NullableColumn<number>;
+    note: NullableColumn<string>;
+    created_by: NullableColumn<string>;
+    created_at: TimestampColumn;
+    disabled_at: NullableColumn<Date>;
+  };
+  vip_coupon_redemptions: { coupon_id: string; coach_user_id: string; order_id: string };
   contact_requests: ContactRequestsTable;
   coach_entitlements: CoachEntitlementsTable;
   coach_trial_ledger: { phone_digest: string; first_trial_on: string };
@@ -943,7 +987,7 @@ export interface Database {
   coach_entitlement_events: {
     id: Generated<string>;
     coach_user_id: string;
-    kind: 'trial_started' | 'admin_set' | 'legacy_backfill';
+    kind: 'trial_started' | 'admin_set' | 'legacy_backfill' | 'payment' | 'refund';
     actor_user_id: NullableColumn<string>;
     before: NullableJsonColumn<unknown>;
     after: ColumnType<unknown, string, never>;
