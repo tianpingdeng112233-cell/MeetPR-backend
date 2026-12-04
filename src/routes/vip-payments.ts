@@ -9,7 +9,7 @@ import { normalizeDateOnly } from '../utils/date';
 import { z } from 'zod';
 import { requireRole } from '../middleware/auth';
 import { createVipOrders, type VipDeps } from '../services/vip/orders';
-import { VipError } from '../services/vip/pricing';
+import { tiers, VipError } from '../services/vip/pricing';
 import { route } from './http';
 
 export const vipId = z.string().uuid();
@@ -29,7 +29,7 @@ export const vipErrors: ErrorRequestHandler = (err: unknown, _req, res, _next) =
   if (err instanceof VipError) {
     res.status(err.status).json({
       error: err.message,
-      ...(err.message === 'INVALID_COUPON' ? { couponValid: false } : {}),
+      ...(err.message === 'INVALID_COUPON' ? { couponValid: false, couponPercentOff: null } : {}),
     });
     return;
   }
@@ -48,6 +48,15 @@ export function vipRouters(deps: VipDeps) {
     dev = Router(),
     notifications = Router();
   coach.use(requireRole('coach'), express.json());
+  coach.get('/tiers', (_req, res) => {
+    res.json({
+      tiers: Object.entries(tiers).map(([tier, { limit, cents }]) => ({
+        tier,
+        studentLimit: limit,
+        listCents: cents,
+      })),
+    });
+  });
   coach.post('/capacity-requests', capacityRequest(deps));
   coach.post(
     '/quote',

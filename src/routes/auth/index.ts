@@ -21,7 +21,7 @@ import {
   registrationAllowlist,
   type Config,
 } from '../../config';
-import type { Database, UsersTable, UserRole } from '../../db/types';
+import { WEB_LOGIN_ROLES, type Database, type UsersTable, type UserRole } from '../../db/types';
 import type { Logger } from '../../logger';
 import { requestedTimeZone } from '../../utils/timezone';
 import { BCRYPT_COST } from './constants';
@@ -344,12 +344,13 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
           .select(['id', 'phone', 'password_hash', 'role', 'created_at'])
           .where('phone', '=', body.data.phone);
         const role = 'role' in body.data ? body.data.role : undefined;
-        if (role === 'coach') query = query.where('role', '=', 'coach');
+        if (role === 'coach') query = query.where('role', 'in', WEB_LOGIN_ROLES);
         if (role === 'student')
           query = query.where('role', 'in', ['coached_student', 'self_train_student']);
-        // Rollback of the rollout may leave a dual-role phone in the database.
+        // Explicit web login keeps the coach if an admin shares the phone.
+        // Without a role, preserve the legacy preference for the non-coach row.
         const lockedUser = await query
-          .orderBy(sql`(role = 'coach')`, 'asc')
+          .orderBy(sql`(role = 'coach')`, role === 'coach' ? 'desc' : 'asc')
           .limit(1)
           .forUpdate()
           .executeTakeFirst();

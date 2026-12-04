@@ -14,6 +14,7 @@ import type { ColumnType, Generated } from 'kysely';
 import type { SetRefV1 } from '../domain/set-ref';
 
 export const USER_ROLES = ['coach', 'coached_student', 'self_train_student', 'admin'] as const;
+export const WEB_LOGIN_ROLES: readonly UserRole[] = ['coach', 'admin'];
 export const REGISTERABLE_ROLES = ['coach', 'coached_student', 'self_train_student'] as const;
 export const LIFT_FAMILIES = ['squat', 'bench', 'deadlift'] as const;
 export const COMPETITION_STANCES = ['low_bar', 'high_bar', 'conventional', 'sumo'] as const;

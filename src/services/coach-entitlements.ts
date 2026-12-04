@@ -7,14 +7,7 @@ type Dates = Pick<
   Selectable<CoachEntitlementsTable>,
   'vip_until' | 'trial_until' | 'legacy_free_until' | 'vip_tier' | 'vip_student_limit'
 >;
-export type EntitlementStatus =
-  | 'vip'
-  | 'vip_grace'
-  | 'legacy_free'
-  | 'legacy_free_grace'
-  | 'trial'
-  | 'trial_grace'
-  | 'expired';
+export type EntitlementStatus = 'vip' | 'vip_grace' | 'legacy_free' | 'trial' | 'expired';
 interface Entitlement {
   status: EntitlementStatus;
   tier: VipTier | null;
@@ -42,15 +35,18 @@ export function resolveEntitlement(
     if (!end) continue;
     const until = normalizeDateOnly(end);
     const days = (utcDate(until).getTime() - utcDate(today).getTime()) / DAY_MS;
-    if (days < -3) continue;
+    const graceDays = status === 'vip' ? 3 : 0;
+    if (days < -graceDays) continue;
     return {
-      status: days < 0 ? `${status}_grace` : status,
+      status: days < 0 ? 'vip_grace' : status,
       tier: status === 'vip' ? (row?.vip_tier ?? null) : null,
       studentLimit:
         status === 'vip' ? (row?.vip_student_limit ?? null) : status === 'legacy_free' ? 50 : null,
       until,
-      graceUntil: utcDateOnly(new Date(utcDate(until).getTime() + 3 * DAY_MS)),
-      daysLeft: days < 0 ? days + 3 : days,
+      graceUntil: graceDays
+        ? utcDateOnly(new Date(utcDate(until).getTime() + graceDays * DAY_MS))
+        : null,
+      daysLeft: days < 0 ? days + graceDays : days,
       canPlan: true,
       canVideo: status !== 'trial',
       importRule: status === 'trial' ? 'trial_total' : 'per_student_daily',

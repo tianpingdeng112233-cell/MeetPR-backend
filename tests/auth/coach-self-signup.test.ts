@@ -182,6 +182,68 @@ it('keeps a shared phone in two independent accounts and defaults app login to t
   expect((await login(password, 'admin')).status).toBe(400);
 });
 
+it('logs an admin into the web account by phone and email password, preserving role-less login', async () => {
+  const { api, db } = setup();
+  const email = 'admin@example.invalid';
+  const admin = await db
+    .insertInto('users')
+    .values({ phone, email, role: 'admin', password_hash: await bcrypt.hash(password, 4) })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto('user_identities')
+    .values({ user_id: admin.id, provider: 'email', provider_uid: email })
+    .execute();
+  for (const role of [undefined, 'coach']) {
+    const result = await api.post('/auth/login').send({ phone, password, role });
+    expect([result.status, result.body.user?.id, result.body.user?.role]).toEqual([
+      200,
+      admin.id,
+      'admin',
+    ]);
+  }
+  const byEmail = await api.post('/auth/email/login').send({ email, password, role: 'coach' });
+  expect([byEmail.status, byEmail.body.user?.role]).toEqual([200, 'admin']);
+  expect((await api.post('/auth/login').send({ phone, password, role: 'student' })).status).toBe(
+    401,
+  );
+});
+
+it('issues an admin session through coach SMS login', async () => {
+  const { api, db } = setup();
+  const admin = await db
+    .insertInto('users')
+    .values({ phone, role: 'admin', password_hash: 'disabled' })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  expect((await api.post('/auth/coach/sms').send({ phone, purpose: 'login' })).status).toBe(204);
+  const result = await api.post('/auth/coach/sms-login').send({ phone, code });
+  expect([result.status, result.body.user?.id, result.body.user?.role]).toEqual([
+    200,
+    admin.id,
+    'admin',
+  ]);
+});
+
+it('keeps explicit web login on the coach when an admin shares the phone', async () => {
+  const { api, db } = setup();
+  const hash = await bcrypt.hash(password, 4);
+  await db
+    .insertInto('users')
+    .values([
+      { phone, role: 'admin', password_hash: hash },
+      { phone, role: 'coach', password_hash: hash },
+    ])
+    .execute();
+  const login = (role?: string) => api.post('/auth/login').send({ phone, password, role });
+  expect((await login()).body.user?.role).toBe('admin');
+  expect((await login('coach')).body.user?.role).toBe('coach');
+  expect((await api.post('/auth/coach/sms').send({ phone, purpose: 'login' })).status).toBe(204);
+  expect((await api.post('/auth/coach/sms-login').send({ phone, code })).body.user?.role).toBe(
+    'coach',
+  );
+});
+
 it('preserves legacy login and rejects cross-role registration with the flag off after migration', async () => {
   const { api, db } = setup(false);
   const coach = await api.post('/auth/register').send({ phone, password, role: 'coach' });
