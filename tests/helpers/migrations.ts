@@ -152,3 +152,15 @@ export function createPlanSchema(mem: ReturnType<typeof newDb>): void {
     );
   `);
 }
+
+export function createContactInboxDb() {
+  const mem = makeMigrationDb();
+  createBaseUsers(mem);
+  // pg-mem generates different names for anonymous checks. Supply PostgreSQL's name.
+  mem.public.none(
+    fs
+      .readFileSync('db/migrations/0094-contact-requests.sql', 'utf8')
+      .replace('CHECK (kind', 'CONSTRAINT contact_requests_kind_check CHECK (kind'),
+  );
+  return mem;
+}

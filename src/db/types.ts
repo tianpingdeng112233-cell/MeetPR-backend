@@ -915,7 +915,13 @@ export interface CoachEntitlementsTable {
 
 export interface ContactRequestsTable {
   id: Generated<string>;
-  kind: 'site_contact' | 'vip_capacity';
+  kind: 'site_contact' | 'vip_capacity' | 'app_feedback';
+  user_id: NullableColumn<string>;
+  category: NullableColumn<'usage' | 'suggestion' | 'complaint'>;
+  app_version: NullableColumn<string>;
+  build: NullableColumn<string>;
+  platform: NullableColumn<'ios' | 'android'>;
+  screenshot_count: NullableColumn<number>;
   name: string;
   reach: string;
   message: NullableColumn<string>;

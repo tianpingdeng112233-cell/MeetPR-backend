@@ -42,6 +42,14 @@ Coach plan shifting extends the existing `POST/DELETE /plans/:id/shift` routes. 
 
 `staging` is the integration branch. A merge does not apply database migrations or deploy an image. Deployment requires the exact SHA image to exist in the registry and the required migrations to be applied; [`deploy-staging.yml`](.github/workflows/deploy-staging.yml) then rolls that image. Record actual migration and deployment results in [`db/MIGRATIONS-APPLIED.md`](db/MIGRATIONS-APPLIED.md); the [global ledger](db/MIGRATIONS-APPLIED-GLOBAL.md) tracks its environment separately.
 
+### Student feedback mail
+
+| Runtime variable        | Deployment value                                                                                          |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `FEEDBACK_NOTIFY_EMAIL` | Set to `support@meetpr.cn` in production. An empty or omitted address stores feedback and logs a warning. |
+| `EMAIL_FROM`            | Use the existing verified Resend sender.                                                                  |
+| `RESEND_API_KEY`        | Use the existing Resend runtime secret.                                                                   |
+
 ## Knowledge base
 
 The PRD, ADRs, and architecture decisions live in the Obsidian vault at:
