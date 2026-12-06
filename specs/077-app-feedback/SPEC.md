@@ -110,7 +110,7 @@
 ## 官网支持页（site 002）
 
 - 新增 `https://meetpr.cn/support/`，用于 App Store「支持网址」。
-- 页面结构：沿用现有页面的页头页脚，标题「帮助中心」，下面「学员常见问题」四条问答，与 App 内逐字一致，再下面「联系我们」显示 `support@meetpr.cn`（mailto 链接）。
+- 页面结构：沿用现有页面的页头页脚，标题「帮助中心」，下面「学员常见问题」四条问答，与 App 内逐字一致，再下面「联系我们」直接放与 `/contact/` 同一个留言表单（称呼、联系方式、留言选填，提交到 073 的 `POST /public/contact-requests`），不展示任何邮箱（2026-12-06 David 改拍：所有「联系我们」只给表单）。
 - 页脚链接区加「帮助中心」。
 - 按 `cn/build.py` 现有方式出 `cn/dist/support/index.html`，过 `cn/check.mjs`。部署方式见仓 README，部署要 David 放行。
 
