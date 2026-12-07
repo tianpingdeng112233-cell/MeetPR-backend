@@ -70,6 +70,7 @@ export interface PlanResponse {
 }
 
 export interface PlanSetResponse {
+  filled_by?: 'hold' | 'silent' | null;
   id: string;
   plan_exercise_id: string;
   set_number: number;

@@ -10,6 +10,7 @@ import { DEFAULT_TIME_ZONE } from '../utils/timezone';
 
 type DateOnly = string | Date;
 export interface OverviewAlertsInput {
+  failedOnly?: boolean;
   now: Date;
   students: { id: string; timezone: string }[];
   views: { student_id: string; seen_at: Date }[];
@@ -38,6 +39,7 @@ export interface OverviewAlertsInput {
     set_index: number;
     rpe: string | number | null;
     coach_rpe: string | number | null;
+    filled_by?: 'hold' | 'silent' | null;
     completed: boolean;
     failed: boolean;
     logged_date: DateOnly;
@@ -192,7 +194,7 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
                 : set.load_mode === 'rpe_range'
                   ? set.rpe_high
                   : null;
-            if (log) {
+            if (log && log.filled_by == null) {
               const date = normalizeDateOnly(log.logged_date);
               const actual = log.coach_rpe ?? log.rpe;
               if (
@@ -214,7 +216,7 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
                 });
               }
             }
-            if (completion && (!log?.completed || log.failed)) {
+            if (completion && (log?.failed || (!input.failedOnly && !log?.completed))) {
               const date = log
                 ? normalizeDateOnly(log.logged_date)
                 : completionTrainingDay(completion, timezone);

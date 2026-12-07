@@ -167,6 +167,7 @@ async function fetchScopedLogs(
       'sl.completed as completed',
       'sl.failed as failed',
       'sl.assumed as assumed',
+      'sl.filled_by',
       'sl.e1rm_confidence as e1rm_confidence',
       'sl.logged_date as logged_date',
       'sl.logged_at as logged_at',
@@ -559,7 +560,7 @@ export async function fetchExerciseStatsOverview(
     logs
       .filter(
         (log) =>
-          !log.assumed &&
+          (!log.assumed || log.filled_by !== null) &&
           log.completed &&
           dateOnly(log.logged_date) >= start &&
           dateOnly(log.logged_date) <= end,
@@ -623,7 +624,13 @@ function groupedSessions(logs: ScopedLog[]) {
 function repPrs(logs: ScopedLog[]) {
   const bestByReps = new Map<number, ScopedLog>();
   for (const log of logs) {
-    if (log.weight_kg === null || !log.completed || log.failed || Number(log.weight_kg) <= 0)
+    if (
+      log.filled_by !== null ||
+      log.weight_kg === null ||
+      !log.completed ||
+      log.failed ||
+      Number(log.weight_kg) <= 0
+    )
       continue;
     const current = bestByReps.get(log.reps);
     if (!current || Number(log.weight_kg) > Number(current.weight_kg)) {

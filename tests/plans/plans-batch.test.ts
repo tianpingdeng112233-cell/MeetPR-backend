@@ -742,6 +742,9 @@ it('retains a resting prescription durably for its coach without exposing it to 
   const ctx = await makeContext(undefined, { config: { PLAN_REST_DAYS_ENABLED: true } });
   const plan = await createPublishedPlan(ctx);
   const before = await request(ctx.app).get(`/plans/${plan.planId}`).set(auth(ctx.coachToken));
+  const studentBefore = await request(ctx.app)
+    .get(`/plans/${plan.planId}`)
+    .set(auth(ctx.traineeToken));
   const resting = await batch(ctx, plan.planId, {
     day_types: [{ day_id: plan.dayId, is_rest: true }],
   });
@@ -760,7 +763,7 @@ it('retains a resting prescription durably for its coach without exposing it to 
   });
   expect(restored.status).toBe(200);
   const after = await request(ctx.app).get(`/plans/${plan.planId}`).set(auth(ctx.traineeToken));
-  expect(after.body.days).toEqual(before.body.days);
+  expect(after.body.days).toEqual(studentBefore.body.days);
   await ctx.db.destroy();
 });
 

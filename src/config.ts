@@ -84,6 +84,7 @@ export const ConfigSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((v) => v === 'true'),
+    DAY_COMPLETION_V2_ENABLED: BooleanEnvSchema.default('false'),
     PLAN_REST_DAYS_ENABLED: BooleanEnvSchema,
     COACH_PLAN_SHIFT_ENABLED: z
       .enum(['true', 'false'])
@@ -363,6 +364,7 @@ export type Config = Omit<
   | 'STORAGE_BACKEND'
   | 'COACH_PLAN_SHIFT_ENABLED'
   | 'COACH_SELF_SIGNUP_ENABLED'
+  | 'DAY_COMPLETION_V2_ENABLED'
   | 'COACH_BILLING_ENFORCED'
   | 'GOOGLE_CLIENT_IDS'
   | 'EMAIL_SIGNUP_VERIFICATION'
@@ -380,6 +382,7 @@ export type Config = Omit<
   MAIL_LOCALE?: ParsedConfig['MAIL_LOCALE'];
   STORAGE_BACKEND?: ParsedConfig['STORAGE_BACKEND'];
   COACH_SELF_SIGNUP_ENABLED?: boolean;
+  DAY_COMPLETION_V2_ENABLED?: boolean;
   COACH_BILLING_ENFORCED?: boolean;
   COACH_PLAN_SHIFT_ENABLED?: ParsedConfig['COACH_PLAN_SHIFT_ENABLED'];
   GOOGLE_CLIENT_IDS?: ParsedConfig['GOOGLE_CLIENT_IDS'];

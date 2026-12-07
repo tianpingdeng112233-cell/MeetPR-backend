@@ -219,7 +219,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       plan_day_id UUID NOT NULL REFERENCES plan_days(id) ON DELETE CASCADE,
       student_id UUID NOT NULL REFERENCES users(id),
-      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill')),
+      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill', 'silent')),
       completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (plan_day_id)
     );
@@ -326,6 +326,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       coach_rpe NUMERIC(3,1) CHECK (coach_rpe >= 0 AND coach_rpe <= 10),
       completed BOOLEAN NOT NULL DEFAULT FALSE,
       failed BOOLEAN NOT NULL DEFAULT FALSE,
+      filled_by TEXT,
       assumed BOOLEAN NOT NULL DEFAULT FALSE,
       adhoc BOOLEAN NOT NULL DEFAULT FALSE,
       e1rm_confidence TEXT,

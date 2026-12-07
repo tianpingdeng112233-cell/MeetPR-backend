@@ -140,7 +140,11 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/sets',
     deps.requireAuth,
-    setsRouter({ db: deps.db, pushEnabled: deps.config.PUSH_ENABLED }),
+    setsRouter({
+      db: deps.db,
+      completionEnabled: deps.config.DAY_COMPLETION_V2_ENABLED === true,
+      pushEnabled: deps.config.PUSH_ENABLED,
+    }),
   );
   app.use('/feedback', deps.requireAuth, feedbackRouter({ db: deps.db }));
   app.use(
@@ -168,7 +172,14 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     deps.requireAuth,
     coachRouter({ db: deps.db, logger: deps.logger, pushEnabled: deps.config.PUSH_ENABLED }),
   );
-  app.use('/coach', deps.requireAuth, coachOverviewAlertsRouter({ db: deps.db }));
+  app.use(
+    '/coach',
+    deps.requireAuth,
+    coachOverviewAlertsRouter({
+      db: deps.db,
+      failedOnly: deps.config.DAY_COMPLETION_V2_ENABLED === true,
+    }),
+  );
   app.use('/coach', deps.requireAuth, coachExerciseStatsRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachFeedbackRouter({ billingEnforced, db: deps.db }));
   app.use('/coach', deps.requireAuth, coachInviteCodesRouter({ db: deps.db }));
