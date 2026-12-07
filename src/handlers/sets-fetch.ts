@@ -19,6 +19,7 @@ type SerializableSetLogRow = Pick<
   | 'coach_rpe'
   | 'completed'
   | 'failed'
+  | 'filled_by'
   | 'assumed'
   | 'adhoc'
   | 'is_warmup'
@@ -40,6 +41,7 @@ export interface SetLogResponse {
   coach_rpe: string | null;
   completed: boolean;
   failed: boolean;
+  filled_by: SetLogRow['filled_by'];
   assumed: boolean;
   adhoc: boolean;
   is_warmup: boolean;
@@ -62,6 +64,7 @@ export function toSetLog(row: SerializableSetLogRow): SetLogResponse {
     coach_rpe: row.coach_rpe == null ? null : Number(row.coach_rpe).toFixed(1),
     completed: row.completed,
     failed: row.failed,
+    filled_by: row.filled_by,
     assumed: row.assumed,
     adhoc: row.adhoc,
     is_warmup: row.is_warmup,
@@ -134,6 +137,7 @@ export async function fetchCoachSetLogs(
       'sl.completed as completed',
       'sl.failed as failed',
       'sl.assumed as assumed',
+      'sl.filled_by',
       'sl.adhoc as adhoc',
       'sl.is_warmup as is_warmup',
       'sl.logged_date as logged_date',

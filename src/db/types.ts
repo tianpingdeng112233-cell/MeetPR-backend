@@ -65,7 +65,7 @@ export const PLAN_SOURCES = ['coach', 'template', 'algorithm'] as const;
 export const API_PLAN_SOURCES = ['coach', 'template'] as const;
 export const PLAN_STATUSES = ['draft', 'published', 'completed', 'paused'] as const;
 export const PATCHABLE_PLAN_STATUSES = ['published', 'paused', 'completed'] as const;
-export const PLAN_DAY_COMPLETION_SOURCES = ['auto', 'manual', 'backfill'] as const;
+export const PLAN_DAY_COMPLETION_SOURCES = ['auto', 'manual', 'backfill', 'silent'] as const;
 export const INTENSITY_MODES = ['weight', 'rpe'] as const;
 export const LOAD_MODES = [
   'pct',
@@ -591,6 +591,7 @@ export interface SetLogsTable {
   completed: Generated<boolean>;
   failed: Generated<boolean>;
   assumed: Generated<boolean>;
+  filled_by: NullableColumn<'hold' | 'silent'>;
   adhoc: Generated<boolean>;
   is_warmup: Generated<boolean>;
   actual_rir: NullableColumn<number>;

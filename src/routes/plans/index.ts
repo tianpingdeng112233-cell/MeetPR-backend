@@ -1,3 +1,4 @@
+import { slotKey } from '../../handlers/day-completion-sets';
 import { requirePlan } from '../../services/coach-entitlements';
 import { randomUUID } from 'node:crypto';
 
@@ -263,10 +264,30 @@ export async function getPlanWithChildren(
           .orderBy('set_number', 'asc')
           .execute();
 
+  const filled =
+    studentView && exerciseIds.length
+      ? await db
+          .selectFrom('set_logs')
+          .select(['plan_exercise_id', 'set_index', 'filled_by'])
+          .where('student_id', '=', plan.trainee_id)
+          .where('plan_exercise_id', 'in', exerciseIds)
+          .where('filled_by', 'is not', null)
+          .execute()
+      : [];
+  const origins = new Map(
+    filled.flatMap((row) =>
+      row.plan_exercise_id
+        ? [[slotKey(row.plan_exercise_id, row.set_index), row.filled_by] as const]
+        : [],
+    ),
+  );
   const setsByExercise = new Map<string, PlanSetResponse[]>();
   for (const set of setRows) {
     const sets = setsByExercise.get(set.plan_exercise_id) ?? [];
-    sets.push(toPlanSet(set));
+    const response = toPlanSet(set);
+    const filledBy = origins.get(slotKey(set.plan_exercise_id, sets.length));
+    if (filledBy) response.filled_by = filledBy;
+    sets.push(response);
     setsByExercise.set(set.plan_exercise_id, sets);
   }
 
@@ -2717,13 +2738,15 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             params.data.dayId,
             user.id,
             body.data.actual_completion_date,
+            body.data.fill,
+            body.data.fill_remaining,
           ),
         );
       if (result.type === 'error') {
         const status =
           result.error === 'NOT_PLAN_STUDENT'
             ? 403
-            : result.error === 'FUTURE_COMPLETION_DATE'
+            : result.error === 'FUTURE_COMPLETION_DATE' || result.error === 'INVALID_FILL_SLOT'
               ? 400
               : 409;
         res.status(status).json({ error: result.error });

@@ -9,10 +9,11 @@ export interface HandoffPlan {
 
 const time = (value: string | null): number => (value === null ? -Infinity : Date.parse(value));
 const textOrder = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const createdOrder = (a: HandoffPlan, b: HandoffPlan): number =>
+type PlanOrder = Pick<HandoffPlan, 'start_date' | 'created_at' | 'id'>;
+const createdOrder = (a: PlanOrder, b: PlanOrder): number =>
   time(a.created_at) - time(b.created_at) || textOrder(a.id, b.id);
 
-export function handoffOrder(a: HandoffPlan, b: HandoffPlan): number {
+export function handoffOrder(a: PlanOrder, b: PlanOrder): number {
   return textOrder(a.start_date, b.start_date) || createdOrder(a, b);
 }
 
@@ -27,13 +28,14 @@ export function trainingProgress(plan: HandoffPlan) {
 export function currentPlanId(plans: readonly HandoffPlan[]): string | null {
   const anchor = plans
     .filter((plan) => plan.days.some((day) => !day.is_rest) && plan.latest_record_at !== null)
-    .sort((a, b) => time(b.latest_record_at) - time(a.latest_record_at) || createdOrder(b, a))[0];
+    .sort(handoffOrder)
+    .at(-1);
   if (anchor?.days.some((day) => !day.is_rest && day.completed_at === null)) return anchor.id;
   const next = [...plans]
     .sort(handoffOrder)
     .find(
       (plan) =>
-        (!anchor || plan.start_date > anchor.start_date) &&
+        (!anchor || handoffOrder(plan, anchor) > 0) &&
         plan.days.some((day) => !day.is_rest && day.completed_at === null),
     );
   return (
@@ -65,5 +67,23 @@ export function visibleToLegacyStudent(
     plan.id === current.id ||
     handoffOrder(plan, current) <= 0 ||
     plan.latest_record_at !== null
+  );
+}
+
+interface OrderedDay {
+  plan: PlanOrder;
+  week_number: number;
+  day_of_week: number;
+  sort_order: number;
+  id: string;
+}
+
+export function trainingDayOrder(a: OrderedDay, b: OrderedDay): number {
+  return (
+    handoffOrder(a.plan, b.plan) ||
+    a.week_number - b.week_number ||
+    a.day_of_week - b.day_of_week ||
+    a.sort_order - b.sort_order ||
+    textOrder(a.id, b.id)
   );
 }

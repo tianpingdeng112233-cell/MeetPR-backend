@@ -182,7 +182,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       plan_day_id UUID NOT NULL REFERENCES plan_days(id) ON DELETE CASCADE,
       student_id UUID NOT NULL REFERENCES users(id),
-      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill')),
+      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill', 'silent')),
       completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (plan_day_id)
     );
@@ -227,6 +227,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
       rpe NUMERIC(3,1),
       completed BOOLEAN NOT NULL DEFAULT FALSE,
       failed BOOLEAN NOT NULL DEFAULT FALSE,
+      filled_by TEXT,
       assumed BOOLEAN NOT NULL DEFAULT FALSE,
       adhoc BOOLEAN NOT NULL DEFAULT FALSE,
       logged_date DATE NOT NULL,

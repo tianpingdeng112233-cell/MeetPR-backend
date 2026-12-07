@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentPlanId, type HandoffPlan } from '../../src/domain/plan-handoff';
+import { currentPlanId, trainingDayOrder, type HandoffPlan } from '../../src/domain/plan-handoff';
 
 function plan(id: string, overrides: Partial<HandoffPlan> = {}): HandoffPlan {
   return {
@@ -104,4 +104,30 @@ it('does not resurrect an abandoned tail if the latest anchor finished and nothi
       }),
     ]),
   ).toBe('done');
+});
+
+it('keeps the later recorded cycle when the student edits an earlier cycle today', () => {
+  expect(
+    currentPlanId([
+      plan('earlier', { latest_record_at: '2026-12-07T12:00:00Z' }),
+      plan('later', { start_date: '2026-02-01', latest_record_at: '2026-12-06T12:00:00Z' }),
+    ]),
+  ).toBe('later');
+});
+
+it('orders training days by plan before comparing the week, weekday, sort order and id', () => {
+  const a = { plan: plan('a'), id: 'a', week_number: 2, day_of_week: 1, sort_order: 0 };
+  const b = { ...a, id: 'b' };
+  const c = { ...a, id: 'c', sort_order: 1 };
+  const d = { ...a, id: 'd', day_of_week: 2 };
+  const e = { ...a, id: 'e', week_number: 3 };
+  const f = { ...a, id: 'f', week_number: 1, plan: plan('b') };
+  expect([f, e, d, c, b, a].sort(trainingDayOrder).map((x) => x.id)).toEqual([
+    'a',
+    'b',
+    'c',
+    'd',
+    'e',
+    'f',
+  ]);
 });

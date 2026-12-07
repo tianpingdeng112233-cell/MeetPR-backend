@@ -254,3 +254,23 @@ it('SPEC 068: handoff preserves warm-up-only record presence and the student mar
     }),
   ]);
 });
+
+it('keeps the later cycle current after an athlete returns to log in the earlier one', async () => {
+  const old = await createPublishedPlan(ctx),
+    next = await createPublishedPlan(ctx);
+  await ctx.db
+    .updateTable('plans')
+    .set({ start_date: '2026-06-01', end_date: '2026-06-28' })
+    .where('id', '=', next.planId)
+    .execute();
+  const write = (id: string) =>
+    request(ctx.app)
+      .post('/sets/log')
+      .set(auth(ctx.traineeToken))
+      .send({ plan_exercise_id: id, set_index: 0, reps: 5, weight_kg: '100', completed: true });
+  expect((await get()).body.current_plan_id).toBe(old.planId);
+  expect((await write(next.planExerciseId)).status).toBe(201);
+  expect((await get()).body.current_plan_id).toBe(next.planId);
+  expect((await write(old.planExerciseId)).status).toBe(201);
+  expect((await get()).body.current_plan_id).toBe(next.planId);
+});

@@ -10,7 +10,13 @@ import { route, validationEnvelope } from './http';
 
 const StudentIdParamsSchema = z.object({ studentId: z.string().uuid() });
 
-export function coachOverviewAlertsRouter({ db }: { db: Kysely<Database> }): Router {
+export function coachOverviewAlertsRouter({
+  db,
+  failedOnly = false,
+}: {
+  db: Kysely<Database>;
+  failedOnly?: boolean;
+}): Router {
   const router = Router();
   router.post(
     '/students/:studentId/plan-viewed',
@@ -148,6 +154,7 @@ export function coachOverviewAlertsRouter({ db }: { db: Kysely<Database> }): Rou
             'sl.coach_rpe',
             'sl.completed',
             'sl.failed',
+            'sl.filled_by',
             'sl.logged_date',
             'sl.logged_at',
           ])
@@ -168,6 +175,7 @@ export function coachOverviewAlertsRouter({ db }: { db: Kysely<Database> }): Rou
       ]);
       res.json(
         buildOverviewAlerts({
+          failedOnly,
           now,
           students,
           views,

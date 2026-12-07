@@ -1,7 +1,8 @@
+import { fillDaySets, type CompletionFill } from './day-completion-sets';
 import type { Selectable, Transaction } from 'kysely';
 
 import type { Database, PlanDayCompletionsTable, PlanDaysTable, PlansTable } from '../db/types';
-import { normalizeDateOnly, trainingDay } from '../utils/date';
+import { completionTrainingDay, normalizeDateOnly, trainingDay } from '../utils/date';
 import { uuidEquals } from '../utils/uuid';
 
 const COMPLETION_UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -12,14 +13,21 @@ type PlanDayCompletionRow = Selectable<PlanDayCompletionsTable>;
 
 export type CompletionCommandError = 'NOT_PLAN_STUDENT' | 'PLAN_NOT_ACTIVE' | 'PLAN_DAY_REST';
 
-async function lockCompletionContext(
+export async function lockCompletionContext(
   db: Transaction<Database>,
   dayId: string,
   studentId: string,
 ): Promise<
-  | { type: 'context'; plan: PlanRow; day: PlanDayRow }
+  | { type: 'context'; plan: PlanRow; day: PlanDayRow; timezone: string }
   | { type: 'error'; error: CompletionCommandError }
 > {
+  const student = await db
+    .selectFrom('users')
+    .select('timezone')
+    .where('id', '=', studentId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!student) return { type: 'error', error: 'NOT_PLAN_STUDENT' };
   const day = await db
     .selectFrom('plan_days')
     .selectAll()
@@ -33,7 +41,6 @@ async function lockCompletionContext(
     .selectFrom('plans as p')
     .selectAll('p')
     .where('p.id', '=', day.plan_id)
-    // Lock only the plan; calendar writers acquire the student scope before it.
     .forUpdate()
     .executeTakeFirst();
   if (!plan || !uuidEquals(plan.trainee_id, studentId)) {
@@ -53,7 +60,7 @@ async function lockCompletionContext(
   if (lockedDay?.is_rest || lockedDay?.is_placeholder)
     return { type: 'error', error: 'PLAN_DAY_REST' };
   return lockedDay
-    ? { type: 'context', plan, day: lockedDay }
+    ? { type: 'context', plan, day: lockedDay, timezone: student.timezone }
     : { type: 'error', error: 'NOT_PLAN_STUDENT' };
 }
 
@@ -62,9 +69,14 @@ export async function manuallyCompletePlanDay(
   dayId: string,
   studentId: string,
   actualCompletionDate?: string,
+  fill: readonly CompletionFill[] = [],
+  fillRemaining = false,
 ): Promise<
   | { type: 'completed'; completion: PlanDayCompletionRow }
-  | { type: 'error'; error: CompletionCommandError | 'FUTURE_COMPLETION_DATE' }
+  | {
+      type: 'error';
+      error: CompletionCommandError | 'FUTURE_COMPLETION_DATE' | 'INVALID_FILL_SLOT';
+    }
 > {
   const context = await lockCompletionContext(db, dayId, studentId);
   if (context.type === 'error') return context;
@@ -80,13 +92,28 @@ export async function manuallyCompletePlanDay(
     actualCompletionDate !== undefined &&
     (recordedDate == null || normalizeDateOnly(recordedDate) !== actualCompletionDate)
   ) {
-    const athlete = await db
-      .selectFrom('users')
-      .select('timezone')
-      .where('id', '=', studentId)
-      .executeTakeFirstOrThrow();
-    if (actualCompletionDate > trainingDay(new Date(), athlete.timezone)) {
+    if (actualCompletionDate > trainingDay(new Date(), context.timezone)) {
       return { type: 'error', error: 'FUTURE_COMPLETION_DATE' };
+    }
+  }
+
+  if (fill.length || fillRemaining) {
+    const at = existing?.completed_at ?? new Date();
+    const date = existing
+      ? completionTrainingDay(existing, context.timezone)
+      : (actualCompletionDate ?? trainingDay(at, context.timezone));
+    if (
+      !(await fillDaySets(db, {
+        studentId,
+        dayId,
+        date,
+        at,
+        source: 'hold',
+        fill,
+        remaining: fillRemaining,
+      }))
+    ) {
+      return { type: 'error', error: 'INVALID_FILL_SLOT' };
     }
   }
 
@@ -154,6 +181,16 @@ export async function undoPlanDayCompletion(
     return { type: 'error', error: 'UNDO_WINDOW_PASSED' };
   }
 
+  await db
+    .deleteFrom('set_logs')
+    .where('student_id', '=', studentId)
+    .where('filled_by', 'is not', null)
+    .where(
+      'plan_exercise_id',
+      'in',
+      db.selectFrom('plan_exercises').select('id').where('plan_day_id', '=', dayId),
+    )
+    .execute();
   await db.deleteFrom('plan_day_completions').where('id', '=', completion.id).execute();
   return { type: 'deleted' };
 }
