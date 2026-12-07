@@ -1,12 +1,7 @@
 BEGIN;
 LOCK TABLE plan_day_completions IN SHARE ROW EXCLUSIVE MODE;
--- Keep the first pre-backfill snapshot on same-day retries.
-DO $backup$
-BEGIN
-  EXECUTE format('CREATE TABLE IF NOT EXISTS public.%I AS TABLE public.plan_day_completions',
-                 'plan_day_completions_backup_' || to_char(current_date, 'YYYYMMDD'));
-END
-$backup$;
+-- Aliyun DMS rejects DO blocks, so the backup table name is fixed. Keep the first snapshot on retries.
+CREATE TABLE IF NOT EXISTS public.plan_day_completions_backup_121 AS TABLE public.plan_day_completions;
 
 WITH logged_days AS (
   SELECT l.student_id, coalesce(e.plan_day_id, l.plan_day_id) AS day_id,
