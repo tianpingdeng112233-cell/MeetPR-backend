@@ -68,6 +68,13 @@ export function auth(token: string) {
 }
 
 function registerPgMemFunctions(mem: ReturnType<typeof newDb>): void {
+  mem.public.registerOperator({
+    operator: '~',
+    left: DataType.text,
+    right: DataType.text,
+    returns: DataType.bool,
+    implementation: (value: string, pattern: string) => new RegExp(pattern).test(value),
+  });
   mem.public.registerFunction({
     name: 'gen_random_uuid',
     returns: DataType.uuid,
