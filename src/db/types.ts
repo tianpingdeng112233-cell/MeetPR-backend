@@ -530,6 +530,38 @@ export interface StudentEvaluationVersionsTable {
   saved_at: TimestampColumn;
 }
 
+export interface MeetResultsTable {
+  id: Generated<string>;
+  student_id: string;
+  name: string;
+  meet_date: string;
+  federation: 'CPA' | 'IPF' | 'IPL' | 'WP';
+  weight_class: string;
+  bodyweight_kg: NumericColumn;
+  equipment: Generated<'raw' | 'equipped'>;
+  entry_mode: 'best' | 'attempts';
+  lights_recorded: boolean;
+  place: NullableColumn<number>;
+  squat_best_kg: NullableNumericColumn;
+  bench_best_kg: NullableNumericColumn;
+  deadlift_best_kg: NullableNumericColumn;
+  total_kg: NullableNumericColumn;
+  gl_points: NullableNumericColumn;
+  from_target: Generated<boolean>;
+  one_rm_prompt_resolved_at: NullableColumn<Date>;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
+}
+
+export interface MeetResultAttemptsTable {
+  meet_result_id: string;
+  lift: LiftFamily;
+  attempt_no: number;
+  weight_kg: NullableNumericColumn;
+  lights: NullableColumn<string>;
+  good: NullableColumn<boolean>;
+}
+
 export interface BodyWeightRecordsTable {
   user_id: string;
   recorded_on: string;
@@ -1034,6 +1066,8 @@ export interface Database {
   student_evaluations: StudentEvaluationsTable;
   student_evaluation_versions: StudentEvaluationVersionsTable;
   student_onboarding_profiles: StudentOnboardingProfilesTable;
+  meet_results: MeetResultsTable;
+  meet_result_attempts: MeetResultAttemptsTable;
   body_weight_records: BodyWeightRecordsTable;
   onboarding_uploads: OnboardingUploadsTable;
   attachments: AttachmentsTable;

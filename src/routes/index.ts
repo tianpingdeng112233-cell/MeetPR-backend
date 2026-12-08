@@ -31,6 +31,7 @@ import { coachExerciseStatsRouter } from './exercise-stats';
 import { coachFeedbackRouter, feedbackRouter, studentFeedbackRouter } from './feedback';
 import { coachInviteCodesRouter } from './invite-codes';
 import { meRouter } from './me';
+import { coachMeetResultsRouter, meetErrors, studentMeetResultsRouter } from './meet-results';
 import { bodyWeightsRouter } from './body-weights';
 import { coachOneRmRouter, studentOnboardingRouter } from './onboarding';
 import { studentVideosRouter } from './videos';
@@ -119,6 +120,18 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   );
   app.use('/students', deps.requireAuth, studentEvaluationsRouter({ db: deps.db }));
   app.use('/students', deps.requireAuth, studentOnboardingRouter({ db: deps.db }));
+  app.use(
+    '/coach/students/:id/meet-results',
+    deps.requireAuth,
+    coachMeetResultsRouter(deps.db),
+    meetErrors,
+  );
+  app.use(
+    '/students/me/meet-results',
+    deps.requireAuth,
+    studentMeetResultsRouter(deps.db),
+    meetErrors,
+  );
   app.use('/students', deps.requireAuth, bodyWeightsRouter({ db: deps.db }));
   app.use(
     '/students',
