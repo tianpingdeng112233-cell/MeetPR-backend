@@ -1026,6 +1026,16 @@ describe('spec 051 exercise history detail', () => {
       .execute();
   }
 
+  // Spec 080 adds planned_sets to every filtered entry; pre-080 assertions compare the rest verbatim.
+  type Entry = Record<string, unknown> & { sets: Record<string, unknown>[] };
+  // Spec 080 adds filled_by to plan-aware entries' sets; legacy assertions compare without it.
+  const withoutFill = (entries: Entry[]): Entry[] =>
+    entries.map((entry) => ({ ...entry, sets: legacySets(entry.sets) }));
+  const legacySets = (sets: Record<string, unknown>[]) =>
+    sets.map(({ filled_by: _filled, ...set }) => set);
+  const withoutPlanned = (entries: Entry[]) =>
+    withoutFill(entries).map(({ planned_sets: _planned, ...rest }) => rest);
+
   const expectedSet = (setIndex: number, videoId: string | null = null) => ({
     actual_rir: null,
     set_index: setIndex,
@@ -1056,6 +1066,16 @@ describe('spec 051 exercise history detail', () => {
         },
       ],
       recent_sessions: [{ date: '2026-10-16', sets: [{ ...expectedSet(0), assumed: true }] }],
+      // Spec 080: additive field only; every legacy field above and below is unchanged.
+      recent_bricks: [
+        {
+          date: '2026-10-16',
+          plan_exercise_id: itemAt(planExerciseIds, 0),
+          prescribed: null,
+          planned_sets: [],
+          sets: [{ ...expectedSet(0), assumed: true, filled_by: null }],
+        },
+      ],
       by_set_count: {
         '1': [
           {
@@ -1142,7 +1162,7 @@ describe('spec 051 exercise history detail', () => {
 
     expect(backoffResponse.status).toBe(200);
     expect(topResponse.status).toBe(200);
-    expect(backoffResponse.body.filtered_sessions).toEqual([
+    expect(withoutPlanned(backoffResponse.body.filtered_sessions)).toEqual([
       {
         date: '2026-10-16',
         plan_exercise_id: backoff,
@@ -1150,7 +1170,7 @@ describe('spec 051 exercise history detail', () => {
         sets: [expectedSet(0), expectedSet(2)],
       },
     ]);
-    expect(topResponse.body.filtered_sessions).toEqual([
+    expect(withoutPlanned(topResponse.body.filtered_sessions)).toEqual([
       {
         date: '2026-10-16',
         plan_exercise_id: top,
@@ -1173,7 +1193,7 @@ describe('spec 051 exercise history detail', () => {
     const bySetsAndReps = await detail({ sets: 3, reps: 3 });
 
     expect(bySets.status).toBe(200);
-    expect(bySets.body.filtered_sessions).toEqual([
+    expect(withoutPlanned(bySets.body.filtered_sessions)).toEqual([
       {
         date: '2026-10-16',
         plan_exercise_id: planExerciseId,
@@ -1182,7 +1202,7 @@ describe('spec 051 exercise history detail', () => {
       },
     ]);
     expect(bySetsAndReps.status).toBe(200);
-    expect(bySetsAndReps.body.filtered_sessions).toEqual([]);
+    expect(withoutPlanned(bySetsAndReps.body.filtered_sessions)).toEqual([]);
   });
 
   it('returns the newest five matching row-date records ordered by logged_date', async () => {
@@ -1211,7 +1231,7 @@ describe('spec 051 exercise history detail', () => {
     const response = await detail({ sets: 3, reps: 3 });
 
     expect(response.status).toBe(200);
-    expect(response.body.filtered_sessions).toEqual(
+    expect(withoutPlanned(response.body.filtered_sessions)).toEqual(
       [
         { date: '2026-10-16', setIndex: 2 },
         { date: '2026-10-15', setIndex: 4 },
@@ -1251,7 +1271,7 @@ describe('spec 051 exercise history detail', () => {
     const response = await detail({ sets: 3, reps: 3 });
 
     expect(response.status).toBe(200);
-    expect(response.body.filtered_sessions).toEqual([
+    expect(withoutPlanned(response.body.filtered_sessions)).toEqual([
       {
         date: '2026-10-16',
         plan_exercise_id: planExerciseId,
@@ -1259,10 +1279,12 @@ describe('spec 051 exercise history detail', () => {
         sets: [expectedSet(0), expectedSet(1), expectedSet(2), expectedSet(3, video.id)],
       },
     ]);
-    expect(response.body.filtered_sessions[0].sets).toEqual(response.body.recent_sessions[0].sets);
+    expect(legacySets(response.body.filtered_sessions[0].sets)).toEqual(
+      response.body.recent_sessions[0].sets,
+    );
     const noMatch = await detail({ sets: 4 });
     expect(noMatch.status).toBe(200);
-    expect(noMatch.body.filtered_sessions).toEqual([]);
+    expect(withoutPlanned(noMatch.body.filtered_sessions)).toEqual([]);
   });
 
   it('ignores valid reps without sets and omits filtered_sessions', async () => {
@@ -1304,9 +1326,309 @@ describe('spec 051 exercise history detail', () => {
       const { detail } = await historyFixture();
       const response = await detail(query);
       expect(response.status).toBe(200);
-      expect(response.body.filtered_sessions).toEqual([]);
+      expect(withoutPlanned(response.body.filtered_sessions)).toEqual([]);
     },
   );
+
+  // Spec 080: recent_bricks = one plan exercise on one training day, with planned_sets.
+  describe('spec 080 recent bricks', () => {
+    async function sameDay(ctx: TestContext, planExerciseIds: string[]) {
+      const top = itemAt(planExerciseIds, 0);
+      const backoff = itemAt(planExerciseIds, 1);
+      const topRow = await ctx.db
+        .selectFrom('plan_exercises')
+        .select('plan_day_id')
+        .where('id', '=', top)
+        .executeTakeFirstOrThrow();
+      await ctx.db
+        .updateTable('plan_exercises')
+        .set({ plan_day_id: topRow.plan_day_id, sort_order: 1 })
+        .where('id', '=', backoff)
+        .execute();
+      return { top, backoff, dayId: topRow.plan_day_id };
+    }
+
+    async function prescribeRpe(ctx: TestContext, planExerciseId: string, rpe: string[]) {
+      await ctx.db
+        .insertInto('plan_sets')
+        .values(
+          rpe.map((targetRpe, index) => ({
+            plan_exercise_id: planExerciseId,
+            set_number: index + 1,
+            target_reps: 3,
+            intensity_mode: 'rpe' as const,
+            target_value: targetRpe,
+            load_mode: 'rpe' as const,
+            target_rpe: targetRpe,
+            set_type: 'working' as const,
+            rest_seconds: null,
+          })),
+        )
+        .execute();
+    }
+
+    async function treeSets(ctx: TestContext, planExerciseId: string) {
+      const plan = await ctx.db
+        .selectFrom('plan_exercises as pe')
+        .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
+        .select('pd.plan_id')
+        .where('pe.id', '=', planExerciseId)
+        .executeTakeFirstOrThrow();
+      const tree = await request(ctx.app).get(`/plans/${plan.plan_id}`).set(auth(ctx.coachToken));
+      expect(tree.status).toBe(200);
+      const exercise = (
+        tree.body.days as { exercises: { id: string; sets: Record<string, unknown>[] }[] }[]
+      )
+        .flatMap((day) => day.exercises)
+        .find((row) => row.id === planExerciseId);
+      return (exercise?.sets ?? []).map(({ filled_by: _filled, ...set }) => set);
+    }
+
+    it('splits same-day blocks of one exercise into separate bricks in day order', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const { top, backoff } = await sameDay(ctx, planExerciseIds);
+      await prescribeRpe(ctx, top, ['8.5']);
+      await prescribe(ctx, backoff, [3, 3, 3]);
+      // The later block is logged first; brick order must follow the day, not logged_at.
+      await record(ctx, backoff, '2026-10-16', [2, 0]);
+      await record(ctx, top, '2026-10-16');
+      await ctx.db
+        .updateTable('set_logs')
+        .set({ logged_at: atTenUtc('2026-10-16', 30) })
+        .where('plan_exercise_id', '=', backoff)
+        .execute();
+      // A set of the same block logged on an earlier date (set_logs are keyed per slot).
+      await record(ctx, top, '2026-10-09', [1]);
+
+      const response = await detail();
+
+      expect(response.status).toBe(200);
+      expect(withoutFill(response.body.recent_bricks)).toEqual([
+        {
+          date: '2026-10-16',
+          plan_exercise_id: top,
+          prescribed: { sets: 1, reps: 3 },
+          planned_sets: await treeSets(ctx, top),
+          sets: [expectedSet(0)],
+        },
+        {
+          date: '2026-10-16',
+          plan_exercise_id: backoff,
+          prescribed: { sets: 3, reps: 3 },
+          planned_sets: await treeSets(ctx, backoff),
+          sets: [expectedSet(0), expectedSet(2)],
+        },
+        {
+          date: '2026-10-09',
+          plan_exercise_id: top,
+          prescribed: { sets: 1, reps: 3 },
+          planned_sets: await treeSets(ctx, top),
+          sets: [expectedSet(1)],
+        },
+      ]);
+      // recent_sessions keeps merging by date exactly as before.
+      expect(response.body.recent_sessions).toEqual([
+        { date: '2026-10-16', sets: [expectedSet(0), expectedSet(0), expectedSet(2)] },
+        { date: '2026-10-09', sets: [expectedSet(1)] },
+      ]);
+    });
+
+    it('returns planned_sets by set_number with the plan read field names', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const { top, backoff } = await sameDay(ctx, planExerciseIds);
+      await prescribeRpe(ctx, top, ['8.5', '9.0']);
+      await prescribe(ctx, backoff, [5, 3, 1]);
+      await ctx.db
+        .updateTable('plan_sets')
+        .set({ target_reps_max: 6 })
+        .where('plan_exercise_id', '=', backoff)
+        .where('set_number', '=', 1)
+        .execute();
+      await record(ctx, top, '2026-10-16', [0, 1]);
+      await record(ctx, backoff, '2026-10-16', [0, 1, 2]);
+
+      const response = await detail();
+
+      expect(response.status).toBe(200);
+      const [rpeBrick, weightBrick] = response.body.recent_bricks as {
+        planned_sets: Record<string, unknown>[];
+      }[];
+      expect(rpeBrick?.planned_sets).toEqual(await treeSets(ctx, top));
+      expect(weightBrick?.planned_sets).toEqual(await treeSets(ctx, backoff));
+      expect(rpeBrick?.planned_sets.map((set) => [set.set_number, set.target_rpe])).toEqual([
+        [1, '8.5'],
+        [2, '9.0'],
+      ]);
+      expect(
+        weightBrick?.planned_sets.map((set) => [
+          set.set_number,
+          set.target_reps,
+          set.target_reps_max,
+          set.target_weight,
+        ]),
+      ).toEqual([
+        [1, 5, 6, '100.00'],
+        [2, 3, null, '100.00'],
+        [3, 1, null, '100.00'],
+      ]);
+      for (const key of [
+        'set_number',
+        'target_reps',
+        'target_reps_max',
+        'intensity_mode',
+        'target_value',
+        'target_rpe',
+        'rir_target',
+        'target_pct',
+        'pct_anchor',
+        'load_mode',
+        'target_weight',
+        'weight_low',
+        'weight_high',
+      ]) {
+        expect(weightBrick?.planned_sets[0]).toHaveProperty(key);
+      }
+    });
+
+    it('keeps extra sets in sets only and gives student-added rows no plan', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const planned = itemAt(planExerciseIds, 0);
+      const added = itemAt(planExerciseIds, 1);
+      await prescribe(ctx, planned, [3, 3, 3]);
+      await record(ctx, planned, '2026-10-16', [3, 1, 0, 2]);
+      await record(ctx, added, '2026-10-15', [0, 1]);
+
+      const response = await detail();
+
+      expect(response.status).toBe(200);
+      expect(withoutFill(response.body.recent_bricks)).toEqual([
+        {
+          date: '2026-10-16',
+          plan_exercise_id: planned,
+          prescribed: { sets: 3, reps: 3 },
+          planned_sets: await treeSets(ctx, planned),
+          sets: [expectedSet(0), expectedSet(1), expectedSet(2), expectedSet(3)],
+        },
+        {
+          date: '2026-10-15',
+          plan_exercise_id: added,
+          prescribed: null,
+          planned_sets: [],
+          sets: [expectedSet(0), expectedSet(1)],
+        },
+      ]);
+      expect(response.body.recent_bricks[0].planned_sets).toHaveLength(3);
+    });
+
+    it('returns the newest five bricks and an empty list without logs', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const empty = await detail();
+      expect(empty.status).toBe(200);
+      expect(empty.body.recent_bricks).toEqual([]);
+
+      const planExerciseId = itemAt(planExerciseIds, 0);
+      for (const [setIndex, date] of [
+        '2026-10-14',
+        '2026-10-11',
+        '2026-10-16',
+        '2026-10-12',
+        '2026-10-15',
+        '2026-10-13',
+      ].entries()) {
+        await record(ctx, planExerciseId, date, [setIndex]);
+      }
+
+      const response = await detail();
+
+      expect(response.status).toBe(200);
+      expect(
+        (response.body.recent_bricks as { date: string }[]).map((brick) => brick.date),
+      ).toEqual(['2026-10-16', '2026-10-15', '2026-10-14', '2026-10-13', '2026-10-12']);
+    });
+
+    it('adds planned_sets to filtered_sessions and leaves the rest unchanged', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const { top, backoff } = await sameDay(ctx, planExerciseIds);
+      await prescribe(ctx, top, [3]);
+      await prescribe(ctx, backoff, [3, 3, 3]);
+      await record(ctx, top, '2026-10-16');
+      await record(ctx, backoff, '2026-10-16', [2, 0]);
+
+      const response = await detail({ sets: 3, reps: 3 });
+
+      expect(response.status).toBe(200);
+      expect(withoutFill(response.body.filtered_sessions)).toEqual([
+        {
+          date: '2026-10-16',
+          plan_exercise_id: backoff,
+          prescribed: { sets: 3, reps: 3 },
+          planned_sets: await treeSets(ctx, backoff),
+          sets: [expectedSet(0), expectedSet(2)],
+        },
+      ]);
+      const brick = (
+        response.body.recent_bricks as { plan_exercise_id: string; planned_sets: unknown }[]
+      ).find((row) => row.plan_exercise_id === backoff);
+      expect(brick?.planned_sets).toEqual(response.body.filtered_sessions[0].planned_sets);
+    });
+
+    it('marks system-filled sets on bricks and filtered entries only', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const planExerciseId = itemAt(planExerciseIds, 0);
+      await prescribe(ctx, planExerciseId, [3, 3]);
+      await record(ctx, planExerciseId, '2026-10-16', [0, 1]);
+      await ctx.db
+        .updateTable('set_logs')
+        .set({ filled_by: 'hold', assumed: true })
+        .where('plan_exercise_id', '=', planExerciseId)
+        .where('set_index', '=', 1)
+        .execute();
+
+      const response = await detail({ sets: 2 });
+
+      expect(response.status).toBe(200);
+      for (const entry of [response.body.recent_bricks[0], response.body.filtered_sessions[0]]) {
+        expect(entry.sets.map((set: { filled_by: string | null }) => set.filled_by)).toEqual([
+          null,
+          'hold',
+        ]);
+      }
+      expect(response.body.recent_sessions[0].sets[1]).not.toHaveProperty('filled_by');
+    });
+
+    it('applies set-weight caps to actual sets only and never to planned weights', async () => {
+      const { ctx, planExerciseIds } = await historyFixture();
+      const planExerciseId = itemAt(planExerciseIds, 0);
+      await prescribe(ctx, planExerciseId, [3, 3]);
+      await record(ctx, planExerciseId, '2026-10-16', [0, 1]);
+      await ctx.db
+        .updateTable('set_logs')
+        .set({ weight_kg: null })
+        .where('set_index', '=', 1)
+        .execute();
+      const fetchWith = (caps?: string) => {
+        const call = request(ctx.app)
+          .get(`/coach/students/${ids.trainee}/exercise-stats`)
+          .query({ exercise_id: COMPETITION_SQUAT_ID, sets: 2 })
+          .set(auth(ctx.coachToken));
+        return caps === undefined ? call : call.set('x-meetpr-caps', caps);
+      };
+
+      const legacy = await fetchWith();
+      const nullable = await fetchWith('set-weight-nullable');
+
+      expect(legacy.status).toBe(200);
+      expect(nullable.status).toBe(200);
+      expect(legacy.body.recent_sessions[0].sets[1].weight_kg).toBe('0');
+      expect(nullable.body.recent_sessions[0].sets[1].weight_kg).toBeNull();
+      for (const body of [legacy.body, nullable.body]) {
+        expect(legacySets(body.recent_bricks[0].sets)).toEqual(body.recent_sessions[0].sets);
+        expect(legacySets(body.filtered_sessions[0].sets)).toEqual(body.recent_sessions[0].sets);
+        expect(body.recent_bricks[0].planned_sets).toEqual(await treeSets(ctx, planExerciseId));
+        expect(body.filtered_sessions[0].planned_sets).toEqual(await treeSets(ctx, planExerciseId));
+      }
+    });
+  });
 });
 
 describe('spec 053 adopted exercise statistics', () => {
