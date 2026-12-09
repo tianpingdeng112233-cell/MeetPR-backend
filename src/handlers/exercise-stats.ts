@@ -701,6 +701,15 @@ function sessionSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: st
     });
 }
 
+/** Plan-aware entries also say which sets the system filled in (spec 080 §1; web spec 042 §4.3). */
+function blockSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: string | string[]) {
+  const filledBy = new Map(logs.map((log) => [log.set_index, log.filled_by ?? null]));
+  return sessionSets(logs, videoIds, caps).map((set) => ({
+    ...set,
+    filled_by: filledBy.get(set.set_index) ?? null,
+  }));
+}
+
 interface PlanExercisePlan {
   prescribed: { sets: number; reps: number | null } | null;
   planned_sets: PlanSetResponse[];
@@ -805,7 +814,7 @@ function recentBricks(
         plan_exercise_id: planExerciseId,
         prescribed: plan?.prescribed ?? null,
         planned_sets: plan?.planned_sets ?? [],
-        sets: sessionSets(session.rows, videoIds, caps),
+        sets: blockSets(session.rows, videoIds, caps),
       };
     });
 }
@@ -832,7 +841,7 @@ function filteredSessions(
         plan_exercise_id: planExerciseId,
         prescribed,
         planned_sets: plan?.planned_sets ?? [],
-        sets: sessionSets(session.rows, videoIds, caps),
+        sets: blockSets(session.rows, videoIds, caps),
       }));
     })
     .sort((left, right) => right.date.localeCompare(left.date))

@@ -1027,8 +1027,14 @@ describe('spec 051 exercise history detail', () => {
   }
 
   // Spec 080 adds planned_sets to every filtered entry; pre-080 assertions compare the rest verbatim.
-  const withoutPlanned = (entries: Record<string, unknown>[]) =>
-    entries.map(({ planned_sets: _planned, ...rest }) => rest);
+  type Entry = Record<string, unknown> & { sets: Record<string, unknown>[] };
+  // Spec 080 adds filled_by to plan-aware entries' sets; legacy assertions compare without it.
+  const withoutFill = (entries: Entry[]): Entry[] =>
+    entries.map((entry) => ({ ...entry, sets: legacySets(entry.sets) }));
+  const legacySets = (sets: Record<string, unknown>[]) =>
+    sets.map(({ filled_by: _filled, ...set }) => set);
+  const withoutPlanned = (entries: Entry[]) =>
+    withoutFill(entries).map(({ planned_sets: _planned, ...rest }) => rest);
 
   const expectedSet = (setIndex: number, videoId: string | null = null) => ({
     actual_rir: null,
@@ -1067,7 +1073,7 @@ describe('spec 051 exercise history detail', () => {
           plan_exercise_id: itemAt(planExerciseIds, 0),
           prescribed: null,
           planned_sets: [],
-          sets: [{ ...expectedSet(0), assumed: true }],
+          sets: [{ ...expectedSet(0), assumed: true, filled_by: null }],
         },
       ],
       by_set_count: {
@@ -1273,7 +1279,9 @@ describe('spec 051 exercise history detail', () => {
         sets: [expectedSet(0), expectedSet(1), expectedSet(2), expectedSet(3, video.id)],
       },
     ]);
-    expect(response.body.filtered_sessions[0].sets).toEqual(response.body.recent_sessions[0].sets);
+    expect(legacySets(response.body.filtered_sessions[0].sets)).toEqual(
+      response.body.recent_sessions[0].sets,
+    );
     const noMatch = await detail({ sets: 4 });
     expect(noMatch.status).toBe(200);
     expect(withoutPlanned(noMatch.body.filtered_sessions)).toEqual([]);
@@ -1395,7 +1403,7 @@ describe('spec 051 exercise history detail', () => {
       const response = await detail();
 
       expect(response.status).toBe(200);
-      expect(response.body.recent_bricks).toEqual([
+      expect(withoutFill(response.body.recent_bricks)).toEqual([
         {
           date: '2026-10-16',
           plan_exercise_id: top,
@@ -1493,7 +1501,7 @@ describe('spec 051 exercise history detail', () => {
       const response = await detail();
 
       expect(response.status).toBe(200);
-      expect(response.body.recent_bricks).toEqual([
+      expect(withoutFill(response.body.recent_bricks)).toEqual([
         {
           date: '2026-10-16',
           plan_exercise_id: planned,
@@ -1549,7 +1557,7 @@ describe('spec 051 exercise history detail', () => {
       const response = await detail({ sets: 3, reps: 3 });
 
       expect(response.status).toBe(200);
-      expect(response.body.filtered_sessions).toEqual([
+      expect(withoutFill(response.body.filtered_sessions)).toEqual([
         {
           date: '2026-10-16',
           plan_exercise_id: backoff,
@@ -1562,6 +1570,30 @@ describe('spec 051 exercise history detail', () => {
         response.body.recent_bricks as { plan_exercise_id: string; planned_sets: unknown }[]
       ).find((row) => row.plan_exercise_id === backoff);
       expect(brick?.planned_sets).toEqual(response.body.filtered_sessions[0].planned_sets);
+    });
+
+    it('marks system-filled sets on bricks and filtered entries only', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const planExerciseId = itemAt(planExerciseIds, 0);
+      await prescribe(ctx, planExerciseId, [3, 3]);
+      await record(ctx, planExerciseId, '2026-10-16', [0, 1]);
+      await ctx.db
+        .updateTable('set_logs')
+        .set({ filled_by: 'hold', assumed: true })
+        .where('plan_exercise_id', '=', planExerciseId)
+        .where('set_index', '=', 1)
+        .execute();
+
+      const response = await detail({ sets: 2 });
+
+      expect(response.status).toBe(200);
+      for (const entry of [response.body.recent_bricks[0], response.body.filtered_sessions[0]]) {
+        expect(entry.sets.map((set: { filled_by: string | null }) => set.filled_by)).toEqual([
+          null,
+          'hold',
+        ]);
+      }
+      expect(response.body.recent_sessions[0].sets[1]).not.toHaveProperty('filled_by');
     });
 
     it('applies set-weight caps to actual sets only and never to planned weights', async () => {
@@ -1590,8 +1622,8 @@ describe('spec 051 exercise history detail', () => {
       expect(legacy.body.recent_sessions[0].sets[1].weight_kg).toBe('0');
       expect(nullable.body.recent_sessions[0].sets[1].weight_kg).toBeNull();
       for (const body of [legacy.body, nullable.body]) {
-        expect(body.recent_bricks[0].sets).toEqual(body.recent_sessions[0].sets);
-        expect(body.filtered_sessions[0].sets).toEqual(body.recent_sessions[0].sets);
+        expect(legacySets(body.recent_bricks[0].sets)).toEqual(body.recent_sessions[0].sets);
+        expect(legacySets(body.filtered_sessions[0].sets)).toEqual(body.recent_sessions[0].sets);
         expect(body.recent_bricks[0].planned_sets).toEqual(await treeSets(ctx, planExerciseId));
         expect(body.filtered_sessions[0].planned_sets).toEqual(await treeSets(ctx, planExerciseId));
       }
