@@ -990,3 +990,99 @@ it('records a paid downgrade order issued before the renewal lock for refund and
     until: '2027-01-31',
   });
 });
+
+const diagnosticCases = [
+  {
+    channel: 'wechat',
+    reason: 'http_401',
+    code: 'SIGN_ERROR',
+    response: () =>
+      new Response(
+        JSON.stringify({
+          code: 'SIGN_ERROR',
+          message: live.WECHAT_MERCHANT_PRIVATE_KEY,
+          payer: 'payer-canary',
+        }),
+        { status: 401 },
+      ),
+  },
+  {
+    channel: 'wechat',
+    reason: 'http_400',
+    response: () => new Response(JSON.stringify({ code: live.WECHAT_API_V3_KEY }), { status: 400 }),
+  },
+  {
+    channel: 'wechat',
+    reason: 'serial_mismatch',
+    response: () =>
+      new Response('{}', { headers: { ...wxHeaders('{}'), 'wechatpay-serial': 'wrong' } }),
+  },
+  {
+    channel: 'wechat',
+    reason: 'verify_failed',
+    response: () => new Response('{}', { headers: wxHeaders('tampered') }),
+  },
+  {
+    channel: 'wechat',
+    reason: 'network:ETIMEDOUT',
+    response: () => {
+      throw new TypeError('payer-canary', { cause: { code: 'ETIMEDOUT' } });
+    },
+  },
+  {
+    channel: 'alipay',
+    reason: 'http_502',
+    response: () => new Response('payer-canary', { status: 502 }),
+  },
+  {
+    channel: 'alipay',
+    reason: 'verify_failed',
+    response: () =>
+      new Response('{"alipay_trade_query_response":{"payer":"payer-canary"},"sign":"AAAA"}'),
+  },
+  {
+    channel: 'alipay',
+    reason: 'provider_rejected',
+    code: '40004',
+    response: () => aliResponse('alipay.trade.query', { code: '40004', sub_msg: 'payer-canary' }),
+  },
+];
+it.each(diagnosticCases)(
+  'logs only safe $channel $reason diagnostics and preserves the public 503',
+  async ({ channel, reason, code, response }) => {
+    vi.stubGlobal('fetch', vi.fn(response));
+    const { logger, lines } = captureLog();
+    const { api, coach } = await setup(liveSettings, logger);
+    const buy = () =>
+      api
+        .post(base + '/orders')
+        .set(coach)
+        .send({ ...open, channel });
+    // Alipay creates a signed URL locally. A second checkout queries that pending order.
+    if (channel === 'alipay') expect((await buy()).status).toBe(201);
+    const rejected = await buy();
+    expect([rejected.status, rejected.body]).toEqual([
+      503,
+      { error: 'PAYMENT_CHANNEL_UNAVAILABLE' },
+    ]);
+    const warnings = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((e) => e.msg === 'vip_channel_request_failed');
+    const leak = [
+      'payer-canary',
+      'PRIVATE KEY',
+      'PUBLIC KEY',
+      live.WECHAT_API_V3_KEY,
+      live.WECHAT_MERCHANT_PRIVATE_KEY,
+      live.WECHAT_PLATFORM_PUBLIC_KEY,
+    ].some((v) => v && JSON.stringify(warnings).includes(v));
+    expect(leak).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      channel,
+      operation: channel === 'wechat' ? 'create' : 'query',
+      reason,
+    });
+    expect(warnings[0]?.code).toBe(code);
+  },
+);

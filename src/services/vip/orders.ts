@@ -14,7 +14,7 @@ import {
 } from '../coach-entitlements';
 import { createAlipay } from './alipay';
 import { createWechat } from './wechat';
-import type { Channel, Receipt } from './channel';
+import { ChannelFailure, type Channel, type Receipt } from './channel';
 import {
   paymentPeriod,
   quotePrice,
@@ -189,9 +189,15 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
   ): Promise<T> {
     try {
       return await call(channel(order));
-    } catch {
+    } catch (err) {
       logger.warn(
-        { orderId: order.id, channel: order.channel, operation },
+        {
+          orderId: order.id,
+          channel: order.channel,
+          operation,
+          reason: err instanceof ChannelFailure ? err.reason : 'invalid_channel_response',
+          ...(err instanceof ChannelFailure && err.code ? { code: err.code } : {}),
+        },
         'vip_channel_request_failed',
       );
       throw new VipError('PAYMENT_CHANNEL_UNAVAILABLE', 503);
