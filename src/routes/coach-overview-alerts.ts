@@ -3,7 +3,8 @@ import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 
 import type { Database } from '../db/types';
-import { buildOverviewAlerts } from '../domain/overview-alerts';
+import { overviewMeetPrompts } from '../handlers/meet-results';
+import { buildOverviewAlerts, type OverviewAlertsInput } from '../domain/overview-alerts';
 import { requireRole } from '../middleware/auth';
 import { utcDate, utcDateOnly } from '../utils/date';
 import { route, validationEnvelope } from './http';
@@ -75,6 +76,12 @@ export function coachOverviewAlertsRouter({
         .where('br.coach_id', '=', coachId)
         .where('br.status', '=', 'accepted')
         .execute();
+      const studentIds = students.map((student) => student.id);
+      const meet_prompts = await overviewMeetPrompts(db, studentIds);
+      const alerts = (input: OverviewAlertsInput) => ({
+        ...buildOverviewAlerts(input),
+        meet_prompts,
+      });
       const empty = {
         now,
         students,
@@ -87,10 +94,9 @@ export function coachOverviewAlertsRouter({
         shifts: [],
       };
       if (students.length === 0) {
-        res.json(buildOverviewAlerts(empty));
+        res.json(alerts(empty));
         return;
       }
-      const studentIds = students.map((student) => student.id);
       const earliestPlanEnd = utcDate(now);
       earliestPlanEnd.setUTCDate(earliestPlanEnd.getUTCDate() - 22);
       const cutoff = utcDateOnly(earliestPlanEnd);
@@ -132,7 +138,7 @@ export function coachOverviewAlertsRouter({
           .execute(),
       ]);
       if (plans.length === 0) {
-        res.json(buildOverviewAlerts({ ...empty, views }));
+        res.json(alerts({ ...empty, views }));
         return;
       }
       const planIds = plans.map((plan) => plan.id);
@@ -144,7 +150,7 @@ export function coachOverviewAlertsRouter({
         .where('plan_id', 'in', planIds)
         .execute();
       if (days.length === 0) {
-        res.json(buildOverviewAlerts({ ...empty, plans, views }));
+        res.json(alerts({ ...empty, plans, views }));
         return;
       }
       const dayIds = days.map((day) => day.id);
@@ -197,7 +203,7 @@ export function coachOverviewAlertsRouter({
           .execute(),
       ]);
       res.json(
-        buildOverviewAlerts({
+        alerts({
           failedOnly,
           now,
           students,

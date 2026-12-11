@@ -4,6 +4,7 @@ import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
 
 import type { Database, PlanStatus, UserRole } from '../db/types';
+import { planGroup } from '../routes/plans/groups';
 import { getPlanWithChildren } from '../routes/plans';
 import { normalizeDateOnly } from '../utils/date';
 
@@ -423,6 +424,7 @@ export async function getAdminPlan(db: Kysely<Database>, planId: string, locale?
   );
   return {
     ...detail,
+    group: await planGroup(db, plan),
     days: detail.days.map((day) => ({
       ...day,
       exercises: day.exercises.map((item) => ({

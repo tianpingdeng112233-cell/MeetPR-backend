@@ -10,7 +10,7 @@ import {
   PLAN_KINDS,
   SET_TYPES,
 } from '../../db/types';
-import { isIsoCalendarDate } from '../../utils/date';
+import { isIsoCalendarDate, utcDate, utcDateOnly } from '../../utils/date';
 import {
   intensityState,
   usesLegacyIntensityShape,
@@ -120,7 +120,7 @@ function validateSourceTemplate(
   }
 }
 
-export const CreatePlanBodySchema = z
+const draftFields = z
   .object({
     trainee_id: UuidSchema,
     name: NameSchema,
@@ -136,19 +136,69 @@ export const CreatePlanBodySchema = z
     // spec 037: D1 weekday display anchor may be set at creation time too.
     anchor_weekday: z.number().int().min(1).max(7).nullable().optional(),
   })
+  .strict();
+function validateDraft(
+  data: Omit<z.infer<typeof draftFields>, 'trainee_id'>,
+  ctx: z.RefinementCtx,
+) {
+  validateDateOrder(data, ctx);
+  validateSourceTemplate(data, ctx);
+  // Adaptation week plans are always exactly 1 week (evaluation-workflow §4.2).
+  if (data.kind === 'adaptation' && data.plan_weeks !== 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['plan_weeks'],
+      message: 'Adaptation plans must be exactly 1 week',
+    });
+  }
+}
+
+export const CreatePlanBodySchema = draftFields.superRefine(validateDraft);
+// Use the single-plan four-digit horizon, including years before 0100.
+const groupDate = DateSchema.pipe(
+  z
+    .string()
+    .refine(
+      (value) => !value.startsWith('0000') && utcDateOnly(utcDate(value)) === value,
+      'Date must be a valid calendar date',
+    ),
+);
+const groupMember = draftFields
+  .extend({
+    trainee_id: UuidSchema.optional(),
+    start_date: groupDate,
+    end_date: groupDate.optional(),
+    source: z.literal('coach').default('coach'),
+    kind: z.literal('regular').default('regular'),
+  })
+  .superRefine(validateDraft);
+export const CreatePlanGroupBodySchema = z
+  .object({
+    trainee_id: UuidSchema,
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((name) => Array.from(name).length <= 60, 'Group name must be at most 60 characters'),
+    plans: z.array(groupMember).min(2).max(6),
+  })
   .strict()
-  .superRefine((data, ctx) => {
-    validateDateOrder(data, ctx);
-    validateSourceTemplate(data, ctx);
-    // Adaptation week plans are always exactly 1 week (evaluation-workflow §4.2).
-    if (data.kind === 'adaptation' && data.plan_weeks !== 1) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['plan_weeks'],
-        message: 'Adaptation plans must be exactly 1 week',
-      });
-    }
-  });
+  .superRefine(({ trainee_id, plans }, ctx) => {
+    plans.forEach((plan, index) => {
+      if (plan.trainee_id && plan.trainee_id.toLowerCase() !== trainee_id.toLowerCase()) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['plans', index, 'trainee_id'],
+          message: 'Member trainee_id must match the group',
+        });
+      }
+    });
+  })
+  .transform(({ trainee_id, name, plans }) => ({
+    trainee_id,
+    name,
+    plans: plans.map((plan) => ({ ...plan, trainee_id })),
+  }));
 
 export const PatchPlanBodySchema = z
   .object({
