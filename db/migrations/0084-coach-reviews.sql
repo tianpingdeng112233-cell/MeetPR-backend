@@ -65,7 +65,7 @@ CREATE TABLE coach_reviews (
 );
 CREATE UNIQUE INDEX coach_reviews_active_unique ON coach_reviews(listed_coach_id,account_id) WHERE deleted_at IS NULL;
 CREATE INDEX coach_reviews_coach_idx ON coach_reviews(listed_coach_id,updated_at);
-CREATE TABLE coach_review_words (
+CREATE TABLE IF NOT EXISTS coach_review_words (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   word TEXT NOT NULL UNIQUE CHECK (length(word) BETWEEN 1 AND 100)
 );

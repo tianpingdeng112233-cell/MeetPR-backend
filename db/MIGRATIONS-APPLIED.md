@@ -5,6 +5,10 @@
 > 导致 `POST /sets/log` 等端点 42703 → 500,且**无处可查漂移**。此文件即人肉账本:
 > **每次对某环境应用迁移后,在这里追加一行**,让漂移不再隐形。
 
+## 生产库 · 2026-12-11
+
+Claude 经 David 批准，手工执行 0101 的 `CREATE TABLE IF NOT EXISTS coach_review_words` 热修。执行后回读确认表存在，共 0 行，两列为 `id uuid`、`word text`。0101 在生产已等效应用，重跑为空操作。0084 仍待应用。
+
 ## 机制备忘（下次手动跑迁移前必读）
 
 - CI 自动 build+push 镜像到 ACR(tag `v0.1-staging` / `sha-<sha>`);**迁移仍要人手做(DMS)**。
