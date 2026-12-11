@@ -46,6 +46,7 @@ import { studentReadinessRouter } from './readiness';
 import { studentReviewsRouter } from './reviews';
 import { setsRouter, studentSetsRouter } from './sets';
 import { coachSignalsRouter, studentSignalsRouter } from './signals';
+import { appFeedbackRouter } from './app-feedback';
 import { studentRouter } from './student';
 import { studentTrainingStreakRouter } from './training-streak';
 import { uploadsRouter } from './uploads';
@@ -230,7 +231,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use('/coach', deps.requireAuth, coachEvaluationsRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachOneRmRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachSignalsRouter({ db: deps.db, logger: deps.logger }));
-  app.use('/student', deps.requireAuth, studentRouter(deps.db));
+  app.use('/student', deps.requireAuth, studentRouter(deps.db), appFeedbackRouter(deps));
   // Analytics ingest (SPEC 008). optional-auth (NOT requireAuth): pre-login
   // onboarding events must not 401. The whole /events surface is exempt from the
   // global per-IP limiter and carries its own anon_id-keyed fail-open limiter.

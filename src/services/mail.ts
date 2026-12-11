@@ -18,6 +18,8 @@ interface MailContent {
   subject: string;
   text: string;
   html?: string;
+  reply_to?: string;
+  attachments?: { filename: string; content: string; content_type: string }[];
 }
 
 export async function sendPasswordResetEmail(
@@ -225,6 +227,60 @@ export async function sendContactRequestNotification(
         `留言：${input.message ?? ''}`,
         `时间：${input.created_at.toISOString()}`,
       ].join('\n'),
+    },
+    fetchImpl,
+  );
+}
+
+interface AppFeedbackNotification extends MailInput {
+  userId: string;
+  email: string | null;
+  nickname: string | null;
+  coachNames: string[];
+  category: NonNullable<Selectable<ContactRequestsTable>['category']>;
+  message: string;
+  appVersion: string;
+  build: string;
+  platform: 'ios' | 'android';
+  createdAt: Date;
+  screenshots: File[];
+}
+
+export async function sendAppFeedbackNotification(
+  input: AppFeedbackNotification,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const category = { usage: '使用问题', suggestion: '建议', complaint: '投诉' }[input.category];
+  const submitted = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(input.createdAt);
+  const attachments = await Promise.all(
+    input.screenshots.map(async (file, i) => ({
+      filename: `screenshot-${String(i + 1)}.${file.type === 'image/png' ? 'png' : 'jpg'}`,
+      content: Buffer.from(await file.arrayBuffer()).toString('base64'),
+      content_type: file.type,
+    })),
+  );
+  await sendMail(
+    input,
+    {
+      subject: `[App 反馈][${category}] ${input.email ?? input.userId}`,
+      text: [
+        `类型：${category}`,
+        `描述：${input.message}`,
+        `账号邮箱：${input.email ?? '无'}`,
+        `昵称：${input.nickname ?? '未设置'}`,
+        `用户 ID：${input.userId}`,
+        `绑定状态：${input.coachNames.length ? '已绑定（' + input.coachNames.join('、') + '）' : '未绑定'}`,
+        `appVersion：${input.appVersion}`,
+        `build：${input.build}`,
+        `platform：${input.platform}`,
+        `提交时间（北京时间）：${submitted}`,
+      ].join('\n'),
+      ...(input.email && { reply_to: input.email }),
+      attachments,
     },
     fetchImpl,
   );

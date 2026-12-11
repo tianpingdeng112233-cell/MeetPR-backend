@@ -111,6 +111,8 @@ export function createApp(deps: AppDeps): Express {
       else next();
     });
   }
+  // Feedback authenticates before decoding its multipart body.
+  requestMiddleware.post('/student/feedback', skipDefaults);
   requestMiddleware.use(express.json({ limit: '1mb' }));
   app.use(requestMiddleware);
   if (config.FORCE_HTTPS) {

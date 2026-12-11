@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   sendContactRequestNotification,
+  sendAppFeedbackNotification,
   sendPasswordResetEmail,
   sendSignupCodeEmail,
   sendAlreadyRegisteredEmail,
@@ -188,5 +189,60 @@ it.each(['site_contact', 'vip_capacity'] as const)(
     for (const field of ['Coach', 'wx-test', '<b>test</b>', '2026-01-01T12:00:00.000Z'])
       expect(payload.text).toContain(field);
     expect(payload.html).toBeUndefined();
+  },
+);
+
+it.each(['learner@example.test', null])(
+  'addresses app feedback with account email %s',
+  async (email) => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    await sendAppFeedbackNotification(
+      {
+        apiKey: 'test-key',
+        from: 'sender@example.test',
+        to: 'support@example.test',
+        email,
+        userId: 'student-id',
+        nickname: '昵称',
+        coachNames: ['教练甲'],
+        category: 'suggestion',
+        message: '正文',
+        appVersion: '1.0',
+        build: '46',
+        platform: 'android',
+        createdAt: new Date('2026-12-05T23:05:00Z'),
+        screenshots: [new File([new Uint8Array([0, 255, 1])], '原图.png', { type: 'image/png' })],
+      },
+      transport,
+    );
+    expect(transport).toHaveBeenCalledOnce();
+    const payload = JSON.parse(transport.mock.calls[0]?.[1]?.body as string) as {
+      to: string[];
+      reply_to?: string;
+      subject: string;
+      text: string;
+      attachments: { filename: string; content: string }[];
+    };
+    expect(payload.to).toEqual(['support@example.test']);
+    expect(payload.reply_to).toBe(email ?? undefined);
+    expect(payload.subject).toBe('[App 反馈][建议] ' + (email ?? 'student-id'));
+    for (const text of [
+      '建议',
+      '正文',
+      '昵称',
+      'student-id',
+      '已绑定',
+      '教练甲',
+      '1.0',
+      '46',
+      'android',
+      '2026-12-06 07:05',
+    ])
+      expect(payload.text).toContain(text);
+    expect(payload.attachments).toHaveLength(1);
+    expect(payload.attachments[0]).toMatchObject({
+      filename: expect.stringMatching(/\.png$/),
+      content: 'AP8B',
+    });
   },
 );

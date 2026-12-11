@@ -5,6 +5,12 @@ const BooleanEnvSchema = z
   .transform((value) => value === 'true')
   .optional();
 
+const OptionalEmail = z
+  .string()
+  .trim()
+  .pipe(z.union([z.literal(''), z.string().email()]))
+  .optional();
+
 const HttpsUrlSchema = z
   .string()
   .url()
@@ -133,11 +139,8 @@ export const ConfigSchema = z
     DEEPSEEK_BASE_URL: HttpsUrlSchema.optional(),
     DEEPSEEK_MODEL: z.string().trim().min(1).optional(),
     PLAN_IMPORT_DEBUG_DIR: z.string().trim().min(1).optional(),
-    CONTACT_NOTIFY_EMAIL: z
-      .string()
-      .trim()
-      .pipe(z.union([z.literal(''), z.string().email()]))
-      .optional(),
+    CONTACT_NOTIFY_EMAIL: OptionalEmail,
+    FEEDBACK_NOTIFY_EMAIL: OptionalEmail,
     REPORT_NOTIFY_EMAIL: z.string().email().optional(),
     EMAIL_FROM: z.string().min(1).optional(),
     SIWA_KEY_ID: z.string().min(1).optional(),

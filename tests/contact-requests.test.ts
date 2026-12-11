@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Agent, createServer } from 'node:http';
-import { duplexPair } from 'node:stream';
+import { supertestApp } from './helpers/supertest';
 import pino from 'pino';
-import supertest from 'supertest';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createApp } from '../src/app';
 import { loadConfig } from '../src/config';
@@ -53,23 +51,8 @@ function setup(env: NodeJS.ProcessEnv = {}) {
   });
   const logs: string[] = [];
   const logger = pino({ level: 'info' }, { write: (line) => logs.push(line) });
-  const server = createServer(createApp({ config, db, logger }));
-  // Exercise Supertest and Node's HTTP parser without binding a listening port.
-  const agent = new Agent();
-  agent.createConnection = () => {
-    const [client, peer] = duplexPair();
-    Object.assign(client, { setNoDelay: () => client });
-    Object.assign(peer, { remoteAddress: '127.0.0.1' });
-    server.emit('connection', peer);
-    return client;
-  };
-  const api = supertest.agent('http://localhost').use((req: supertest.Test) => {
-    req.agent(agent);
-  });
-  onTestFinished(async () => {
-    agent.destroy();
-    await db.destroy();
-  });
+  const api = supertestApp(createApp({ config, db, logger }));
+  onTestFinished(() => db.destroy());
   const mail = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
   vi.stubGlobal('fetch', mail);
   return { api, db, mail, logs };
