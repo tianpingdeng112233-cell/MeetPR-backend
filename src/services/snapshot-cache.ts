@@ -56,7 +56,11 @@ async function loadWithDeadline<T>(load: (signal: AbortSignal) => Promise<T>): P
 }
 
 /** Share a single read (including its result or cold-start failure) until the next refresh. */
-export function snapshotCache<T>(load: (signal: AbortSignal) => Promise<T>, ttlMs: number) {
+export function snapshotCache<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  ttlMs: number,
+  onFailure?: (cause: unknown) => T,
+) {
   let snapshot: T | undefined;
   let current: Promise<T> | undefined;
   let refreshAt = 0;
@@ -73,6 +77,7 @@ export function snapshotCache<T>(load: (signal: AbortSignal) => Promise<T>, ttlM
         (cause: unknown) => {
           refreshAt = Date.now() + SNAPSHOT_RETRY_SECONDS * 1000;
           if (snapshot !== undefined) return snapshot;
+          if (onFailure) return onFailure(cause);
           throw new SnapshotUnavailable('No cached snapshot available', { cause });
         },
       );

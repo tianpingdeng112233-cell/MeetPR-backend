@@ -147,10 +147,11 @@ async function requestConversationsRouter(
     oss?: OssService;
   },
 ): Promise<{ status: number; body: unknown }> {
+  const logger = pino({ level: 'silent' });
   const router = conversationsRouter({
-    contentBlocked: createContentFilter(ctx.db),
+    contentBlocked: createContentFilter(ctx.db, logger),
     db: ctx.db,
-    logger: pino({ level: 'silent' }),
+    logger,
     ...(request.oss ? { oss: request.oss } : {}),
   });
 
