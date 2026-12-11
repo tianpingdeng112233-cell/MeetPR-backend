@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import { z } from 'zod';
 
 import type { Database } from '../db/types';
+import { coachRosterStats } from '../handlers/coach-roster-stats';
 import { updateCoachRpe } from '../handlers/coach-rpe';
 import {
   listCoachStudents,
@@ -47,6 +48,24 @@ export function coachRouter(deps: CoachRouterDeps): Router {
   router.get('/dashboard', (_req, res) => {
     notImplemented(res, 'GET /coach/dashboard');
   });
+
+  router.get(
+    '/roster-stats',
+    requireRole('coach'),
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const raw = req.query.months ?? '6';
+      const months = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isInteger(months) || months < 1 || months > 12) {
+        res.status(400).json({ error: 'invalid_months' });
+        return;
+      }
+      res.json(await coachRosterStats(deps.db, req.user.id, months));
+    }),
+  );
 
   router.get(
     '/students',
