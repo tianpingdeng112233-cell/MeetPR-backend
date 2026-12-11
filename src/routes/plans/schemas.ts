@@ -383,15 +383,14 @@ const templateSet = PlanSetBodySchema.pick({
   target_pct: true,
   target_rpe: true,
 })
-  .extend({ load_mode: z.enum(['pct', 'rpe']).nullable() })
+  .extend({ load_mode: z.enum(['pct', 'rpe', 'free_weight', 'bodyweight']).nullable() })
   .strict()
   .superRefine((set, ctx) => {
     validateSetCommon(set, ctx);
-    if (set.load_mode === null) {
-      if (set.target_pct != null || set.target_rpe != null)
-        ctx.addIssue({ code: 'custom', message: 'Empty intensity cannot have a target' });
-    } else {
+    if (set.load_mode === 'pct' || set.load_mode === 'rpe') {
       addIntensityIssues(validateIntensityState(intensityState(set)), ctx);
+    } else if (set.target_pct != null || set.target_rpe != null) {
+      ctx.addIssue({ code: 'custom', message: 'Only pct and rpe template sets can have a target' });
     }
   })
   .transform((set) => ({

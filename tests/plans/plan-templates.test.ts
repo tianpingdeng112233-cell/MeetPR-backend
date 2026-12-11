@@ -61,6 +61,18 @@ function withExercises(exercises: object[]) {
   return { weeks: [{ days: [{ ...day, exercises }] }] };
 }
 
+it.each(['free_weight', 'bodyweight'])('saves and reads back a %s template set', async (mode) => {
+  const set = { ...pct, load_mode: mode, target_pct: null, target_rpe: null };
+  const prescription = withExercises([{ ...exercise, sets: [set] }]);
+  const created = await post({ ...body, content: prescription });
+  expect(created.status).toBe(201);
+  const detail = await request(ctx.app)
+    .get(path + '/' + String(created.body.id))
+    .set(auth(ctx.coachToken));
+  expect(detail.status).toBe(200);
+  expect(detail.body.content).toEqual(prescription);
+});
+
 it('rejects invalid template content without saving a partial template', async () => {
   const invalid = [
     { ...content, notes: 'private' },
@@ -79,6 +91,10 @@ it('rejects invalid template content without saving a partial template', async (
       { rest_seconds: 60 },
       { pct_anchor: 'one_rm' },
       { load_mode: 'rir' },
+      { load_mode: 'free_weight', target_pct: 80 },
+      { load_mode: 'free_weight', target_pct: null, target_rpe: 8 },
+      { load_mode: 'bodyweight', target_pct: 80 },
+      { load_mode: 'bodyweight', target_pct: null, target_rpe: 8 },
       { target_pct: null },
       { target_pct: 110.5 },
       { target_pct: 80.1 },
