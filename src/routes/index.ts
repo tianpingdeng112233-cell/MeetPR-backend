@@ -68,7 +68,7 @@ interface RouteDeps {
 
 export function mountRoutes(app: Express, deps: RouteDeps): void {
   const billingEnforced = deps.config.COACH_BILLING_ENFORCED === true;
-  const contentBlocked = createContentFilter(deps.db, deps.snapshotPool);
+  const contentBlocked = createContentFilter(deps.db, deps.logger, deps.snapshotPool);
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });

@@ -1,11 +1,12 @@
+import pino from 'pino';
 import { randomUUID } from 'node:crypto';
-import request from 'supertest';
+import { supertestApp as request } from './helpers/supertest';
 import { expect, it, vi } from 'vitest';
 import { makeFakeOss } from './helpers/uploads';
 import { auth, createPublishedPlan, ids, makeContext, signToken } from './helpers/studentActions';
 
-async function setup(afterQuery?: (sql: string) => Promise<void>) {
-  const ctx = await makeContext(undefined, {
+async function setup(afterQuery?: (sql: string) => Promise<void>, logger?: pino.Logger) {
+  const ctx = await makeContext(logger, {
     ...(afterQuery ? { afterQuery } : {}),
     oss: makeFakeOss().service,
     config: {
@@ -817,14 +818,17 @@ it.each(['cold', 'hot'] as const)(
 );
 
 it('replays an existing message while the word list is unavailable', async () => {
+  const cause = new Error('word list unavailable');
+  const logger = pino({ level: 'silent' });
+  const error = vi.spyOn(logger, 'error');
   let reads = 0;
   const ctx = await setup((query) => {
     if (query.startsWith('select "word" from "coach_review_words"')) {
       reads++;
-      throw new Error('word list unavailable');
+      throw cause;
     }
     return Promise.resolve();
-  });
+  }, logger);
   const clientId = randomUUID();
   const original = await ctx.db
     .insertInto('messages')
@@ -847,6 +851,14 @@ it('replays an existing message while the word list is unavailable', async () =>
   expect(replay.status).toBe(200);
   expect(replay.body.message).toMatchObject({ id: original.id, body: 'original', seq: 1 });
   expect(reads).toBe(0);
-  expect((await send(randomUUID())).status).toBe(503);
+  const sent = await send(randomUUID());
+  expect(sent.status).toBe(201);
+  const history = await request(ctx.app)
+    .get(ctx.path + '/messages')
+    .set(auth(ctx.traineeToken));
+  expect(history.body.messages).toContainEqual(
+    expect.objectContaining({ id: sent.body.message.id, body: 'retry' }),
+  );
   expect(reads).toBe(1);
+  expect(error.mock.calls).toEqual([[{ err: cause }, 'content_filter_words_unavailable']]);
 });
