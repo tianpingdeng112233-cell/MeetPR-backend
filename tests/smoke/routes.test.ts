@@ -34,6 +34,7 @@ function makeDeps() {
   return {
     config: baseConfig,
     logger: pino({ level: 'silent' }),
+    isSuspended: () => Promise.resolve(false),
     db: {} as unknown as Kysely<Database>,
   };
 }

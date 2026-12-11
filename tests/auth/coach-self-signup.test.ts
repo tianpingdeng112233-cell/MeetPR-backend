@@ -63,6 +63,9 @@ function setup(
     '0095-coach-entitlements',
   ])
     runMigration(mem, 'db/migrations/' + file + '.sql');
+  mem.public.none(
+    'ALTER TABLE users ADD COLUMN suspended_at timestamptz, ADD COLUMN suspended_by uuid',
+  );
   seedLegacy?.(mem);
   migrateCoachSignup(mem);
   const { Pool } = mem.adapters.createPg();

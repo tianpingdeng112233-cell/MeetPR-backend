@@ -59,6 +59,7 @@ async function context(enabled = true, trace?: string[]) {
     const { Pool } = mem.adapters.createPg();
     db = createDb(new Pool());
   }
+  await sql`ALTER TABLE users ADD COLUMN suspended_at timestamptz`.execute(db);
   databases.push(db);
   const config = loadConfig({
     NODE_ENV: 'test',

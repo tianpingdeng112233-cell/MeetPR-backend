@@ -29,6 +29,7 @@ export function createPreferredLocale(
         .updateTable('users')
         .set({ preferred_locale: locale })
         .where('id', '=', user.id)
+        .where('suspended_at', 'is', null)
         .where('preferred_locale', 'is distinct from', locale)
         .execute();
     })().catch((err: unknown) => {

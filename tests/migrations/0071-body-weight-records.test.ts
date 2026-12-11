@@ -101,8 +101,8 @@ describe.skipIf(!socket)('migration 0071 on local PostgreSQL 17', () => {
   });
   beforeEach(async () => {
     await pool.query(`DROP TABLE IF EXISTS body_weight_records, onboarding_uploads, student_onboarding_profiles, users CASCADE;
-      CREATE TABLE users (id UUID PRIMARY KEY, timezone TEXT NOT NULL);
-      INSERT INTO users VALUES
+      CREATE TABLE users (id UUID PRIMARY KEY, timezone TEXT NOT NULL, suspended_at timestamptz);
+      INSERT INTO users (id, timezone) VALUES
         ('${student}', 'Asia/Shanghai'),
         ('10000000-0000-4000-8000-000000000002', 'America/Los_Angeles'),
         ('10000000-0000-4000-8000-000000000003', 'Not/AZone'),

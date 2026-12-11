@@ -347,6 +347,7 @@ describe('coach overview alert routes', () => {
       queries.push(query);
       return Promise.resolve();
     });
+    await get(ctx); // Warm the shared suspension list for both measurements.
     queries.length = 0;
     const before = await get(ctx);
     expect(before.status).toBe(200);
@@ -382,6 +383,7 @@ describe('coach overview alert routes', () => {
       return Promise.resolve();
     });
     await seed(ctx);
+    await get(ctx);
     queries.length = 0;
     expect((await get(ctx)).status).toBe(200);
     const count = queries.length;

@@ -71,6 +71,9 @@ class InMemoryAuthDb {
       implementation: randomUUID,
     });
     this.mem.public.none(fs.readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
+    this.mem.public.none(
+      'ALTER TABLE users ADD COLUMN suspended_at timestamptz, ADD COLUMN suspended_by uuid',
+    );
     this.mem.public.none(fs.readFileSync('db/migrations/0066-add-user-timezone.sql', 'utf8'));
     this.mem.public.none(fs.readFileSync('db/migrations/0095-coach-entitlements.sql', 'utf8'));
     if (options.applySessionsMigration !== false) this.applySessionsMigration();
@@ -787,4 +790,33 @@ describe('auth endpoints', () => {
     expect(response.status).toBe(401);
     expect(response.body).toEqual({ error: 'AUTH_INVALID_REFRESH' });
   });
+});
+
+it('rejects suspended phone login and refresh without rotating the session and accepts login after restore', async () => {
+  const { app, db, response } = await registerUser();
+  const id = response.body.user.id as string;
+  const login = () =>
+    request(app).post('/auth/login').send({ phone: '+8613800000001', password: 'hunter2hunter2' });
+  const refresh = () =>
+    request(app).post('/auth/refresh').send({ refreshToken: response.body.refreshToken });
+  await db
+    .asKysely()
+    .updateTable('users')
+    .set({ suspended_at: new Date() })
+    .where('id', '=', id)
+    .execute();
+  const denied = await login();
+  expect(denied.status).toBe(403);
+  expect(denied.body).toEqual({ error: 'ACCOUNT_SUSPENDED' });
+  const renewal = await refresh();
+  expect(renewal.status).toBe(401);
+  expect(renewal.body).toEqual({ error: 'AUTH_INVALID_REFRESH', reason: 'ACCOUNT_SUSPENDED' });
+  await db
+    .asKysely()
+    .updateTable('users')
+    .set({ suspended_at: null })
+    .where('id', '=', id)
+    .execute();
+  expect((await refresh()).status).toBe(200);
+  expect((await login()).status).toBe(200);
 });

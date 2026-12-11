@@ -162,6 +162,7 @@ describe('authenticated language reporting', () => {
   });
   it('persists changes with one conditional UPDATE and no preceding SELECT', async () => {
     const ctx = await makeContext();
+    await request(ctx.app).get('/exercises').set(auth(ctx.coachToken));
     const queries = vi.spyOn(ctx.db.getExecutor(), 'executeQuery');
     for (const [locale, affected] of [
       ['zh-Hant', 1n],
@@ -187,7 +188,7 @@ describe('authenticated language reporting', () => {
       const index = updates[0];
       if (index === undefined) throw new Error('missing preference UPDATE');
       expect(queries.mock.calls[index]?.[0]).toMatchObject({
-        sql: 'update "users" set "preferred_locale" = $1 where "id" = $2 and "preferred_locale" is distinct from $3',
+        sql: 'update "users" set "preferred_locale" = $1 where "id" = $2 and "suspended_at" is null and "preferred_locale" is distinct from $3',
         parameters: [locale, ids.coach, locale],
       });
       const result = queries.mock.results[index];

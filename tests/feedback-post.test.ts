@@ -289,3 +289,24 @@ describe('POST /coach/feedback', () => {
     expect(wrongCoachExercise.body).toEqual({ error: 'FEEDBACK_PLAN_EXERCISE_NOT_OWNED' });
   });
 });
+
+it('blocks new exercise and daily feedback before persisting either', async () => {
+  const ctx = await makeContext();
+  const plan = await createPublishedPlan(ctx);
+  await ctx.db.insertInto('coach_review_words').values({ word: 'bad' }).execute();
+  const send = (text: string, extra: Record<string, unknown>) =>
+    request(ctx.app)
+      .post('/coach/feedback')
+      .set(auth(ctx.coachToken))
+      .send({ student_id: ids.trainee, text, ...extra });
+  for (const fields of [{ day_date: '2026-05-01' }, { plan_exercise_id: plan.planExerciseId }]) {
+    const blocked = await send('ＢＡＤ', fields);
+    expect(blocked.status).toBe(422);
+    expect(blocked.body).toEqual({ error: 'CONTENT_BLOCKED' });
+  }
+  const list = await request(ctx.app)
+    .get('/students/' + ids.trainee + '/feedback')
+    .set(auth(ctx.traineeToken));
+  expect(list.status).toBe(200);
+  expect(list.body.items).toEqual([]);
+});

@@ -46,6 +46,9 @@ function makeContext(configOverride: Partial<Config> = {}) {
     implementation: randomUUID,
   });
   mem.public.none(fs.readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
+  mem.public.none(
+    'ALTER TABLE users ADD COLUMN suspended_at timestamptz, ADD COLUMN suspended_by uuid',
+  );
   mem.public.none(fs.readFileSync('db/migrations/0039-multi-device-sessions.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0064-global-identity.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0065-email-channel.sql', 'utf8'));

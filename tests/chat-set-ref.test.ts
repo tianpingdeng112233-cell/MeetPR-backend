@@ -1,3 +1,4 @@
+import { createContentFilter } from '../src/services/content-filter';
 import type { Request, Response } from 'express';
 import pino from 'pino';
 import { request } from './helpers/inMemoryRequest';
@@ -147,6 +148,7 @@ async function requestConversationsRouter(
   },
 ): Promise<{ status: number; body: unknown }> {
   const router = conversationsRouter({
+    contentBlocked: createContentFilter(ctx.db),
     db: ctx.db,
     logger: pino({ level: 'silent' }),
     ...(request.oss ? { oss: request.oss } : {}),
