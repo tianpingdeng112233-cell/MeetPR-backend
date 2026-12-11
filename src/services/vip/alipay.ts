@@ -1,7 +1,17 @@
-import { sign, verify } from 'node:crypto';
+import { verify } from 'node:crypto';
 import { z } from 'zod';
 import { AlipayCredentials, type Config } from '../../config';
-import { notifyBase, paymentTime, pem, type Checkout, type Channel } from './channel';
+import {
+  notifyBase,
+  paymentTime,
+  pem,
+  ChannelFailure,
+  channelIO,
+  signRequest,
+  verifyResponse,
+  type Checkout,
+  type Channel,
+} from './channel';
 
 function canonical(fields: Record<string, string>) {
   return Object.keys(fields)
@@ -55,46 +65,43 @@ export function createAlipay(config: Config, fetchImpl: typeof fetch) {
     };
     return new URLSearchParams({
       ...fields,
-      sign: sign(
-        'RSA-SHA256',
-        Buffer.from(canonical(fields)),
-        pem(c.ALIPAY_APP_PRIVATE_KEY),
-      ).toString('base64'),
+      sign: signRequest(Buffer.from(canonical(fields)), c.ALIPAY_APP_PRIVATE_KEY),
     });
   }
   async function call(method: string, no: string) {
-    const res = await fetchImpl(base + '?charset=utf-8', {
-      method: 'POST',
-      body: params(method, {
-        out_trade_no: no,
-        ...(method === 'alipay.trade.query' ? { query_options: ['trade_settle_info'] } : {}),
-      }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(5000),
+    const body = params(method, {
+      out_trade_no: no,
+      ...(method === 'alipay.trade.query' ? { query_options: ['trade_settle_info'] } : {}),
     });
-    if (!res.ok) throw invalid();
+    const res = await channelIO(() =>
+      fetchImpl(base + '?charset=utf-8', {
+        method: 'POST',
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      }),
+    );
+    if (!res.ok) throw new ChannelFailure('http_' + String(res.status));
     // Verify the original response object bytes, including escaping and whitespace.
     const name = method.replaceAll('.', '_') + '_response';
     const match = new RegExp(
       '^\\s*\\{\\s*"' +
         name +
         '"\\s*:\\s*(\\{[\\s\\S]*\\})\\s*,\\s*"sign"\\s*:\\s*"([A-Za-z0-9+/=]+)"\\s*\\}\\s*$',
-    ).exec(await res.text());
-    if (
-      !match?.[1] ||
-      !match[2] ||
-      !verify(
-        'RSA-SHA256',
-        Buffer.from(match[1]),
-        pem(c.ALIPAY_PUBLIC_KEY),
-        Buffer.from(match[2], 'base64'),
-      )
-    )
-      throw invalid();
+    ).exec(await channelIO(() => res.text()));
+    if (!match?.[1] || !match[2]) throw new ChannelFailure('invalid_signature_envelope');
+    verifyResponse(Buffer.from(match[1]), c.ALIPAY_PUBLIC_KEY, match[2]);
     const data = z.record(z.unknown()).parse(JSON.parse(match[1]));
     if (data.code === '40004' && data.sub_code === 'ACQ.TRADE_NOT_EXIST') return undefined;
+    if (data.code !== '10000') {
+      const code =
+        typeof data.code === 'string' &&
+        ['20000', '20001', '40001', '40002', '40004', '40006'].includes(data.code)
+          ? data.code
+          : undefined;
+      throw new ChannelFailure('provider_rejected', code);
+    }
     if (
-      data.code !== '10000' ||
       data.out_trade_no !== no ||
       (data.seller_id !== undefined && data.seller_id !== c.ALIPAY_SELLER_ID) ||
       (data.app_id !== undefined && data.app_id !== c.ALIPAY_APP_ID)
