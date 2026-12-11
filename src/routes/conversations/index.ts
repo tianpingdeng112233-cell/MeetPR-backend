@@ -121,6 +121,7 @@ interface ConversationWire {
   } | null;
   last_message_at: string | null;
   unread_count: number;
+  first_unread_at: string | null;
   my_last_read: ReadCursorWire | null;
   other_last_read: ReadCursorWire | null;
 }
@@ -249,23 +250,29 @@ async function fetchReadCursor(
   return { rawSeq: read.last_read_seq, cursor: cursor ?? null };
 }
 
-async function fetchUnreadCount(
+async function fetchUnreadSummary(
   db: DbExecutor,
   conversationId: string,
   userId: string,
   lastReadSeq: number | null,
   visibility: VisibilityContext,
-): Promise<number> {
+): Promise<Pick<ConversationWire, 'unread_count' | 'first_unread_at'>> {
   const unread = await db
     .selectFrom('messages')
-    .select((eb) => eb.fn.countAll<string | number>().as('count'))
+    .select((eb) => [
+      eb.fn.countAll<string | number>().as('count'),
+      eb.fn.min<Date | null>('created_at').as('first_unread_at'),
+    ])
     .where('conversation_id', '=', conversationId)
     .where('sender_id', '!=', userId)
     .where('seq', '>', lastReadSeq ?? 0)
     .where(visibleMessagePredicate(visibility))
     .executeTakeFirstOrThrow();
 
-  return Number(unread.count);
+  return {
+    unread_count: Number(unread.count),
+    first_unread_at: unread.first_unread_at == null ? null : timestamp(unread.first_unread_at),
+  };
 }
 
 async function serializeMessage(
@@ -418,7 +425,7 @@ async function fetchConversationWire(
     fetchReadCursor(db, conversation.id, otherId, visibility),
   ]);
 
-  const unreadCount = await fetchUnreadCount(
+  const unread = await fetchUnreadSummary(
     db,
     conversation.id,
     viewerId,
@@ -455,7 +462,7 @@ async function fetchConversationWire(
       : lastMessage === undefined
         ? null
         : timestamp(lastMessage.created_at),
-    unread_count: unreadCount,
+    ...unread,
     my_last_read: myLastRead.cursor,
     other_last_read: otherLastRead.cursor,
   };
@@ -1287,7 +1294,7 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
         return;
       }
 
-      const unreadCount = await fetchUnreadCount(
+      const unread = await fetchUnreadSummary(
         db,
         conversation.id,
         user.id,
@@ -1302,7 +1309,7 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
           last_read_seq: cursor.rawSeq,
         }),
       );
-      res.status(200).json({ my_last_read: cursor.cursor, unread_count: unreadCount });
+      res.status(200).json({ my_last_read: cursor.cursor, unread_count: unread.unread_count });
     }),
   );
 
