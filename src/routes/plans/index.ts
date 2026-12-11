@@ -16,6 +16,7 @@ import {
 import {
   lockPlanCalendarChange,
   assertPlanDates,
+  endDateForWeeks,
   planDatesErrorHandler,
 } from '../../handlers/plan-dates';
 import { readHandoffPlans } from '../../handlers/plan-handoff';
@@ -60,7 +61,7 @@ import {
 } from '../../utils/date';
 import { visibleExerciseForCoach, visibleExercisesForCoach } from '../exercises';
 import { route, validationEnvelope } from '../http';
-import { isPurePlanExtension } from './plan-extension';
+import { isPurePlanExtension, withPlanEndDate } from './plan-extension';
 import {
   ExerciseIdParamSchema,
   BatchDaysBodySchema,
@@ -1351,7 +1352,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           trainee_id: body.data.trainee_id,
           name: body.data.name,
           start_date: body.data.start_date,
-          end_date: body.data.end_date,
+          end_date:
+            body.data.end_date ?? endDateForWeeks(body.data.start_date, body.data.plan_weeks),
           plan_weeks: body.data.plan_weeks,
           source: body.data.source,
           source_template_id: body.data.source_template_id ?? null,
@@ -1609,67 +1611,65 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const calendar = await lockPlanCalendarChange(trx, params.data.id, user.id);
         if (!calendar) return { type: 'not-found' } as const;
         const existing = calendar.plan;
+        const changes = withPlanEndDate(existing, body.data);
         const lockedExerciseIds = hasCalendarMetadataMutation
           ? await lockPlanDescendants(trx, existing.id)
           : null;
 
-        if (body.data.status && !isAllowedPlanStatusTransition(existing.status, body.data.status)) {
+        if (changes.status && !isAllowedPlanStatusTransition(existing.status, changes.status)) {
           return { type: 'invalid-status' } as const;
         }
 
         if (
           hasCalendarMetadataMutation &&
           lockedExerciseIds &&
-          (body.data.source_template_id !== undefined ||
-            !isPurePlanExtension(existing, body.data)) &&
+          (changes.source_template_id !== undefined || !isPurePlanExtension(existing, changes)) &&
           (await planHistoryLocked(trx, existing.id, lockedExerciseIds))
         ) {
           return { type: 'history-immutable' } as const;
         }
 
-        const mergedStartDate = body.data.start_date ?? existing.start_date;
-        const mergedEndDate = body.data.end_date ?? existing.end_date;
+        const mergedStartDate = changes.start_date ?? normalizeDateOnly(existing.start_date);
+        const mergedEndDate = changes.end_date ?? normalizeDateOnly(existing.end_date);
         if (mergedEndDate < mergedStartDate) return { type: 'invalid-date-order' } as const;
 
-        if (body.data.source_template_id !== undefined) {
-          if (existing.source === 'template' && body.data.source_template_id === null) {
+        if (changes.source_template_id !== undefined) {
+          if (existing.source === 'template' && changes.source_template_id === null) {
             return { type: 'template-id-required' } as const;
           }
-          if (existing.source !== 'template' && body.data.source_template_id !== null) {
+          if (existing.source !== 'template' && changes.source_template_id !== null) {
             return { type: 'template-id-must-be-null' } as const;
           }
         }
 
         assertPlanDates(calendar, {
           ...existing,
-          start_date: body.data.start_date ?? existing.start_date,
-          end_date: body.data.end_date ?? existing.end_date,
-          status: body.data.status ?? existing.status,
+          start_date: mergedStartDate,
+          end_date: mergedEndDate,
+          status: changes.status ?? existing.status,
         });
 
         const patch: Record<string, unknown> = { updated_at: sql<Date>`now()` };
-        if (body.data.name !== undefined) patch.name = body.data.name;
-        if (body.data.start_date !== undefined) patch.start_date = body.data.start_date;
-        if (body.data.end_date !== undefined) patch.end_date = body.data.end_date;
-        if (body.data.plan_weeks !== undefined) patch.plan_weeks = body.data.plan_weeks;
-        if (body.data.status !== undefined) patch.status = body.data.status;
-        if (body.data.anchor_weekday !== undefined) patch.anchor_weekday = body.data.anchor_weekday;
+        if (changes.name !== undefined) patch.name = changes.name;
+        if (changes.start_date !== undefined) patch.start_date = changes.start_date;
+        if (changes.end_date !== undefined) patch.end_date = changes.end_date;
+        if (changes.plan_weeks !== undefined) patch.plan_weeks = changes.plan_weeks;
+        if (changes.status !== undefined) patch.status = changes.status;
+        if (changes.anchor_weekday !== undefined) patch.anchor_weekday = changes.anchor_weekday;
         // Calendar edits move D1 itself; keep its display anchor on that date,
         // including requests from older clients that omit or resend a stale anchor.
         const anchor =
-          body.data.anchor_weekday !== undefined
-            ? body.data.anchor_weekday
-            : existing.anchor_weekday;
-        if (body.data.start_date !== undefined && anchor != null) {
-          patch.anchor_weekday = isoWeekday(body.data.start_date);
+          changes.anchor_weekday !== undefined ? changes.anchor_weekday : existing.anchor_weekday;
+        if (changes.start_date !== undefined && anchor != null) {
+          patch.anchor_weekday = isoWeekday(changes.start_date);
         }
-        if (existing.status === 'paused' && body.data.status === 'published') {
+        if (existing.status === 'paused' && changes.status === 'published') {
           patch.published_at = sql<Date>`now()`;
         }
-        if (body.data.source_template_id !== undefined) {
-          patch.source_template_id = body.data.source_template_id;
+        if (changes.source_template_id !== undefined) {
+          patch.source_template_id = changes.source_template_id;
         }
-        Object.assign(patch, trainingMaxWrite(body.data.one_rm_kg));
+        Object.assign(patch, trainingMaxWrite(changes.one_rm_kg));
 
         const updated = await trx
           .updateTable('plans')
@@ -2086,12 +2086,14 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const calendar = await lockPlanCalendarChange(trx, plan.id, user.id);
         if (!calendar) return { type: 'not-found' } as const;
         let currentPlan = calendar.plan;
+        const planPatch =
+          body.data.plan_patch && withPlanEndDate(currentPlan, body.data.plan_patch);
 
         if (hasCalendarMetadataMutation || includesRestDays || allowEmptyDays) {
           const lockedExerciseIds = await lockPlanDescendants(trx, currentPlan.id);
           if (
             hasCalendarMetadataMutation &&
-            !isPurePlanExtension(currentPlan, body.data.plan_patch ?? {}) &&
+            !isPurePlanExtension(currentPlan, planPatch ?? {}) &&
             (await planHistoryLocked(trx, plan.id, lockedExerciseIds))
           ) {
             return { type: 'plan-history-immutable' } as const;
@@ -2311,13 +2313,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               sort_order: day.sort_order,
             })),
         ];
-        if (body.data.plan_patch) {
-          const mergedStartDate = normalizeDateOnly(
-            body.data.plan_patch.start_date ?? currentPlan.start_date,
-          );
-          const mergedEndDate = normalizeDateOnly(
-            body.data.plan_patch.end_date ?? currentPlan.end_date,
-          );
+        if (planPatch) {
+          const mergedStartDate = normalizeDateOnly(planPatch.start_date ?? currentPlan.start_date);
+          const mergedEndDate = normalizeDateOnly(planPatch.end_date ?? currentPlan.end_date);
           if (mergedEndDate < mergedStartDate) {
             return { type: 'invalid-date-order' } as const;
           }
@@ -2326,26 +2324,26 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           calendar,
           {
             ...currentPlan,
-            start_date: body.data.plan_patch?.start_date ?? currentPlan.start_date,
-            end_date: body.data.plan_patch?.end_date ?? currentPlan.end_date,
+            start_date: planPatch?.start_date ?? currentPlan.start_date,
+            end_date: planPatch?.end_date ?? currentPlan.end_date,
           },
           proposedDays,
         );
 
-        if (body.data.plan_patch) {
+        if (planPatch) {
           const patch: Record<string, unknown> = { updated_at: nextUpdatedAt };
-          if (body.data.plan_patch.name !== undefined) patch.name = body.data.plan_patch.name;
-          if (body.data.plan_patch.start_date !== undefined) {
-            patch.start_date = body.data.plan_patch.start_date;
+          if (planPatch.name !== undefined) patch.name = planPatch.name;
+          if (planPatch.start_date !== undefined) {
+            patch.start_date = planPatch.start_date;
             if (currentPlan.anchor_weekday != null) {
-              patch.anchor_weekday = isoWeekday(body.data.plan_patch.start_date);
+              patch.anchor_weekday = isoWeekday(planPatch.start_date);
             }
           }
-          if (body.data.plan_patch.end_date !== undefined) {
-            patch.end_date = body.data.plan_patch.end_date;
+          if (planPatch.end_date !== undefined) {
+            patch.end_date = planPatch.end_date;
           }
-          if (body.data.plan_patch.plan_weeks !== undefined) {
-            patch.plan_weeks = body.data.plan_patch.plan_weeks;
+          if (planPatch.plan_weeks !== undefined) {
+            patch.plan_weeks = planPatch.plan_weeks;
           }
           currentPlan = await trx
             .updateTable('plans')
@@ -2443,7 +2441,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           }
         }
 
-        if (hasTreeMutation && !body.data.plan_patch) {
+        if (hasTreeMutation && !planPatch) {
           currentPlan = await trx
             .updateTable('plans')
             .set({ updated_at: nextUpdatedAt })

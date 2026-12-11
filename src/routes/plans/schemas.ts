@@ -125,7 +125,7 @@ export const CreatePlanBodySchema = z
     trainee_id: UuidSchema,
     name: NameSchema,
     start_date: DateSchema,
-    end_date: DateSchema,
+    end_date: DateSchema.optional(),
     plan_weeks: PlanWeeksSchema,
     source: z.enum(API_PLAN_SOURCES),
     source_template_id: SourceTemplateIdSchema,

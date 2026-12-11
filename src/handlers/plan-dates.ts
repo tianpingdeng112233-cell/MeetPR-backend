@@ -1,7 +1,7 @@
 import type { ErrorRequestHandler } from 'express';
 import type { Selectable, Transaction } from 'kysely';
 import type { Database, PlansTable, PlanDaysTable } from '../db/types';
-import { effectivePlanDays, type CalendarPlanDayShift } from '../domain/plan-calendar';
+import { effectivePlanDays, plannedDate, type CalendarPlanDayShift } from '../domain/plan-calendar';
 import { normalizeDateOnly, utcDate } from '../utils/date';
 
 type Plan = Selectable<PlansTable>;
@@ -21,6 +21,14 @@ interface CalendarChange {
   days: Day[];
   shifts: CalendarPlanDayShift[];
   siblings: CalendarRange[];
+}
+
+class PlanEndOutOfRange extends Error {}
+
+export function endDateForWeeks(start: string | Date, weeks: number): string {
+  const end = plannedDate(start, weeks, 7);
+  if (end.startsWith('+')) throw new PlanEndOutOfRange();
+  return end;
 }
 
 function range(
@@ -171,6 +179,13 @@ export function assertPlanDates(
 }
 
 export const planDatesErrorHandler: ErrorRequestHandler = (error: unknown, _req, res, next) => {
+  if (error instanceof PlanEndOutOfRange) {
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      issues: [{ path: ['end_date'], message: 'end_date must not exceed 9999-12-31' }],
+    });
+    return;
+  }
   if (!(error instanceof PlanDatesOverlap)) {
     next(error);
     return;
