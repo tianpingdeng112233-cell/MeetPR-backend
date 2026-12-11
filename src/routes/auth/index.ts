@@ -1,3 +1,4 @@
+import type { MailConfig } from '../../services/mail';
 import { startCoachTrial } from '../../services/coach-entitlements';
 import bcrypt from 'bcrypt';
 import { randomUUID } from 'node:crypto';
@@ -39,30 +40,29 @@ import { globalIdentityRouter } from './global';
 const MAX_ACTIVE_SESSIONS = 5;
 const PREVIOUS_JTI_GRACE_SECONDS = 60;
 
-export type AuthConfig = Pick<
-  Config,
-  | 'JWT_ACCESS_SECRET'
-  | 'JWT_REFRESH_SECRET'
-  | 'JWT_ACCESS_TTL'
-  | 'JWT_REFRESH_TTL'
-  | 'JWT_AUDIENCE'
-  | 'JWT_ISSUER'
-  | 'AUTH_ALLOW_LEGACY_TOKENS'
-  | 'NODE_ENV'
-  | 'COACH_SELF_SIGNUP_ENABLED'
-  | 'TRIAL_LEDGER_KEY'
-  | 'REGISTRATION_ENABLED'
-  | 'REGISTRATION_ALLOWLIST'
-  | 'SELF_SIGNUP_ROLES'
-  | 'APPLE_CLIENT_ID'
-  | 'GOOGLE_CLIENT_IDS'
-  | 'COACH_ONBOARDING_ENABLED'
-  | 'RESEND_API_KEY'
-  | 'EMAIL_FROM'
-  | 'SIWA_KEY_ID'
-  | 'SIWA_TEAM_ID'
-  | 'SIWA_PRIVATE_KEY'
->;
+export type AuthConfig = MailConfig &
+  Pick<
+    Config,
+    | 'JWT_ACCESS_SECRET'
+    | 'JWT_REFRESH_SECRET'
+    | 'JWT_ACCESS_TTL'
+    | 'JWT_REFRESH_TTL'
+    | 'JWT_AUDIENCE'
+    | 'JWT_ISSUER'
+    | 'AUTH_ALLOW_LEGACY_TOKENS'
+    | 'NODE_ENV'
+    | 'COACH_SELF_SIGNUP_ENABLED'
+    | 'TRIAL_LEDGER_KEY'
+    | 'REGISTRATION_ENABLED'
+    | 'REGISTRATION_ALLOWLIST'
+    | 'SELF_SIGNUP_ROLES'
+    | 'APPLE_CLIENT_ID'
+    | 'GOOGLE_CLIENT_IDS'
+    | 'COACH_ONBOARDING_ENABLED'
+    | 'SIWA_KEY_ID'
+    | 'SIWA_TEAM_ID'
+    | 'SIWA_PRIVATE_KEY'
+  >;
 
 interface AuthRouterDeps {
   config: AuthConfig;

@@ -5,7 +5,7 @@ import type { Kysely } from 'kysely';
 import { z } from 'zod';
 import type { Logger } from '../logger';
 import type { Config } from '../config';
-import { sendContactRequestNotification } from '../services/mail';
+import { mailSender, sendContactRequestNotification } from '../services/mail';
 import type { Database } from '../db/types';
 import { route } from './http';
 
@@ -81,13 +81,12 @@ export function contactRequestsRouter({
         });
       if (config.CONTACT_NOTIFY_EMAIL) {
         try {
-          if (!config.EMAIL_FROM || !config.RESEND_API_KEY)
-            throw new Error('Mail transport is not configured');
+          const sender = mailSender(config);
+          if (!sender) throw new Error('Mail transport is not configured');
           await sendContactRequestNotification({
             ...contact,
             to: config.CONTACT_NOTIFY_EMAIL,
-            from: config.EMAIL_FROM,
-            apiKey: config.RESEND_API_KEY,
+            ...sender,
           });
         } catch {
           logger.error({ contactRequestId: contact.id }, 'contact_notification_failed');

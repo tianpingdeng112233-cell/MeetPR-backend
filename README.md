@@ -42,13 +42,15 @@ Coach plan shifting extends the existing `POST/DELETE /plans/:id/shift` routes. 
 
 `staging` is the integration branch. A merge does not apply database migrations or deploy an image. Deployment requires the exact SHA image to exist in the registry and the required migrations to be applied; [`deploy-staging.yml`](.github/workflows/deploy-staging.yml) then rolls that image. Record actual migration and deployment results in [`db/MIGRATIONS-APPLIED.md`](db/MIGRATIONS-APPLIED.md); the [global ledger](db/MIGRATIONS-APPLIED-GLOBAL.md) tracks its environment separately.
 
-### Student feedback mail
+### Outbound mail
 
-| Runtime variable        | Deployment value                                                                                          |
-| ----------------------- | --------------------------------------------------------------------------------------------------------- |
-| `FEEDBACK_NOTIFY_EMAIL` | Set to `support@meetpr.cn` in production. An empty or omitted address stores feedback and logs a warning. |
-| `EMAIL_FROM`            | Use the existing verified Resend sender.                                                                  |
-| `RESEND_API_KEY`        | Use the existing Resend runtime secret.                                                                   |
+| Runtime variable            | Deployment value                                                                                                        |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `MAIL_PROVIDER`             | `resend` (default, Global) or `aliyun` (domestic SAE).                                                                  |
+| `ALIYUN_MAIL_SMTP_PASSWORD` | Sender-specific DirectMail SMTP password. Required together with `EMAIL_FROM` when `MAIL_PROVIDER=aliyun`.              |
+| `FEEDBACK_NOTIFY_EMAIL`     | Set to `support@meetpr.cn` in production. An empty or omitted address stores feedback and logs a warning.               |
+| `EMAIL_FROM`                | Verified sender for the selected provider. For Aliyun, use the bare DirectMail sender address (also the SMTP username). |
+| `RESEND_API_KEY`            | Resend credential. Required for Resend when email signup verification or coach onboarding is enabled.                   |
 
 ## Knowledge base
 

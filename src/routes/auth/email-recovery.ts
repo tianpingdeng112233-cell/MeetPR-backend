@@ -15,7 +15,7 @@ import {
   createForgotIpRateLimit,
   createResetEmailRateLimit,
 } from '../../middleware/rateLimit';
-import { sendPasswordResetEmail } from '../../services/mail';
+import { type MailConfig, mailSender, sendPasswordResetEmail } from '../../services/mail';
 import { storePasswordAndRevokeSessions } from '../../services/password';
 import { route, validationEnvelope } from '../http';
 import { BCRYPT_COST } from './constants';
@@ -43,10 +43,7 @@ const ResetBodySchema = z.union([
     .strict(),
 ]);
 
-type EmailRecoveryConfig = Pick<
-  Config,
-  'RESEND_API_KEY' | 'EMAIL_FROM' | 'MAIL_LOCALE' | 'COACH_ONBOARDING_ENABLED'
->;
+type EmailRecoveryConfig = MailConfig & Pick<Config, 'MAIL_LOCALE' | 'COACH_ONBOARDING_ENABLED'>;
 
 interface EmailRecoveryRouterDeps {
   config: EmailRecoveryConfig;
@@ -110,7 +107,8 @@ export function emailRecoveryRouter(deps: EmailRecoveryRouterDeps): ExpressRoute
         return { userId: identity.user_id, code };
       });
       if (issued !== null) {
-        if (deps.config.RESEND_API_KEY === undefined || deps.config.EMAIL_FROM === undefined) {
+        const sender = mailSender(deps.config);
+        if (!sender) {
           deps.logger.warn({ userId: issued.userId }, 'password_reset_email_not_configured');
         } else {
           // Deliberately not awaited: the 204 must not depend on mail-delivery
@@ -119,8 +117,7 @@ export function emailRecoveryRouter(deps: EmailRecoveryRouterDeps): ExpressRoute
           const issuedUserId = issued.userId;
           void sendPasswordResetEmail(
             {
-              apiKey: deps.config.RESEND_API_KEY,
-              from: deps.config.EMAIL_FROM,
+              ...sender,
               to: email,
               code: issued.code,
               locale: mailLocale(req.get('X-MeetPR-Locale'), deps.config.MAIL_LOCALE),

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  mailSender,
   sendContactRequestNotification,
   sendAppFeedbackNotification,
   sendPasswordResetEmail,
@@ -246,3 +247,89 @@ it.each(['learner@example.test', null])(
     });
   },
 );
+
+describe('Aliyun mail', () => {
+  const sender = mailSender({
+    MAIL_PROVIDER: 'aliyun',
+    ALIYUN_MAIL_SMTP_PASSWORD: 'smtp-test',
+    RESEND_API_KEY: 'unused-test-key',
+    EMAIL_FROM: 'no-reply@mail.meetpr.cn',
+  });
+  if (!sender) throw new Error('Expected configured sender');
+  const to = 'support@meetpr.cn';
+  const transport = () => ({
+    fetch: vi.fn<typeof fetch>(),
+    smtp: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it('sends both signup code bodies through Hangzhou SMTP', async () => {
+    const io = transport();
+    await sendSignupCodeEmail({ ...sender, to, code: '001234' }, io);
+    expect(io.fetch).not.toHaveBeenCalled();
+    expect(io.smtp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: 'smtpdm.aliyun.com',
+        port: 465,
+        secure: true,
+        auth: { user: sender.from, pass: 'smtp-test' },
+      }),
+      expect.objectContaining({
+        from: sender.from,
+        to,
+        subject: 'Your MeetPR signup code',
+        text: expect.stringContaining('001234'),
+        html: expect.stringContaining('001234'),
+      }),
+    );
+  });
+
+  it('reports SMTP failure without exposing the server response or retrying Resend', async () => {
+    const io = transport();
+    io.smtp.mockRejectedValue(new Error('rejected message with private details'));
+    await expect(sendSignupCodeEmail({ ...sender, to, code: '001234' }, io)).rejects.toThrow(
+      /^DirectMail SMTP delivery failed$/,
+    );
+    expect(io.fetch).not.toHaveBeenCalled();
+  });
+
+  it('preserves feedback screenshot bytes, types and reply address', async () => {
+    const io = transport();
+    const email = 'learner@example.test';
+    await sendAppFeedbackNotification(
+      {
+        ...sender,
+        to,
+        email,
+        userId: 'student-id',
+        nickname: '昵称',
+        coachNames: [],
+        category: 'suggestion',
+        message: '正文',
+        appVersion: '1.0',
+        build: '46',
+        platform: 'ios',
+        createdAt: new Date(),
+        screenshots: [
+          new File(['one'], 'a', { type: 'image/png' }),
+          new File(['two'], 'b', { type: 'image/jpeg' }),
+        ],
+      },
+      io,
+    );
+    expect(io.fetch).not.toHaveBeenCalled();
+    expect(io.smtp).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        from: sender.from,
+        to,
+        subject: '[App 反馈][建议] ' + email,
+        replyTo: email,
+        text: expect.stringContaining('student-id'),
+        attachments: [
+          { filename: 'screenshot-1.png', contentType: 'image/png', content: Buffer.from('one') },
+          { filename: 'screenshot-2.jpg', contentType: 'image/jpeg', content: Buffer.from('two') },
+        ],
+      }),
+    );
+  });
+});

@@ -134,6 +134,8 @@ export const ConfigSchema = z
     COACH_ONBOARDING_ENABLED: BooleanEnvSchema,
     COACH_ONBOARDING_URL: z.string().url().optional(),
     MAIL_LOCALE: z.enum(['en', 'zh']).default('en'),
+    MAIL_PROVIDER: z.enum(['resend', 'aliyun']).default('resend'),
+    ALIYUN_MAIL_SMTP_PASSWORD: z.string().min(1).optional(),
     RESEND_API_KEY: z.string().min(1).optional(),
     DEEPSEEK_API_KEY: z.string().trim().optional(),
     DEEPSEEK_BASE_URL: HttpsUrlSchema.optional(),
@@ -219,8 +221,26 @@ export const ConfigSchema = z
       }
     }
 
+    const resendFields = ['RESEND_API_KEY', 'EMAIL_FROM'] as const;
+    const requiredMailFields = config.MAIL_PROVIDER === 'resend' ? resendFields : [];
+    if (config.MAIL_PROVIDER === 'aliyun') {
+      for (const field of ['ALIYUN_MAIL_SMTP_PASSWORD', 'EMAIL_FROM'] as const) {
+        if (!config[field]?.trim())
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: field + ' is required when MAIL_PROVIDER=aliyun',
+          });
+      }
+      if (config.EMAIL_FROM && !z.string().email().safeParse(config.EMAIL_FROM).success)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['EMAIL_FROM'],
+          message: 'EMAIL_FROM must be the DirectMail sender address',
+        });
+    }
     if (config.COACH_ONBOARDING_ENABLED === true) {
-      for (const field of ['RESEND_API_KEY', 'EMAIL_FROM', 'COACH_ONBOARDING_URL'] as const) {
+      for (const field of [...requiredMailFields, 'COACH_ONBOARDING_URL'] as const) {
         if (!config[field])
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -230,7 +250,7 @@ export const ConfigSchema = z
       }
     }
     if (config.EMAIL_SIGNUP_VERIFICATION === 'required') {
-      for (const field of ['RESEND_API_KEY', 'EMAIL_FROM'] as const) {
+      for (const field of requiredMailFields) {
         if (config[field] === undefined) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -372,6 +392,7 @@ export type Config = Omit<
   | 'COACH_BILLING_ENFORCED'
   | 'GOOGLE_CLIENT_IDS'
   | 'EMAIL_SIGNUP_VERIFICATION'
+  | 'MAIL_PROVIDER'
   | 'MAIL_LOCALE'
   | 'MIN_IOS_BUILD'
   | 'MIN_ANDROID_VERSION_CODE'
@@ -383,6 +404,7 @@ export type Config = Omit<
   MIN_IOS_BUILD?: ParsedConfig['MIN_IOS_BUILD'];
   MIN_ANDROID_VERSION_CODE?: ParsedConfig['MIN_ANDROID_VERSION_CODE'];
   EMAIL_SIGNUP_VERIFICATION?: ParsedConfig['EMAIL_SIGNUP_VERIFICATION'];
+  MAIL_PROVIDER?: ParsedConfig['MAIL_PROVIDER'];
   MAIL_LOCALE?: ParsedConfig['MAIL_LOCALE'];
   STORAGE_BACKEND?: ParsedConfig['STORAGE_BACKEND'];
   COACH_SELF_SIGNUP_ENABLED?: boolean;

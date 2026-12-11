@@ -314,3 +314,33 @@ describe('SMS configuration', () => {
     ).not.toThrow();
   });
 });
+
+it.each(['ALIYUN_MAIL_SMTP_PASSWORD', 'EMAIL_FROM'])(
+  'requires %s when Aliyun is selected',
+  (field) => {
+    expect(() =>
+      loadConfig({
+        ...validEnv,
+        MAIL_PROVIDER: 'aliyun',
+        ALIYUN_MAIL_SMTP_PASSWORD: 'smtp-test',
+        EMAIL_FROM: 'no-reply@mail.meetpr.cn',
+        [field]: undefined,
+      }),
+    ).toThrow(field);
+  },
+);
+
+it('allows verified signup and coach onboarding through Aliyun alone', () => {
+  expect(
+    loadConfig({
+      ...validEnv,
+      MAIL_PROVIDER: 'aliyun',
+      ALIYUN_MAIL_SMTP_PASSWORD: 'smtp-test',
+      EMAIL_FROM: 'no-reply@mail.meetpr.cn',
+      EMAIL_SIGNUP_VERIFICATION: 'required',
+      COACH_ONBOARDING_ENABLED: 'true',
+      COACH_ONBOARDING_URL: 'https://meetpr.cn',
+    }).MAIL_PROVIDER,
+  ).toBe('aliyun');
+  expect(loadConfig(validEnv).MAIL_PROVIDER).toBe('resend');
+});
