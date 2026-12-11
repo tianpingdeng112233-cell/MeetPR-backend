@@ -165,12 +165,13 @@ chat_image: { maxSizeBytes: 10 * MB, contentTypes: ['image/jpeg', 'image/png'] }
   },
   "last_message_at": "2026-07-20T09:12:30.123Z",
   "unread_count": 2,
+  "first_unread_at": "2026-07-20T09:11:00.000Z",
   "my_last_read": { "message_id": "m7-uuid", "seq": 40 },
   "other_last_read": { "message_id": "m9-uuid", "seq": 42 }
 }
 ```
 
-**可空**:空会话 `last_message=null` + `last_message_at=null`;从没读过 `my_last_read`/`other_last_read=null`;image 消息的 `preview="[图片]"`。`unread_count` 为任意非负整数(示例值非规范)。
+**可空**:空会话 `last_message=null` + `last_message_at=null`;从没读过 `my_last_read`/`other_last_read=null`;image 消息的 `preview="[图片]"`。`unread_count` 为任意非负整数(示例值非规范)。043-E 新增可选字段 `first_unread_at`，取计入 `unread_count` 的消息中最早的 `created_at`（ISO 时间），无未读时返回 `null`。
 
 **Message 对象**(GET 列表元素 / POST 返回 同形):
 

@@ -49,6 +49,7 @@ describe('POST /conversations', () => {
         last_message: null,
         last_message_at: null,
         unread_count: 0,
+        first_unread_at: null,
         my_last_read: null,
         other_last_read: null,
       },
@@ -224,11 +225,21 @@ describe('GET /conversations', () => {
           conversation_id: active.id,
           seq: 3,
           sender_id: ids.trainee,
+          kind: 'text',
+          body: 'three',
+          client_id: 'list-3',
+          removed_at: new Date('2026-06-01T10:05:00.000Z'),
+          created_at: new Date('2026-06-01T10:03:00.000Z'),
+        },
+        {
+          conversation_id: active.id,
+          seq: 4,
+          sender_id: ids.trainee,
           kind: 'image',
           body: null,
           attachment_id: await createChatAttachment(ctx, ids.trainee),
-          client_id: 'list-3',
-          created_at: new Date('2026-06-01T10:03:00.000Z'),
+          client_id: 'list-4',
+          created_at: new Date('2026-06-01T10:04:00.000Z'),
         },
       ])
       .returning(['id', 'seq'])
@@ -251,13 +262,14 @@ describe('GET /conversations', () => {
       id: active.id,
       other_party: { id: ids.trainee, display_name: 'Trainee One' },
       last_message: {
-        id: bySeq.get(3),
-        seq: 3,
+        id: bySeq.get(4),
+        seq: 4,
         kind: 'image',
         preview: '[图片]',
         sender_id: ids.trainee,
       },
-      unread_count: 1,
+      unread_count: 2,
+      first_unread_at: '2026-06-01T10:03:00.000Z',
       my_last_read: { message_id: bySeq.get(1), seq: 1 },
       other_last_read: { message_id: bySeq.get(2), seq: 2 },
     });
@@ -271,6 +283,10 @@ describe('GET /conversations', () => {
     expect(
       (studentList.body as { conversations: { id: string }[] }).conversations.map((c) => c.id),
     ).toEqual([active.id]);
+    expect((studentList.body as { conversations: unknown[] }).conversations[0]).toMatchObject({
+      unread_count: 0,
+      first_unread_at: null,
+    });
     expect((studentList.body as { conversations: unknown[] }).conversations).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ id: historical.id })]),
     );
