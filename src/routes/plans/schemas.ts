@@ -375,6 +375,73 @@ const MAX_DELETE_IDS = 400;
 const MAX_EXERCISES_PER_DAY = 30;
 const MAX_SETS_PER_EXERCISE = 30;
 
+const templateSet = PlanSetBodySchema.pick({
+  set_number: true,
+  target_reps: true,
+  target_reps_max: true,
+  set_type: true,
+  target_pct: true,
+  target_rpe: true,
+})
+  .extend({ load_mode: z.enum(['pct', 'rpe', 'free_weight', 'bodyweight']).nullable() })
+  .strict()
+  .superRefine((set, ctx) => {
+    validateSetCommon(set, ctx);
+    if (set.load_mode === 'pct' || set.load_mode === 'rpe') {
+      addIntensityIssues(validateIntensityState(intensityState(set)), ctx);
+    } else if (set.target_pct != null || set.target_rpe != null) {
+      ctx.addIssue({ code: 'custom', message: 'Only pct and rpe template sets can have a target' });
+    }
+  })
+  .transform((set) => ({
+    ...set,
+    target_reps_max: set.target_reps_max ?? null,
+    target_pct: set.target_pct == null ? null : Number(set.target_pct),
+    target_rpe: set.target_rpe == null ? null : Number(set.target_rpe),
+  }));
+
+const templateExercise = CreatePlanExerciseBodySchema.omit({ notes: true })
+  .extend({
+    needs_review: z.boolean(),
+    sets: z.array(templateSet).min(1).max(MAX_SETS_PER_EXERCISE),
+  })
+  .strict();
+
+const templateDay = z
+  .object({
+    day_of_week: DayOfWeekSchema,
+    exercises: z.array(templateExercise).max(MAX_EXERCISES_PER_DAY),
+  })
+  .strict();
+
+const templateWeek = z
+  .object({
+    days: z
+      .array(templateDay)
+      .max(7)
+      .refine(
+        (days) => new Set(days.map((day) => day.day_of_week)).size === days.length,
+        'Training days must have distinct weekdays',
+      ),
+  })
+  .strict();
+
+export const PlanTemplateBodySchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((name) => Array.from(name).length <= 60),
+    content: z.object({ weeks: z.array(templateWeek).min(1).max(52) }).strict(),
+  })
+  .strict();
+
+export const ReplacePlanTemplateBodySchema = PlanTemplateBodySchema.extend({
+  expected_updated_at: z.string().datetime({ offset: true }).optional(),
+});
+export type PlanTemplateContent = z.infer<typeof PlanTemplateBodySchema>['content'];
+
 const BatchExerciseSchema = z.object({
   exercise_id: UuidSchema,
   is_main_lift: z.boolean(),
