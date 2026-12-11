@@ -170,6 +170,7 @@ async function makeContext(): Promise<TestContext> {
   mem.public.none(fs.readFileSync('db/migrations/0068-plan-pending-revisions.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0003.6-init-bind-requests.sql', 'utf8'));
 
+  mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();
   const db = createDb(new Pool());
   await db

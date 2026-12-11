@@ -1,3 +1,4 @@
+import { createSuspensionCheck } from '../src/services/account-suspension';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -122,7 +123,13 @@ async function startFixture(): Promise<RealtimeFixture> {
     .executeTakeFirstOrThrow();
 
   const server = createServer(ctx.app);
-  const wss = attachRealtimeUpgrade({ server, hub, config, logger });
+  const wss = attachRealtimeUpgrade({
+    isSuspended: createSuspensionCheck(ctx.db),
+    server,
+    hub,
+    config,
+    logger,
+  });
   const port = await listen(server);
   const url = `ws://127.0.0.1:${String(port)}/realtime`;
   const [student, coach] = await Promise.all([

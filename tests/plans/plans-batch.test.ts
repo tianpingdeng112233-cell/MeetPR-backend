@@ -610,6 +610,25 @@ describe('POST /plans/:id/days/batch', () => {
     ).toEqual({ id: setLog.id });
   });
 
+  it('persists the full new calendar when a published batch only supplies the new week count', async () => {
+    const ctx = await makeBatchContext();
+    const { planId, planExerciseId } = await createPublishedPlan(ctx);
+    await addSetLog(ctx, planExerciseId);
+    const saved = await batch(ctx, planId, {
+      plan_patch: { plan_weeks: 12 },
+      upsert_days: [upsertDay(11, 1)],
+    });
+    expect(saved.status).toBe(200);
+
+    const loaded = await request(ctx.app).get(`/plans/${planId}`).set(auth(ctx.traineeToken));
+    expect(loaded.status).toBe(200);
+    expect(loaded.body.plan_weeks).toBe(12);
+    expect(new Date(loaded.body.end_date)).toEqual(new Date('2026-07-23'));
+    expect(loaded.body.days).toEqual(
+      expect.arrayContaining([expect.objectContaining({ week_number: 11 })]),
+    );
+  });
+
   it('extends a plan with history before adding new weeks and enqueues one plan_updated', async () => {
     const ctx = await makeBatchContext(true);
     const plan = await createPublishedPlan(ctx);
@@ -742,6 +761,9 @@ it('retains a resting prescription durably for its coach without exposing it to 
   const ctx = await makeContext(undefined, { config: { PLAN_REST_DAYS_ENABLED: true } });
   const plan = await createPublishedPlan(ctx);
   const before = await request(ctx.app).get(`/plans/${plan.planId}`).set(auth(ctx.coachToken));
+  const studentBefore = await request(ctx.app)
+    .get(`/plans/${plan.planId}`)
+    .set(auth(ctx.traineeToken));
   const resting = await batch(ctx, plan.planId, {
     day_types: [{ day_id: plan.dayId, is_rest: true }],
   });
@@ -760,7 +782,7 @@ it('retains a resting prescription durably for its coach without exposing it to 
   });
   expect(restored.status).toBe(200);
   const after = await request(ctx.app).get(`/plans/${plan.planId}`).set(auth(ctx.traineeToken));
-  expect(after.body.days).toEqual(before.body.days);
+  expect(after.body.days).toEqual(studentBefore.body.days);
   await ctx.db.destroy();
 });
 

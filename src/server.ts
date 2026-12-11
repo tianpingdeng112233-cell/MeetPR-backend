@@ -4,6 +4,8 @@ if (process.env.NODE_ENV !== 'production') {
   loadDotenv();
 }
 
+import { SNAPSHOT_DEADLINE_MS } from './services/snapshot-cache';
+import { createSuspensionCheck } from './services/account-suspension';
 import { createApp } from './app';
 import { loadConfig } from './config';
 import { createDb } from './db/kysely';
@@ -32,12 +34,25 @@ function main(): void {
   }
   const hub = createRealtimeHub({ logger });
 
-  const app = createApp({ config, logger, db, oss, hub });
+  const snapshotPool = createPool(
+    config.DATABASE_URL,
+    {
+      max: 2,
+      connectionTimeoutMillis: SNAPSHOT_DEADLINE_MS,
+      statement_timeout: SNAPSHOT_DEADLINE_MS,
+    },
+    config.DATABASE_CA_CERT,
+  );
+  snapshotPool.on('error', (err) => {
+    logger.warn({ err }, 'snapshot_pool_idle_client_error');
+  });
+  const isSuspended = createSuspensionCheck(db, snapshotPool);
+  const app = createApp({ snapshotPool, isSuspended, config, logger, db, oss, hub });
 
   const server = app.listen(config.PORT, () => {
     logger.info({ port: config.PORT, env: config.NODE_ENV }, 'server_listening');
   });
-  const wss = attachRealtimeUpgrade({ server, hub, config, logger });
+  const wss = attachRealtimeUpgrade({ isSuspended, server, hub, config, logger });
   const scheduler = startActivityScheduler({ config, logger, db });
   const videoDeletionScheduler = oss ? startSetVideoDeletionScheduler(db, oss, logger) : null;
   const pushScheduler = startPushConsumerScheduler({
@@ -60,8 +75,7 @@ function main(): void {
       if (closeErr) {
         logger.error({ err: closeErr }, 'server_close_error');
       }
-      pool
-        .end()
+      Promise.all([pool.end(), snapshotPool.end()])
         .then(() => {
           logger.info({}, 'server_shutdown_complete');
           process.exit(closeErr ? 1 : 0);

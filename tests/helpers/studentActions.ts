@@ -219,7 +219,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       plan_day_id UUID NOT NULL REFERENCES plan_days(id) ON DELETE CASCADE,
       student_id UUID NOT NULL REFERENCES users(id),
-      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill')),
+      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill', 'silent')),
       completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (plan_day_id)
     );
@@ -326,6 +326,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       coach_rpe NUMERIC(3,1) CHECK (coach_rpe >= 0 AND coach_rpe <= 10),
       completed BOOLEAN NOT NULL DEFAULT FALSE,
       failed BOOLEAN NOT NULL DEFAULT FALSE,
+      filled_by TEXT,
       assumed BOOLEAN NOT NULL DEFAULT FALSE,
       adhoc BOOLEAN NOT NULL DEFAULT FALSE,
       e1rm_confidence TEXT,
@@ -603,6 +604,10 @@ export async function makeContext(
   mem.public.none(fs.readFileSync('db/migrations/0088-set-log-warmup.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0092-set-video-object-deletions.sql', 'utf8'));
 
+  mem.public.none(
+    'CREATE TABLE coach_review_words (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), word text NOT NULL UNIQUE)',
+  );
+  mem.public.none(fs.readFileSync('db/migrations/0093-report-unbind-suspend.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {
@@ -763,6 +768,7 @@ export async function makeContext(
 
   return {
     app: createApp({
+      snapshotPool: pool,
       config: { ...config, ...extras.config },
       logger,
       db,

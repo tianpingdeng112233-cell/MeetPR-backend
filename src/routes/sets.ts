@@ -1,3 +1,4 @@
+import { SetResultFields } from './set-result-fields';
 import { hasAcceptedBond } from '../db/bonds';
 import { fetchWeightSuggestions } from '../handlers/weight-suggestions';
 import { serializeSetLogWeight } from '../handlers/set-log-serialization';
@@ -28,6 +29,7 @@ import { route, validationEnvelope } from './http';
 interface SetsRouterDeps {
   db: Kysely<Database>;
   pushEnabled?: boolean;
+  completionEnabled?: boolean;
 }
 
 const UuidSchema = z.string().uuid();
@@ -35,25 +37,8 @@ const DateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD')
   .refine(isIsoCalendarDate, isoCalendarDateSchemaMessage());
-const DecimalSchema = z
-  .union([z.string(), z.number()])
-  .transform((value) => (typeof value === 'number' ? String(value) : value))
-  .pipe(z.string().regex(/^\d+(\.\d{1,2})?$/, 'Decimal must have at most 2 decimals'));
-const RpeSchema = z
-  .union([z.string(), z.number()])
-  .transform((value) => (typeof value === 'number' ? String(value) : value))
-  .pipe(z.string().regex(/^\d+(\.\d)?$/, 'RPE must have at most 1 decimal'))
-  .refine((value) => Number(value) >= 0 && Number(value) <= 10, 'RPE must be between 0 and 10')
-  .refine((value) => Number.isInteger(Number(value) * 2), 'RPE must be in 0.5 steps');
-
 const SetLogCommonFields = {
-  set_index: z.number().int().min(0),
-  weight_kg: DecimalSchema.refine(
-    (value) => Number(value) >= 0 && Number(value) <= 9999.99,
-    'weight_kg must be between 0 and 9999.99',
-  ).nullable(),
-  reps: z.number().int().min(0).max(99),
-  rpe: RpeSchema.nullable().optional(),
+  ...SetResultFields,
   actual_rir: z.number().int().min(0).max(9).nullable().optional(),
   completed: z.boolean(),
   failed: z.boolean().optional(),
@@ -177,22 +162,27 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
         }
         let result;
         try {
-          result = await upsertSetLog(deps.db, req.user.id, {
-            plan_id: resolved.planId,
-            plan_day_id: resolved.planDayId,
-            plan_exercise_id: body.data.plan_exercise_id,
-            exercise_id: resolved.exerciseId,
-            logged_date: body.data.logged_date ?? trainingDay(new Date(), resolved.timezone),
-            update_logged_date: body.data.logged_date !== undefined,
-            set_index: body.data.set_index,
-            is_warmup: body.data.is_warmup,
-            weight_kg: body.data.weight_kg,
-            reps: body.data.reps,
-            rpe: body.data.rpe,
-            ...(body.data.actual_rir !== undefined ? { actual_rir: body.data.actual_rir } : {}),
-            completed: body.data.completed,
-            failed: body.data.failed,
-          });
+          result = await upsertSetLog(
+            deps.db,
+            req.user.id,
+            {
+              plan_id: resolved.planId,
+              plan_day_id: resolved.planDayId,
+              plan_exercise_id: body.data.plan_exercise_id,
+              exercise_id: resolved.exerciseId,
+              logged_date: body.data.logged_date ?? trainingDay(new Date(), resolved.timezone),
+              update_logged_date: body.data.logged_date !== undefined,
+              set_index: body.data.set_index,
+              is_warmup: body.data.is_warmup,
+              weight_kg: body.data.weight_kg,
+              reps: body.data.reps,
+              rpe: body.data.rpe,
+              ...(body.data.actual_rir !== undefined ? { actual_rir: body.data.actual_rir } : {}),
+              completed: body.data.completed,
+              failed: body.data.failed,
+            },
+            deps.completionEnabled,
+          );
         } catch (error: unknown) {
           if (error instanceof SetLogValidationError) {
             res.status(error.status).json({ error: error.code });
@@ -242,18 +232,23 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
       }
       let result;
       try {
-        result = await upsertAdhocSetLog(deps.db, req.user.id, {
-          exercise_id: body.data.exercise_id,
-          plan_day_id: body.data.plan_day_id ?? null,
-          logged_date: body.data.logged_date,
-          set_index: body.data.set_index,
-          weight_kg: body.data.weight_kg,
-          reps: body.data.reps,
-          rpe: body.data.rpe,
-          ...(body.data.actual_rir !== undefined ? { actual_rir: body.data.actual_rir } : {}),
-          completed: body.data.completed,
-          failed: body.data.failed,
-        });
+        result = await upsertAdhocSetLog(
+          deps.db,
+          req.user.id,
+          {
+            exercise_id: body.data.exercise_id,
+            plan_day_id: body.data.plan_day_id ?? null,
+            logged_date: body.data.logged_date,
+            set_index: body.data.set_index,
+            weight_kg: body.data.weight_kg,
+            reps: body.data.reps,
+            rpe: body.data.rpe,
+            ...(body.data.actual_rir !== undefined ? { actual_rir: body.data.actual_rir } : {}),
+            completed: body.data.completed,
+            failed: body.data.failed,
+          },
+          deps.completionEnabled,
+        );
       } catch (error: unknown) {
         if (error instanceof PlanDayRestError) {
           res.status(409).json({ error: 'PLAN_DAY_NOT_ACTIVE' });

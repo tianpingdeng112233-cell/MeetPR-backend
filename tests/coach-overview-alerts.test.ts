@@ -21,7 +21,10 @@ afterEach(async () => {
   await Promise.all(contexts.splice(0).map((ctx) => ctx.db.destroy()));
 });
 async function context(afterQuery?: (query: string) => Promise<void>) {
-  const ctx = await makeContext(undefined, afterQuery ? { afterQuery } : {});
+  const ctx = await makeContext(undefined, {
+    config: { COACH_PLAN_SHIFT_ENABLED: true },
+    ...(afterQuery && { afterQuery }),
+  });
   contexts.push(ctx);
   // Install the production migration on the existing coach-route fixture.
   const path = 'db/migrations/0079-coach-student-plan-views.sql';
@@ -88,6 +91,85 @@ const viewed = (ctx: TestContext, token = ctx.coachToken) =>
   request(ctx.app).post(`/coach/students/${ids.trainee}/plan-viewed`).set(auth(token));
 
 describe('coach overview alert routes', () => {
+  it.each([
+    ['2026-12-11', null],
+    ['2027-01-16', -14],
+  ] as const)(
+    'reports the effective end on %s after a coach extends the training calendar',
+    async (today, daysLeft) => {
+      vi.setSystemTime(new Date(`${today}T12:00:00Z`));
+      const ctx = await context();
+      const { planId } = await createPublishedPlan(ctx);
+      // Legacy row before backfill: its declared end still covers only the first six weeks.
+      await ctx.db
+        .updateTable('plans')
+        .set({ start_date: '2026-10-24', end_date: '2026-12-04', plan_weeks: 12 })
+        .where('id', '=', planId)
+        .execute();
+      const saved = await request(ctx.app)
+        .post(`/plans/${planId}/days/batch`)
+        .set(auth(ctx.coachToken))
+        .send({
+          upsert_days: [{ week_number: 11, day_of_week: 1, sort_order: 0, exercises: [] }],
+        });
+      expect(saved.status).toBe(200);
+      const alerts = await get(ctx);
+      expect(alerts.status).toBe(200);
+      expect(alerts.body.plan_ending).toEqual(
+        daysLeft === null
+          ? []
+          : [
+              {
+                student_id: ids.trainee,
+                plan_id: planId,
+                plan_name: 'Published Block',
+                end_date: '2027-01-02',
+                days_left: daysLeft,
+              },
+            ],
+      );
+    },
+  );
+
+  it('uses a shifted last training day even when the declared end predates the query window', async () => {
+    const ctx = await context();
+    const { planId } = await createPublishedPlan(ctx);
+    await ctx.db
+      .updateTable('plans')
+      .set({ start_date: '2026-09-25', end_date: '2026-09-26' })
+      .where('id', '=', planId)
+      .execute();
+    const shifted = await request(ctx.app)
+      .post(`/plans/${planId}/shift`)
+      .set(auth(ctx.coachToken))
+      .send({ anchor_date: '2026-09-25', offset_days: 30 });
+    expect(shifted.status).toBe(201);
+    // Later editor-only placeholders and rest days do not extend training.
+    await ctx.db
+      .insertInto('plan_days')
+      .values([
+        { plan_id: planId, week_number: 6, day_of_week: 1, is_placeholder: true, is_rest: false },
+        { plan_id: planId, week_number: 6, day_of_week: 2, is_placeholder: false, is_rest: true },
+      ])
+      .execute();
+    const alerts = await get(ctx);
+    expect(alerts.status).toBe(200);
+    expect(alerts.body.plan_ending).toEqual([
+      {
+        student_id: ids.trainee,
+        plan_id: planId,
+        plan_name: 'Published Block',
+        end_date: '2026-10-25',
+        days_left: 3,
+      },
+    ]);
+    const undone = await request(ctx.app)
+      .delete(`/plans/${planId}/shift`)
+      .set(auth(ctx.coachToken));
+    expect(undone.status).toBe(204);
+    expect((await get(ctx)).body.plan_ending).toEqual([]);
+  });
+
   it('attributes a backdated session and its missing-set alert to the actual training day', async () => {
     const ctx = await context();
     const plan = await seed(ctx);
@@ -265,6 +347,7 @@ describe('coach overview alert routes', () => {
       queries.push(query);
       return Promise.resolve();
     });
+    await get(ctx); // Warm the shared suspension list for both measurements.
     queries.length = 0;
     const before = await get(ctx);
     expect(before.status).toBe(200);
@@ -300,6 +383,7 @@ describe('coach overview alert routes', () => {
       return Promise.resolve();
     });
     await seed(ctx);
+    await get(ctx);
     queries.length = 0;
     expect((await get(ctx)).status).toBe(200);
     const count = queries.length;

@@ -56,7 +56,7 @@ async function markFailedAttempt(
 export function pendingPushRowQuery(db: Kysely<Database> | PushTransaction, outboxId: string) {
   return db
     .selectFrom('notification_outbox')
-    .select(['id', 'event_type', 'recipient_id', 'payload', 'attempt_count'])
+    .select(['id', 'event_type', 'aggregate_id', 'recipient_id', 'payload', 'attempt_count'])
     .where('id', '=', outboxId)
     .where('event_type', 'in', REGISTERED_PUSH_EVENT_TYPES)
     .where('status', '=', 'pending')
@@ -105,6 +105,25 @@ async function consumeRow(
         .execute();
       logger.warn({ outboxId: outbox.id, lastError }, 'push_payload_build_failed');
       return;
+    }
+
+    if (outbox.event_type === 'chat_message') {
+      // Serialize delivery with moderation. Once removal commits, even a retry
+      // of an older queued preview must skip every device.
+      const message = await trx
+        .selectFrom('messages')
+        .select('removed_at')
+        .where('id', '=', outbox.aggregate_id)
+        .forShare()
+        .executeTakeFirst();
+      if (message?.removed_at !== null) {
+        await trx
+          .updateTable('notification_outbox')
+          .set({ status: 'failed', last_error: 'message_unavailable' })
+          .where('id', '=', outbox.id)
+          .execute();
+        return;
+      }
     }
 
     const apnsPayload = {

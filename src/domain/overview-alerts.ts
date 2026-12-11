@@ -10,6 +10,7 @@ import { DEFAULT_TIME_ZONE } from '../utils/timezone';
 
 type DateOnly = string | Date;
 export interface OverviewAlertsInput {
+  failedOnly?: boolean;
   now: Date;
   students: { id: string; timezone: string }[];
   views: { student_id: string; seen_at: Date }[];
@@ -38,6 +39,7 @@ export interface OverviewAlertsInput {
     set_index: number;
     rpe: string | number | null;
     coach_rpe: string | number | null;
+    filled_by?: 'hold' | 'silent' | null;
     completed: boolean;
     failed: boolean;
     logged_date: DateOnly;
@@ -105,33 +107,6 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
   for (const student of input.students) {
     const today = trainingDay(input.now, student.timezone || DEFAULT_TIME_ZONE);
     const plans = plansByStudent.get(student.id) ?? [];
-    const published = plans.filter((plan) => plan.status === 'published');
-    const latestPlan = published.reduce<OverviewAlertsInput['plans'][number] | undefined>(
-      (latest, plan) =>
-        !latest || normalizeDateOnly(plan.end_date) > normalizeDateOnly(latest.end_date)
-          ? plan
-          : latest,
-      undefined,
-    );
-    if (latestPlan) {
-      const endDate = normalizeDateOnly(latestPlan.end_date);
-      const daysLeft = (utcDate(endDate).getTime() - utcDate(today).getTime()) / DAY_MS;
-      if (
-        daysLeft >= -14 &&
-        daysLeft <= 3 &&
-        !published.some(
-          (plan) => plan.id !== latestPlan.id && normalizeDateOnly(plan.start_date) > endDate,
-        )
-      ) {
-        result.plan_ending.push({
-          student_id: student.id,
-          plan_id: latestPlan.id,
-          plan_name: latestPlan.name,
-          end_date: endDate,
-          days_left: daysLeft,
-        });
-      }
-    }
     const timezone = student.timezone || DEFAULT_TIME_ZONE;
     // Seven training dates, inclusive of today, matching the existing event range convention.
     const from = utcDateOnly(new Date(utcDate(today).getTime() - 6 * DAY_MS));
@@ -149,10 +124,13 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
       (log) => log.plan_exercise_id,
     );
     const events: { item: TrainingAlert; at: Date }[] = [];
+    let latestPlan: { plan: OverviewAlertsInput['plans'][number]; endDate: string } | undefined;
     for (const plan of plans) {
       const days = daysByPlan.get(plan.id) ?? [];
       const shifts = days.flatMap((day) => shiftsByDay.get(day.id) ?? []);
+      let endDate = normalizeDateOnly(plan.end_date);
       for (const { day, effectiveDate } of effectivePlanDays(plan, days, shifts)) {
+        if (effectiveDate > endDate) endDate = effectiveDate;
         const completion = completions.get(day.id);
         if (
           plan.status === 'published' &&
@@ -192,7 +170,7 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
                 : set.load_mode === 'rpe_range'
                   ? set.rpe_high
                   : null;
-            if (log) {
+            if (log && log.filled_by == null) {
               const date = normalizeDateOnly(log.logged_date);
               const actual = log.coach_rpe ?? log.rpe;
               if (
@@ -214,7 +192,7 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
                 });
               }
             }
-            if (completion && (!log?.completed || log.failed)) {
+            if (completion && (log?.failed || (!input.failedOnly && !log?.completed))) {
               const date = log
                 ? normalizeDateOnly(log.logged_date)
                 : completionTrainingDay(completion, timezone);
@@ -234,6 +212,31 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
             }
           });
         }
+      }
+      if (plan.status === 'published' && (!latestPlan || endDate > latestPlan.endDate)) {
+        latestPlan = { plan, endDate };
+      }
+    }
+    if (latestPlan) {
+      const { plan: ending, endDate } = latestPlan;
+      const daysLeft = (utcDate(endDate).getTime() - utcDate(today).getTime()) / DAY_MS;
+      if (
+        daysLeft >= -14 &&
+        daysLeft <= 3 &&
+        !plans.some(
+          (plan) =>
+            plan.status === 'published' &&
+            plan.id !== ending.id &&
+            normalizeDateOnly(plan.start_date) > endDate,
+        )
+      ) {
+        result.plan_ending.push({
+          student_id: student.id,
+          plan_id: ending.id,
+          plan_name: ending.name,
+          end_date: endDate,
+          days_left: daysLeft,
+        });
       }
     }
     const firstEvent = events[0];

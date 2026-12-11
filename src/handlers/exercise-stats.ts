@@ -13,6 +13,7 @@ import {
   type LiftFamily,
   type SquatStance,
 } from '../db/types';
+import { toPlanSet, type PlanSetResponse } from '../routes/plans/serialization';
 import { trainingDay } from '../utils/date';
 import { dateOnly, decimal, timestamp } from './serialization';
 
@@ -167,6 +168,7 @@ async function fetchScopedLogs(
       'sl.completed as completed',
       'sl.failed as failed',
       'sl.assumed as assumed',
+      'sl.filled_by',
       'sl.e1rm_confidence as e1rm_confidence',
       'sl.logged_date as logged_date',
       'sl.logged_at as logged_at',
@@ -559,7 +561,7 @@ export async function fetchExerciseStatsOverview(
     logs
       .filter(
         (log) =>
-          !log.assumed &&
+          (!log.assumed || log.filled_by !== null) &&
           log.completed &&
           dateOnly(log.logged_date) >= start &&
           dateOnly(log.logged_date) <= end,
@@ -623,7 +625,13 @@ function groupedSessions(logs: ScopedLog[]) {
 function repPrs(logs: ScopedLog[]) {
   const bestByReps = new Map<number, ScopedLog>();
   for (const log of logs) {
-    if (log.weight_kg === null || !log.completed || log.failed || Number(log.weight_kg) <= 0)
+    if (
+      log.filled_by !== null ||
+      log.weight_kg === null ||
+      !log.completed ||
+      log.failed ||
+      Number(log.weight_kg) <= 0
+    )
       continue;
     const current = bestByReps.get(log.reps);
     if (!current || Number(log.weight_kg) > Number(current.weight_kg)) {
@@ -693,39 +701,135 @@ function sessionSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: st
     });
 }
 
-async function filteredSessions(
-  db: Kysely<Database>,
-  logs: ScopedLog[],
-  filter: ExerciseHistoryFilter,
-  videoIds: Map<string, string>,
-  caps?: string | string[],
-) {
-  if (logs.length === 0) return [];
+/** Plan-aware entries also say which sets the system filled in (spec 080 §1; web spec 042 §4.3). */
+function blockSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: string | string[]) {
+  const filledBy = new Map(logs.map((log) => [log.set_index, log.filled_by ?? null]));
+  return sessionSets(logs, videoIds, caps).map((set) => ({
+    ...set,
+    filled_by: filledBy.get(set.set_index) ?? null,
+  }));
+}
+
+interface PlanExercisePlan {
+  prescribed: { sets: number; reps: number | null } | null;
+  planned_sets: PlanSetResponse[];
+  /** Training-day order, then the block's position inside the day (spec 080 §1). */
+  order: [number, number, number, number, string];
+}
+
+/** Current plan_sets of each plan exercise, serialized exactly like the plan read endpoint. */
+async function planExercisePlans(db: Kysely<Database>, planExerciseIds: string[]) {
+  const plans = new Map<string, PlanExercisePlan>();
+  if (planExerciseIds.length === 0) return plans;
+  const [exerciseRows, setRows] = await Promise.all([
+    db
+      .selectFrom('plan_exercises as pe')
+      .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
+      .select([
+        'pe.id as id',
+        'pe.sort_order as exercise_sort_order',
+        'pd.week_number as week_number',
+        'pd.day_of_week as day_of_week',
+        'pd.sort_order as day_sort_order',
+      ])
+      .where('pe.id', 'in', planExerciseIds)
+      .execute(),
+    db
+      .selectFrom('plan_sets')
+      .selectAll()
+      .where('plan_exercise_id', 'in', planExerciseIds)
+      .orderBy('plan_exercise_id')
+      .orderBy('set_number')
+      .execute(),
+  ]);
+  for (const row of exerciseRows) {
+    plans.set(row.id, {
+      prescribed: null,
+      planned_sets: [],
+      order: [
+        row.week_number,
+        row.day_of_week,
+        row.day_sort_order,
+        row.exercise_sort_order,
+        row.id,
+      ],
+    });
+  }
+  for (const set of setRows) {
+    const plan = plans.get(set.plan_exercise_id);
+    if (!plan) continue;
+    plan.planned_sets.push(toPlanSet(set));
+    if (plan.prescribed) {
+      plan.prescribed.sets += 1;
+      if (plan.prescribed.reps !== set.target_reps) plan.prescribed.reps = null;
+    } else {
+      plan.prescribed = { sets: 1, reps: set.target_reps };
+    }
+  }
+  return plans;
+}
+
+function compareOrder(left: PlanExercisePlan['order'], right: PlanExercisePlan['order']) {
+  for (let index = 0; index < 4; index += 1) {
+    const difference = (left[index] as number) - (right[index] as number);
+    if (difference !== 0) return difference;
+  }
+  return left[4].localeCompare(right[4]);
+}
+
+function groupByPlanExercise(logs: ScopedLog[]) {
   const byPlanExercise = new Map<string, ScopedLog[]>();
   for (const log of logs) {
     const rows = byPlanExercise.get(log.plan_exercise_id) ?? [];
     rows.push(log);
     byPlanExercise.set(log.plan_exercise_id, rows);
   }
-  const planSets = await db
-    .selectFrom('plan_sets')
-    .select(['plan_exercise_id', 'target_reps'])
-    .where('plan_exercise_id', 'in', [...byPlanExercise.keys()])
-    .execute();
-  const prescriptions = new Map<string, { sets: number; reps: number | null }>();
-  for (const set of planSets) {
-    const prescribed = prescriptions.get(set.plan_exercise_id);
-    if (prescribed) {
-      prescribed.sets += 1;
-      if (prescribed.reps !== set.target_reps) prescribed.reps = null;
-    } else {
-      prescriptions.set(set.plan_exercise_id, { sets: 1, reps: set.target_reps });
-    }
-  }
+  return byPlanExercise;
+}
 
-  return [...byPlanExercise.entries()]
+function recentBricks(
+  logs: ScopedLog[],
+  plans: Map<string, PlanExercisePlan>,
+  videoIds: Map<string, string>,
+  caps?: string | string[],
+) {
+  const fallbackOrder = (id: string): PlanExercisePlan['order'] => [0, 0, 0, 0, id];
+  return [...groupByPlanExercise(logs).entries()]
+    .flatMap(([planExerciseId, rows]) =>
+      groupedSessions(rows).map((session) => ({ planExerciseId, session })),
+    )
+    .sort(
+      (left, right) =>
+        right.session.date.localeCompare(left.session.date) ||
+        compareOrder(
+          plans.get(left.planExerciseId)?.order ?? fallbackOrder(left.planExerciseId),
+          plans.get(right.planExerciseId)?.order ?? fallbackOrder(right.planExerciseId),
+        ),
+    )
+    .slice(0, EXERCISE_STATS_LIMITS.recentSessions)
+    .map(({ planExerciseId, session }) => {
+      const plan = plans.get(planExerciseId);
+      return {
+        date: session.date,
+        plan_exercise_id: planExerciseId,
+        prescribed: plan?.prescribed ?? null,
+        planned_sets: plan?.planned_sets ?? [],
+        sets: blockSets(session.rows, videoIds, caps),
+      };
+    });
+}
+
+function filteredSessions(
+  logs: ScopedLog[],
+  plans: Map<string, PlanExercisePlan>,
+  filter: ExerciseHistoryFilter,
+  videoIds: Map<string, string>,
+  caps?: string | string[],
+) {
+  return [...groupByPlanExercise(logs).entries()]
     .flatMap(([planExerciseId, rows]) => {
-      const prescribed = prescriptions.get(planExerciseId);
+      const plan = plans.get(planExerciseId);
+      const prescribed = plan?.prescribed ?? undefined;
       if (
         prescribed?.sets !== filter.sets ||
         (filter.reps !== undefined && prescribed.reps !== filter.reps)
@@ -736,7 +840,8 @@ async function filteredSessions(
         date: session.date,
         plan_exercise_id: planExerciseId,
         prescribed,
-        sets: sessionSets(session.rows, videoIds, caps),
+        planned_sets: plan?.planned_sets ?? [],
+        sets: blockSets(session.rows, videoIds, caps),
       }));
     })
     .sort((left, right) => right.date.localeCompare(left.date))
@@ -791,6 +896,7 @@ export async function fetchExerciseStatsDetail(
       videoIds.set(row.set_log_id, row.id);
     }
   }
+  const plans = await planExercisePlans(db, [...new Set(logs.map((log) => log.plan_exercise_id))]);
   const sessions = groupedSessions(logs);
   const recentSessions = sessions.slice(0, EXERCISE_STATS_LIMITS.recentSessions).map((session) => ({
     date: session.date,
@@ -834,11 +940,12 @@ export async function fetchExerciseStatsDetail(
   return {
     rep_prs: repPrs(logs),
     recent_sessions: recentSessions,
+    recent_bricks: recentBricks(logs, plans, videoIds, caps),
     by_set_count: bySetCount,
     e1rm: currentE1rm(logs, family),
     one_rm_reference: family === null ? null : onboarding.oneRm[family],
     ...(filter === undefined
       ? {}
-      : { filtered_sessions: await filteredSessions(db, logs, filter, videoIds, caps) }),
+      : { filtered_sessions: filteredSessions(logs, plans, filter, videoIds, caps) }),
   };
 }

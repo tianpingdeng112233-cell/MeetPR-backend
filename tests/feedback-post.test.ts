@@ -18,6 +18,7 @@ async function seedAttachment(
     status?: AttachmentStatus;
     source_coach_id?: string | null;
     is_unlinked_explicit?: boolean;
+    created_at?: Date;
   } = {},
 ): Promise<string> {
   const attachment = await ctx.db
@@ -45,10 +46,50 @@ async function seedAttachment(
 }
 
 describe('POST /coach/feedback', () => {
+  // Regression: a student quick-logged a whole day on 12/5 (dated 12/4), then
+  // trained it on 12/7 with every set already ticked, so the set log never
+  // moved. Clients derive day_date from set_logs.logged_at and sent 12/5; the
+  // student's card showed a day with no training on it.
+  it('dates video feedback by the upload day, not the client-sent set log day', async () => {
+    const ctx = await makeContext();
+    const plan = await createPublishedPlan(ctx);
+    const videoId = await seedAttachment(ctx, { created_at: new Date('2026-12-07T10:42:09Z') });
+
+    const res = await request(ctx.app).post('/coach/feedback').set(auth(ctx.coachToken)).send({
+      student_id: ids.trainee,
+      day_date: '2026-12-05',
+      plan_exercise_id: plan.planExerciseId,
+      video_id: videoId,
+      text: 'Bench is ok',
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.day_date).toBe('2026-12-07');
+  });
+
+  it('dates video feedback in the student timezone with the training-day cutoff', async () => {
+    const ctx = await makeContext();
+    await createPublishedPlan(ctx);
+    const post = async (createdAt: string) => {
+      const videoId = await seedAttachment(ctx, { created_at: new Date(createdAt) });
+      const res = await request(ctx.app)
+        .post('/coach/feedback')
+        .set(auth(ctx.coachToken))
+        .send({ student_id: ids.trainee, video_id: videoId, text: 'ok' });
+      expect(res.status).toBe(201);
+      return res.body.day_date as string;
+    };
+
+    // 07:30 in Shanghai is still the previous UTC day.
+    expect(await post('2026-12-06T23:30:00Z')).toBe('2026-12-07');
+    // 01:30 in Shanghai belongs to the previous training day.
+    expect(await post('2026-12-06T17:30:00Z')).toBe('2026-12-06');
+  });
+
   it('creates trimmed feedback for an owned published plan exercise', async () => {
     const ctx = await makeContext();
     const plan = await createPublishedPlan(ctx);
-    const videoId = await seedAttachment(ctx);
+    const videoId = await seedAttachment(ctx, { created_at: new Date('2026-05-15T10:00:00Z') });
 
     const res = await request(ctx.app).post('/coach/feedback').set(auth(ctx.coachToken)).send({
       student_id: ids.trainee,
@@ -81,7 +122,7 @@ describe('POST /coach/feedback', () => {
   it('allows video_id without plan_exercise_id through coarse coach ownership', async () => {
     const ctx = await makeContext();
     await createPublishedPlan(ctx);
-    const videoId = await seedAttachment(ctx);
+    const videoId = await seedAttachment(ctx, { created_at: new Date('2026-05-15T10:00:00Z') });
 
     const res = await request(ctx.app).post('/coach/feedback').set(auth(ctx.coachToken)).send({
       student_id: ids.trainee,
@@ -90,7 +131,7 @@ describe('POST /coach/feedback', () => {
     });
 
     expect(res.status).toBe(201);
-    expect(res.body.day_date).toBeNull();
+    expect(res.body.day_date).toBe('2026-05-15');
     expect(res.body.plan_exercise_id).toBeNull();
     expect(res.body.video_id).toBe(videoId);
   });
@@ -247,4 +288,25 @@ describe('POST /coach/feedback', () => {
     expect(wrongCoachExercise.status).toBe(400);
     expect(wrongCoachExercise.body).toEqual({ error: 'FEEDBACK_PLAN_EXERCISE_NOT_OWNED' });
   });
+});
+
+it('blocks new exercise and daily feedback before persisting either', async () => {
+  const ctx = await makeContext();
+  const plan = await createPublishedPlan(ctx);
+  await ctx.db.insertInto('coach_review_words').values({ word: 'bad' }).execute();
+  const send = (text: string, extra: Record<string, unknown>) =>
+    request(ctx.app)
+      .post('/coach/feedback')
+      .set(auth(ctx.coachToken))
+      .send({ student_id: ids.trainee, text, ...extra });
+  for (const fields of [{ day_date: '2026-05-01' }, { plan_exercise_id: plan.planExerciseId }]) {
+    const blocked = await send('ＢＡＤ', fields);
+    expect(blocked.status).toBe(422);
+    expect(blocked.body).toEqual({ error: 'CONTENT_BLOCKED' });
+  }
+  const list = await request(ctx.app)
+    .get('/students/' + ids.trainee + '/feedback')
+    .set(auth(ctx.traineeToken));
+  expect(list.status).toBe(200);
+  expect(list.body.items).toEqual([]);
 });

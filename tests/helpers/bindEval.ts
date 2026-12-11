@@ -68,6 +68,13 @@ export function auth(token: string) {
 }
 
 function registerPgMemFunctions(mem: ReturnType<typeof newDb>): void {
+  mem.public.registerOperator({
+    operator: '~',
+    left: DataType.text,
+    right: DataType.text,
+    returns: DataType.bool,
+    implementation: (value: string, pattern: string) => new RegExp(pattern).test(value),
+  });
   mem.public.registerFunction({
     name: 'gen_random_uuid',
     returns: DataType.uuid,
@@ -416,6 +423,7 @@ export async function makeContext(
 
   mem.public.none(fs.readFileSync('db/migrations/0083-service-term.sql', 'utf8'));
 
+  mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);

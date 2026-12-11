@@ -65,7 +65,7 @@ export const PLAN_SOURCES = ['coach', 'template', 'algorithm'] as const;
 export const API_PLAN_SOURCES = ['coach', 'template'] as const;
 export const PLAN_STATUSES = ['draft', 'published', 'completed', 'paused'] as const;
 export const PATCHABLE_PLAN_STATUSES = ['published', 'paused', 'completed'] as const;
-export const PLAN_DAY_COMPLETION_SOURCES = ['auto', 'manual', 'backfill'] as const;
+export const PLAN_DAY_COMPLETION_SOURCES = ['auto', 'manual', 'backfill', 'silent'] as const;
 export const INTENSITY_MODES = ['weight', 'rpe'] as const;
 export const LOAD_MODES = [
   'pct',
@@ -219,6 +219,8 @@ type NullableNumericColumn = ColumnType<
 type NullableJsonColumn<T> = ColumnType<T | null, T | string | null | undefined, T | string | null>;
 
 export interface UsersTable {
+  suspended_at: NullableColumn<Date>;
+  suspended_by: NullableColumn<string>;
   id: Generated<string>;
   preferred_locale: NullableColumn<PreferredLocale>;
   phone: NullableColumn<string>;
@@ -530,6 +532,38 @@ export interface StudentEvaluationVersionsTable {
   saved_at: TimestampColumn;
 }
 
+export interface MeetResultsTable {
+  id: Generated<string>;
+  student_id: string;
+  name: string;
+  meet_date: string;
+  federation: 'CPA' | 'IPF' | 'IPL' | 'WP';
+  weight_class: string;
+  bodyweight_kg: NumericColumn;
+  equipment: Generated<'raw' | 'equipped'>;
+  entry_mode: 'best' | 'attempts';
+  lights_recorded: boolean;
+  place: NullableColumn<number>;
+  squat_best_kg: NullableNumericColumn;
+  bench_best_kg: NullableNumericColumn;
+  deadlift_best_kg: NullableNumericColumn;
+  total_kg: NullableNumericColumn;
+  gl_points: NullableNumericColumn;
+  from_target: Generated<boolean>;
+  one_rm_prompt_resolved_at: NullableColumn<Date>;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
+}
+
+export interface MeetResultAttemptsTable {
+  meet_result_id: string;
+  lift: LiftFamily;
+  attempt_no: number;
+  weight_kg: NullableNumericColumn;
+  lights: NullableColumn<string>;
+  good: NullableColumn<boolean>;
+}
+
 export interface BodyWeightRecordsTable {
   user_id: string;
   recorded_on: string;
@@ -591,6 +625,7 @@ export interface SetLogsTable {
   completed: Generated<boolean>;
   failed: Generated<boolean>;
   assumed: Generated<boolean>;
+  filled_by: NullableColumn<'hold' | 'silent'>;
   adhoc: Generated<boolean>;
   is_warmup: Generated<boolean>;
   actual_rir: NullableColumn<number>;
@@ -676,6 +711,8 @@ export interface VariationLogsTable {
 }
 
 export interface FeedbackTable {
+  removed_at: NullableColumn<Date>;
+  removed_by: NullableColumn<string>;
   id: Generated<string>;
   coach_id: string;
   student_id: string;
@@ -736,6 +773,8 @@ export interface ConversationsTable {
 }
 
 export interface MessagesTable {
+  removed_at: NullableColumn<Date>;
+  removed_by: NullableColumn<string>;
   id: Generated<string>;
   conversation_id: string;
   // INTEGER intentionally stays a JS number on node-pg (chat wire contract).
@@ -962,6 +1001,14 @@ export interface VipOrdersTable {
   refund_note: NullableColumn<string>;
   created_at: TimestampColumn;
 }
+export interface ReportSnapshot {
+  markers?: { id: string; time_ms: number; note: string; annotation_key: string | null }[];
+  sent_at: string;
+  text: string | null;
+  image_key: string | null;
+  video_key: string | null;
+}
+
 export interface Database {
   vip_orders: VipOrdersTable;
   vip_coupons: {
@@ -1001,6 +1048,24 @@ export interface Database {
     note: NullableColumn<string>;
     created_at: TimestampColumn;
   };
+  content_reports: {
+    id: Generated<string>;
+    reporter_id: string;
+    reported_id: string;
+    conversation_id: string;
+    reason: 'harassment' | 'sexual' | 'ad_fraud' | 'illegal' | 'other';
+    explanation: NullableColumn<string>;
+    created_at: TimestampColumn;
+    closed_at: NullableColumn<Date>;
+    decision: NullableColumn<'keep' | 'delete' | 'close'>;
+    decided_by: NullableColumn<string>;
+  };
+  content_report_items: {
+    report_id: string;
+    kind: 'message' | 'feedback';
+    item_id: string;
+    snapshot: ColumnType<ReportSnapshot, string, never>;
+  };
   listed_coaches: ListedCoachesTable;
   coach_review_accounts: CoachReviewAccountsTable;
   coach_review_otps: CoachReviewOtpsTable;
@@ -1039,6 +1104,8 @@ export interface Database {
   student_evaluations: StudentEvaluationsTable;
   student_evaluation_versions: StudentEvaluationVersionsTable;
   student_onboarding_profiles: StudentOnboardingProfilesTable;
+  meet_results: MeetResultsTable;
+  meet_result_attempts: MeetResultAttemptsTable;
   body_weight_records: BodyWeightRecordsTable;
   onboarding_uploads: OnboardingUploadsTable;
   attachments: AttachmentsTable;

@@ -10,7 +10,13 @@ import { route, validationEnvelope } from './http';
 
 const StudentIdParamsSchema = z.object({ studentId: z.string().uuid() });
 
-export function coachOverviewAlertsRouter({ db }: { db: Kysely<Database> }): Router {
+export function coachOverviewAlertsRouter({
+  db,
+  failedOnly = false,
+}: {
+  db: Kysely<Database>;
+  failedOnly?: boolean;
+}): Router {
   const router = Router();
   router.post(
     '/students/:studentId/plan-viewed',
@@ -87,13 +93,36 @@ export function coachOverviewAlertsRouter({ db }: { db: Kysely<Database> }): Rou
       const studentIds = students.map((student) => student.id);
       const earliestPlanEnd = utcDate(now);
       earliestPlanEnd.setUTCDate(earliestPlanEnd.getUTCDate() - 22);
+      const cutoff = utcDateOnly(earliestPlanEnd);
       const [plans, views] = await Promise.all([
         db
-          .selectFrom('plans')
-          .select(['id', 'trainee_id', 'name', 'status', 'start_date', 'end_date'])
-          .where('coach_id', '=', coachId)
-          .where('trainee_id', 'in', studentIds)
-          .where('end_date', '>=', utcDateOnly(earliestPlanEnd))
+          .selectFrom('plans as p')
+          // Older published plans may still have training scheduled inside the window.
+          // Only inspect their calendar here; load prescriptions and logs after pruning.
+          .leftJoin('plan_days as d', (join) =>
+            join
+              .onRef('d.plan_id', '=', 'p.id')
+              .on('p.status', '=', 'published')
+              .on('p.end_date', '<', cutoff)
+              .on('d.is_rest', '=', false)
+              .on('d.is_placeholder', '=', false),
+          )
+          .leftJoin('plan_day_shifts as s', 's.plan_day_id', 'd.id')
+          .select(['p.id', 'p.trainee_id', 'p.name', 'p.status', 'p.start_date', 'p.end_date'])
+          .distinct()
+          .where('p.coach_id', '=', coachId)
+          .where('p.trainee_id', 'in', studentIds)
+          .where((eb) =>
+            eb.or([
+              eb('p.end_date', '>=', cutoff),
+              eb(
+                sql<string>`p.start_date + ((d.week_number - 1) * 7 + d.day_of_week - 1)`,
+                '>=',
+                cutoff,
+              ),
+              eb('s.shifted_to_date', '>=', cutoff),
+            ]),
+          )
           .execute(),
         db
           .selectFrom('coach_student_plan_views')
@@ -148,6 +177,7 @@ export function coachOverviewAlertsRouter({ db }: { db: Kysely<Database> }): Rou
             'sl.coach_rpe',
             'sl.completed',
             'sl.failed',
+            'sl.filled_by',
             'sl.logged_date',
             'sl.logged_at',
           ])
@@ -168,6 +198,7 @@ export function coachOverviewAlertsRouter({ db }: { db: Kysely<Database> }): Rou
       ]);
       res.json(
         buildOverviewAlerts({
+          failedOnly,
           now,
           students,
           views,

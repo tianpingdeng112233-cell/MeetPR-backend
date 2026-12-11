@@ -56,15 +56,16 @@ export async function hasAcceptedBond(
   db: DbExecutor,
   coachId: string,
   studentId: string,
+  lock?: 'for share',
 ): Promise<boolean> {
-  const row = await db
+  const query = db
     .selectFrom('bind_requests')
     .select(sql<number>`1`.as('exists'))
     .where('coach_id', '=', coachId)
     .where('student_id', '=', studentId)
     .where('status', '=', 'accepted')
-    .limit(1)
-    .executeTakeFirst();
+    .limit(1);
+  const row = await (lock ? query.forShare() : query).executeTakeFirst();
 
   return row !== undefined;
 }

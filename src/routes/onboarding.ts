@@ -127,7 +127,7 @@ const OnboardingBodySchema = z
   })
   .strict();
 
-const OneRmBodySchema = z
+export const OneRmBodySchema = z
   .object({
     squat_1rm_kg: OneRmSchema.optional(),
     bench_1rm_kg: OneRmSchema.optional(),

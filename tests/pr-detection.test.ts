@@ -669,3 +669,26 @@ it('SPEC 068: warm-ups neither trigger PRs nor raise the historical PR baseline'
     .executeTakeFirstOrThrow();
   expect(await detectSetLogPr(ctx.db, ids.trainee, working.id, TRIGGER_AT)).not.toBeNull();
 });
+
+it('keeps a heavier system-filled weight out of the PR baseline', async () => {
+  const ctx = await makePrContext();
+  const filled = '31000000-0000-4000-8000-000000000190',
+    hit = '31000000-0000-4000-8000-000000000191';
+  await registerOneRm(ctx, { squat: 100 });
+  await insertLog(ctx, {
+    id: filled,
+    loggedAt: daysBefore(1),
+    setIndex: 0,
+    weightKg: 190,
+    assumed: true,
+  });
+  await ctx.db
+    .updateTable('set_logs')
+    .set({ filled_by: 'silent' })
+    .where('id', '=', filled)
+    .execute();
+  await insertLog(ctx, { id: hit, loggedAt: TRIGGER_AT, setIndex: 1, weightKg: 110 });
+  await detect(ctx, hit);
+  expect(await prRows(ctx)).toHaveLength(1);
+  await ctx.db.destroy();
+});

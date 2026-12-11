@@ -1,3 +1,4 @@
+import { SetResultFields } from '../set-result-fields';
 import { z } from 'zod';
 
 import {
@@ -42,6 +43,10 @@ const TargetValueSchema = z
 
 export const CompletePlanDayBodySchema = z.object({
   actual_completion_date: CalendarDateSchema.optional(),
+  fill: z
+    .array(z.object({ plan_exercise_id: z.string().uuid(), ...SetResultFields }).strict())
+    .optional(),
+  fill_remaining: z.boolean().optional(),
 });
 
 export const IdParamSchema = z.object({
@@ -120,7 +125,7 @@ export const CreatePlanBodySchema = z
     trainee_id: UuidSchema,
     name: NameSchema,
     start_date: DateSchema,
-    end_date: DateSchema,
+    end_date: DateSchema.optional(),
     plan_weeks: PlanWeeksSchema,
     source: z.enum(API_PLAN_SOURCES),
     source_template_id: SourceTemplateIdSchema,

@@ -182,7 +182,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       plan_day_id UUID NOT NULL REFERENCES plan_days(id) ON DELETE CASCADE,
       student_id UUID NOT NULL REFERENCES users(id),
-      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill')),
+      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill', 'silent')),
       completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (plan_day_id)
     );
@@ -227,6 +227,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
       rpe NUMERIC(3,1),
       completed BOOLEAN NOT NULL DEFAULT FALSE,
       failed BOOLEAN NOT NULL DEFAULT FALSE,
+      filled_by TEXT,
       assumed BOOLEAN NOT NULL DEFAULT FALSE,
       adhoc BOOLEAN NOT NULL DEFAULT FALSE,
       logged_date DATE NOT NULL,
@@ -289,6 +290,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
   `);
 
   mem.public.none(fs.readFileSync('db/migrations/0078-exercise-adoption.sql', 'utf8'));
+  mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);
@@ -443,6 +445,39 @@ async function createDraftWithHistory(ctx: TestContext) {
 }
 
 describe('coach planning CRUD', () => {
+  it('derives the last day of the final week when creating a plan without an end date', async () => {
+    const ctx = await makeContext();
+    const response = await request(ctx.app).post('/plans').set(auth(ctx.coachToken)).send({
+      trainee_id: traineeId,
+      name: 'Leap week',
+      start_date: '2028-02-24',
+      plan_weeks: 1,
+      source: 'coach',
+    });
+    expect(response.status).toBe(201);
+    expect(response.body.end_date).toBe('2028-03-01');
+  });
+
+  it.each([
+    ['0099-12-27', 201, '0100-01-02'],
+    ['9999-12-29', 400, undefined],
+  ] as const)(
+    'keeps a computed end in the four-digit calendar from %s',
+    async (start, status, end) => {
+      const ctx = await makeContext();
+      const res = await request(ctx.app).post('/plans').set(auth(ctx.coachToken)).send({
+        trainee_id: traineeId,
+        name: 'Calendar edge',
+        start_date: start,
+        plan_weeks: 1,
+        source: 'coach',
+      });
+      expect(res.status).toBe(status);
+      if (end) expect(res.body.end_date).toBe(end);
+      else expect(res.body.error).toBe('VALIDATION_ERROR');
+    },
+  );
+
   it('POST /plans creates a draft plan for a student-role trainee', async () => {
     const ctx = await makeContext();
     const response = await createPlan(ctx);
@@ -596,6 +631,47 @@ describe('coach planning CRUD', () => {
     },
   );
 
+  it('returns the new calendar end after a weeks-only PATCH on a published plan', async () => {
+    const ctx = await makeContext();
+    const { plan } = await createCompleteDraft(ctx);
+    const url = `/plans/${responseId(plan)}`;
+    const coach = auth(ctx.coachToken);
+    // resizeServerPlanWeeks checks draft in a separate GET. Another editor can publish before its PATCH.
+    const beforePublish = await request(ctx.app).get(url).set(coach);
+    expect(beforePublish.body.status).toBe('draft');
+    expect((await request(ctx.app).post(`${url}/publish`).set(coach)).status).toBe(200);
+    expect((await request(ctx.app).patch(url).set(coach).send({ plan_weeks: 12 })).status).toBe(
+      200,
+    );
+
+    const loaded = await request(ctx.app).get(url).set(auth(ctx.traineeToken));
+    expect(loaded.status).toBe(200);
+    expect(loaded.body).toMatchObject({
+      status: 'published',
+      start_date: '2026-05-04',
+      plan_weeks: 12,
+      end_date: '2026-07-26',
+    });
+  });
+
+  it.each(['PATCH', 'batch'])(
+    'recalculates a start-only %s beyond the old end using the stored duration',
+    async (method) => {
+      const ctx = await makeContext();
+      const plan = await createPlan(ctx);
+      const url = `/plans/${responseId(plan)}`;
+      const coach = auth(ctx.coachToken);
+      const patch = { start_date: '2026-12-17' };
+      const saved =
+        method === 'PATCH'
+          ? await request(ctx.app).patch(url).set(coach).send(patch)
+          : await request(ctx.app).post(`${url}/days/batch`).set(coach).send({ plan_patch: patch });
+      expect(saved.status).toBe(200);
+      const loaded = await request(ctx.app).get(url).set(coach);
+      expect(loaded.body).toMatchObject({ ...patch, plan_weeks: 4, end_date: '2027-01-13' });
+    },
+  );
+
   it('PATCH /plans/:id extends a draft plan with history and preserves its existing days', async () => {
     const ctx = await makeContext();
     const { plan } = await createDraftWithHistory(ctx);
@@ -646,12 +722,12 @@ describe('coach planning CRUD', () => {
   });
 
   it.each([
-    { plan_weeks: 5 },
-    { end_date: '2026-06-02' },
-    { start_date: '2026-05-04', end_date: '2026-06-01', plan_weeks: 4 },
-  ])(
+    [{ plan_weeks: 5 }, '2026-06-07'],
+    [{ end_date: '2026-06-02' }, '2026-06-02'],
+    [{ start_date: '2026-05-04', end_date: '2026-06-01', plan_weeks: 4 }, '2026-06-01'],
+  ] as const)(
     'PATCH /plans/:id accepts partial or equal extension %j on published history',
-    async (patch) => {
+    async (patch, expectedEnd) => {
       const ctx = await makeContext();
       const { plan } = await createDraftWithHistory(ctx);
       const id = responseId(plan);
@@ -665,11 +741,35 @@ describe('coach planning CRUD', () => {
       expect(response.status).toBe(200);
       expect(response.body).toMatchObject({
         start_date: '2026-05-04',
-        end_date: '2026-06-01',
         plan_weeks: 4,
         status: 'published',
         ...patch,
+        end_date: expectedEnd,
       });
+    },
+  );
+
+  it.each(['PATCH', 'batch'])(
+    'keeps history locked when a weeks-only %s would shorten an explicit end',
+    async (method) => {
+      const ctx = await makeContext();
+      const { plan } = await createDraftWithHistory(ctx);
+      const url = `/plans/${responseId(plan)}`;
+      const coach = auth(ctx.coachToken);
+      const extended = await request(ctx.app)
+        .patch(url)
+        .set(coach)
+        .send({ end_date: '2026-07-01' });
+      expect(extended.status).toBe(200);
+      const patch = { plan_weeks: 5 };
+      const saved =
+        method === 'PATCH'
+          ? await request(ctx.app).patch(url).set(coach).send(patch)
+          : await request(ctx.app).post(`${url}/days/batch`).set(coach).send({ plan_patch: patch });
+      expect(saved.status).toBe(409);
+      expect(saved.body.error).toBe('PLAN_HISTORY_IMMUTABLE');
+      const loaded = await request(ctx.app).get(url).set(coach);
+      expect(loaded.body).toMatchObject({ end_date: '2026-07-01', plan_weeks: 4 });
     },
   );
 

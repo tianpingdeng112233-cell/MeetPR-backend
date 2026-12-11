@@ -13,6 +13,8 @@ const row = {
   video_id: 'video-1',
   text: 'Good lift',
   posted_at: new Date('2026-11-06T12:00:00Z'),
+  removed_at: null,
+  removed_by: null,
   read_at: null,
   video_attachment_id: 'video-1',
   video_oss_key: 'attachments/student-1/video.mp4',

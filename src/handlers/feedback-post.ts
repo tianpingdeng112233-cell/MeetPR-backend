@@ -2,6 +2,7 @@ import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
 
 import type { Database } from '../db/types';
+import { trainingDay } from '../utils/date';
 import { type FeedbackResponse, toFeedback } from './feedback-serialization';
 import { coachSetVideoProvenancePredicate } from './set-video-access';
 
@@ -80,17 +81,43 @@ export async function coachMayAttachSetVideo(
   return row !== undefined;
 }
 
+/**
+ * Training day a set video belongs to: the day the student uploaded it.
+ *
+ * Clients used to derive this from set_logs.logged_at, the last write to the
+ * set row. A set ticked ahead of time (quick log, then trained days later with
+ * only a video upload) never gets rewritten, so that date named a day the
+ * student did not train. The upload is the one event tied to the filmed set.
+ */
+async function videoTrainingDay(
+  db: Kysely<Database>,
+  studentId: string,
+  videoId: string,
+): Promise<string | null> {
+  const row = await db
+    .selectFrom('attachments as a')
+    .innerJoin('users as u', 'u.id', 'a.owner_id')
+    .select(['a.created_at', 'u.timezone'])
+    .where('a.id', '=', videoId)
+    .where('a.owner_id', '=', studentId)
+    .executeTakeFirst();
+
+  return row === undefined ? null : trainingDay(row.created_at, row.timezone);
+}
+
 export async function createFeedback(
   db: Kysely<Database>,
   coachId: string,
   input: FeedbackInput,
 ): Promise<FeedbackResponse> {
+  const videoDay =
+    input.video_id === null ? null : await videoTrainingDay(db, input.student_id, input.video_id);
   const row = await db
     .insertInto('feedback')
     .values({
       coach_id: coachId,
       student_id: input.student_id,
-      day_date: input.day_date,
+      day_date: videoDay ?? input.day_date,
       plan_exercise_id: input.plan_exercise_id,
       video_id: input.video_id,
       text: input.text.trim(),

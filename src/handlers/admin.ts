@@ -11,6 +11,7 @@ type TimestampValue = Date | string;
 
 interface SafeUserRow {
   id: string;
+  suspended_at: Date | null;
   display_name: string | null;
   role: UserRole;
   phone: string | null;
@@ -41,6 +42,7 @@ export interface AdminUser {
   role: UserRole;
   phone: string | null;
   email: string | null;
+  suspendedAt: string | null;
   createdAt: string;
   relation: AdminUserRelation;
 }
@@ -68,6 +70,7 @@ function safeUsersQuery(db: Kysely<Database>) {
       'u.phone as phone',
       'u.email as email',
       'u.created_at as created_at',
+      'u.suspended_at',
       sql<string | null>`coalesce(cp.display_name, sp.display_name)`.as('display_name'),
     ]);
 }
@@ -138,6 +141,7 @@ function toAdminUser(row: SafeUserRow, bonds: BondIndex): AdminUser {
     phone: row.phone,
     email: row.email,
     createdAt: timestamp(row.created_at),
+    suspendedAt: nullableTimestamp(row.suspended_at),
     relation: userRelation(row, bonds),
   };
 }

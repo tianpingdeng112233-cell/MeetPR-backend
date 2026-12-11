@@ -1,3 +1,4 @@
+import { completeAfterSet, dayHasLoggedSets } from './automatic-day-completion';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
 
@@ -144,15 +145,23 @@ export class SetLogValidationError extends Error {
   }
 }
 
-async function withWritablePlanDay<T>(
+async function withWritablePlanDay<T extends { id: string } | null>(
   db: Kysely<Database>,
   studentId: string,
   dayId: string | null,
   write: (db: Kysely<Database>) => Promise<T>,
-  requireCoach = false,
+  options: { requireCoach?: boolean; completionEnabled: boolean },
 ): Promise<T> {
   if (!dayId) return write(db);
   return db.transaction().execute(async (trx) => {
+    const student = options.completionEnabled
+      ? await trx
+          .selectFrom('users')
+          .select('timezone')
+          .where('id', '=', studentId)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow()
+      : null;
     const ref = await trx
       .selectFrom('plan_days')
       .select('plan_id')
@@ -167,7 +176,7 @@ async function withWritablePlanDay<T>(
       .executeTakeFirst();
     const day = await trx
       .selectFrom('plan_days')
-      .select('is_rest')
+      .select(['id', 'is_rest'])
       .where('is_placeholder', '=', false)
       .where('id', '=', dayId)
       .forUpdate()
@@ -180,10 +189,16 @@ async function withWritablePlanDay<T>(
       day.is_rest
     )
       throw new PlanDayRestError('PLAN_DAY_NOT_ACTIVE');
-    if (requireCoach && plan.coach_id === null) {
+    if (options.requireCoach && plan.coach_id === null) {
       throw new SetLogValidationError('SET_WARMUP_PLAN_REQUIRED', 422);
     }
-    return write(trx);
+    const coachId = plan.coach_id;
+    const first =
+      student !== null && coachId !== null && !(await dayHasLoggedSets(trx, studentId, day.id));
+    const saved = await write(trx);
+    if (student && saved !== null)
+      await completeAfterSet(trx, studentId, coachId, day.id, student.timezone, first);
+    return saved;
   });
 }
 
@@ -191,15 +206,10 @@ export async function upsertSetLog(
   db: Kysely<Database>,
   studentId: string,
   input: SetLogInput,
+  completionEnabled = false,
 ): Promise<SetLogResult> {
   const failed = defaultFailed(input.failed);
 
-  // Settlement stays in the student's hands: logging a set never writes a
-  // completion — the explicit hold-to-complete call
-  // (POST /plans/days/:dayId/complete) is the only student-side settlement
-  // (David 2026-08-08, revising spec 035 拍板 1's auto half; coach backfill
-  // imports are untouched). The plan/day lock serializes this write against
-  // a coach switching the day to rest; completion is still entirely explicit.
   const saved = await withWritablePlanDay(
     db,
     studentId,
@@ -253,6 +263,7 @@ export async function upsertSetLog(
           actual_rir: input.actual_rir ?? null,
           completed: input.completed,
           failed,
+          filled_by: null,
           assumed: false,
           is_warmup: input.is_warmup ?? false,
         })
@@ -267,6 +278,7 @@ export async function upsertSetLog(
                   : {}),
                 completed: (eb) => eb.ref('excluded.completed'),
                 failed: (eb) => eb.ref('excluded.failed'),
+                filled_by: null,
                 assumed: false,
                 logged_date: (eb) => eb.ref('excluded.logged_date'),
                 logged_at: sql<Date>`now()`,
@@ -280,6 +292,7 @@ export async function upsertSetLog(
                   : {}),
                 completed: (eb) => eb.ref('excluded.completed'),
                 failed: (eb) => eb.ref('excluded.failed'),
+                filled_by: null,
                 assumed: false,
                 logged_at: sql<Date>`now()`,
               }),
@@ -287,7 +300,7 @@ export async function upsertSetLog(
         .returning(['id', 'logged_at'])
         .executeTakeFirstOrThrow();
     },
-    input.is_warmup ?? false,
+    { requireCoach: input.is_warmup ?? false, completionEnabled },
   );
 
   return {
@@ -318,6 +331,7 @@ async function updateAdhocSetLog(
         : {}),
       completed: input.completed,
       failed: input.failed,
+      filled_by: null,
       assumed: false,
       logged_at: sql<Date>`now()`,
     })
@@ -333,40 +347,29 @@ async function updateAdhocSetLog(
   return row === undefined ? null : { id: row.id, logged_at: timestamp(row.logged_at) };
 }
 
-/**
- * Idempotent upsert keyed on (student, exercise, logged_date, set_index)
- * for rows born outside any plan. Update-then-insert as three independent
- * statements — deliberately NOT one transaction: ON CONFLICT cannot target
- * the partial unique index in the pg-mem harness, and catching a unique
- * violation inside a Postgres transaction would leave it aborted for the
- * retry. Each statement is atomic on its own; the partial index from
- * db/migrations/0031 backstops the race, and a losing insert (23505) falls
- * back to the update path.
- */
+// Day-linked writes share the plan lock. A unique-key race with another day or a
+// free-standing write is resolved after the losing statement/transaction rolls back.
 export async function upsertAdhocSetLog(
   db: Kysely<Database>,
   studentId: string,
   input: AdhocSetLogInput,
+  completionEnabled = false,
 ): Promise<SetLogResult> {
-  const updated = await withWritablePlanDay(db, studentId, input.plan_day_id ?? null, (lockedDb) =>
-    updateAdhocSetLog(lockedDb, studentId, input),
-  );
-  if (updated !== null) {
-    return updated;
-  }
-
+  const dayId = input.plan_day_id ?? null;
   try {
-    const row = await withWritablePlanDay(
+    return await withWritablePlanDay(
       db,
       studentId,
-      input.plan_day_id ?? null,
-      async (lockedDb) =>
-        lockedDb
+      dayId,
+      async (lockedDb) => {
+        const existing = await updateAdhocSetLog(lockedDb, studentId, input);
+        if (existing) return existing;
+        const row = await lockedDb
           .insertInto('set_logs')
           .values({
             student_id: studentId,
             plan_exercise_id: null,
-            plan_day_id: input.plan_day_id ?? null,
+            plan_day_id: dayId,
             exercise_id: input.exercise_id,
             logged_date: input.logged_date,
             adhoc: true,
@@ -380,16 +383,21 @@ export async function upsertAdhocSetLog(
             assumed: false,
           })
           .returning(['id', 'logged_at'])
-          .executeTakeFirstOrThrow(),
+          .executeTakeFirstOrThrow();
+        return { id: row.id, logged_at: timestamp(row.logged_at) };
+      },
+      { completionEnabled },
     );
-
-    return { id: row.id, logged_at: timestamp(row.logged_at) };
   } catch (error: unknown) {
     if (!isUniqueViolation(error)) {
       throw error;
     }
-    const raced = await withWritablePlanDay(db, studentId, input.plan_day_id ?? null, (lockedDb) =>
-      updateAdhocSetLog(lockedDb, studentId, input),
+    const raced = await withWritablePlanDay(
+      db,
+      studentId,
+      input.plan_day_id ?? null,
+      (lockedDb) => updateAdhocSetLog(lockedDb, studentId, input),
+      { completionEnabled },
     );
     if (raced === null) {
       const existing = await db

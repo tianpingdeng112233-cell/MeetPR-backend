@@ -17,6 +17,7 @@ const fields = {
 };
 function setup(env: NodeJS.ProcessEnv = {}) {
   const mem = createContactInboxDb();
+  mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   runMigration(mem, 'db/migrations/0098-app-feedback.sql');
   runMigration(mem, 'db/migrations/0003.5-init-profile-tables.sql');
   runMigration(mem, 'db/migrations/0003.6-init-bind-requests.sql');

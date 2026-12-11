@@ -40,6 +40,7 @@ async function context(env: NodeJS.ProcessEnv = {}) {
   );
   for (const file of ['0001-init-users.sql', '0044-add-admin-role.sql', '0084-coach-reviews.sql'])
     runMigration(mem, `db/migrations/${file}`);
+  mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();
   const db = createDb(new Pool());
   databases.push(db);

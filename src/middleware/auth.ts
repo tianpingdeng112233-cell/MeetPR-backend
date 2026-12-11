@@ -1,3 +1,4 @@
+import type { SuspensionCheck } from '../services/account-suspension';
 import type { RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
@@ -96,41 +97,45 @@ export function verifyBearerToken(
   return { id: parsed.data.sub, role: parsed.data.role };
 }
 
-export function createRequireAuth(config: AuthConfig): RequestHandler {
+function bearerAuth(
+  config: AuthConfig,
+  isSuspended: SuspensionCheck,
+  required: boolean,
+): RequestHandler {
   return (req, res, next) => {
+    delete req.user;
     const user = verifyBearerToken(req.headers.authorization, config);
     if (!user) {
-      res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+      if (required) res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+      else next();
       return;
     }
-
-    req.user = user;
-    next();
+    void isSuspended(user.id)
+      .then((blocked) => {
+        if (blocked) {
+          res.status(401).json({ error: 'ACCOUNT_SUSPENDED' });
+          return;
+        }
+        req.user = user;
+        next();
+      })
+      .catch(next);
   };
 }
 
-/**
- * Like createRequireAuth, but NEVER 401s. A valid Bearer token sets req.user;
- * anything else (missing/blank/invalid/legacy-rejected/forged token) leaves
- * req.user unset and calls next(). This is what keeps the pre-login onboarding
- * funnel alive: an anon `onboarding_step` event must not be rejected for lacking
- * a token (SPEC §2). It shares verifyBearerToken with the strict guard, so a
- * legacy token that requireAuth would accept is credited here too (req.user
- * set), and one it would reject degrades to anonymous rather than 401.
- *
- * exactOptionalPropertyTypes gate: never assign `req.user = undefined` (type
- * error). Unset it with `delete` so the type stays `{id, role} | absent`.
- */
-export function createOptionalAuth(config: AuthConfig): RequestHandler {
-  return (req, _res, next) => {
-    delete req.user;
+export function createRequireAuth(
+  config: AuthConfig,
+  isSuspended: SuspensionCheck,
+): RequestHandler {
+  return bearerAuth(config, isSuspended, true);
+}
 
-    const user = verifyBearerToken(req.headers.authorization, config);
-    if (user) {
-      req.user = user;
-    }
-    next();
-  };
+/** Anonymous/invalid tokens still reach the pre-login funnel. A suspended principal gets 401. */
+export function createOptionalAuth(
+  config: AuthConfig,
+  isSuspended: SuspensionCheck,
+): RequestHandler {
+  return bearerAuth(config, isSuspended, false);
 }
 
 export function requireRole(...allowed: AccessTokenPayload['role'][]): RequestHandler {
