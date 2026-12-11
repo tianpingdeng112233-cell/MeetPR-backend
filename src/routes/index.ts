@@ -39,6 +39,7 @@ import { coachMeetResultsRouter, meetErrors, studentMeetResultsRouter } from './
 import { bodyWeightsRouter } from './body-weights';
 import { coachOneRmRouter, studentOnboardingRouter } from './onboarding';
 import { studentVideosRouter } from './videos';
+import { planGroupsRouter } from './plans/groups';
 import { plansRouter, studentPlansRouter } from './plans';
 import { planImportsRouter } from './plan-imports';
 import type { PlanImportModel } from '../services/plan-import/model';
@@ -113,6 +114,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     deps.requireAuth,
     adminRouter({ db: deps.db, oss: deps.oss, onboarding: deps }),
   );
+  app.use('/plan-groups', deps.requireAuth, planGroupsRouter(deps.db, billingEnforced));
   app.use(
     '/plans',
     deps.requireAuth,

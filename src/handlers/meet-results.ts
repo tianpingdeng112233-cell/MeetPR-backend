@@ -306,6 +306,30 @@ function coachPrompt(row: Meet | undefined, oneRm: TrainingOneRm) {
     : null;
 }
 
+export async function overviewMeetPrompts(db: Db, studentIds: string[]) {
+  if (!studentIds.length) return [];
+  const latest = await db
+    .selectFrom('meet_results as m')
+    .leftJoin('student_onboarding_profiles as profile', 'profile.user_id', 'm.student_id')
+    .selectAll('m')
+    .select(['profile.squat_1rm_kg', 'profile.bench_1rm_kg', 'profile.deadlift_1rm_kg'])
+    .where('m.student_id', 'in', studentIds)
+    .distinctOn('m.student_id')
+    .orderBy('m.student_id')
+    .orderBy('m.meet_date', 'desc')
+    .orderBy('m.created_at', 'desc')
+    .orderBy('m.id', 'desc')
+    .execute();
+  return latest
+    .flatMap((row) => {
+      const prompt = coachPrompt(row, trainingOneRm(row));
+      if (!prompt) return [];
+      const { meet_result_id, meet_date, name } = prompt;
+      return [{ student_id: row.student_id, meet_result_id, meet_date, name }];
+    })
+    .sort((a, b) => b.meet_date.localeCompare(a.meet_date));
+}
+
 export function coachMeetList(db: Db, student: string, coach: string) {
   return db.transaction().execute(async (trx) => {
     if (!(await hasAcceptedBond(trx, coach, student, 'for share'))) throw new MeetAccessDenied();

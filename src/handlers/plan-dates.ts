@@ -101,6 +101,18 @@ export async function lockPlanCalendarChange(
     .where('id', '!=', planId)
     .execute();
   const ids = [plan.id, ...siblings.map((item) => item.id)];
+  const { daysByPlan, shiftsByPlan } = await calendarRows(db, ids);
+  return {
+    plan,
+    days: daysByPlan.get(plan.id) ?? [],
+    shifts: shiftsByPlan.get(plan.id) ?? [],
+    siblings: siblings.map((item) =>
+      range(item, daysByPlan.get(item.id) ?? [], shiftsByPlan.get(item.id) ?? []),
+    ),
+  };
+}
+
+async function calendarRows(db: Transaction<Database>, ids: string[]) {
   const days = await db.selectFrom('plan_days').selectAll().where('plan_id', 'in', ids).execute();
   const shifts = await db
     .selectFrom('plan_day_shifts as s')
@@ -121,14 +133,38 @@ export async function lockPlanCalendarChange(
     group.push({ ...shift, seq: Number(shift.seq) });
     shiftsByPlan.set(shift.plan_id, group);
   }
-  return {
-    plan,
-    days: daysByPlan.get(plan.id) ?? [],
-    shifts: shiftsByPlan.get(plan.id) ?? [],
-    siblings: siblings.map((item) =>
-      range(item, daysByPlan.get(item.id) ?? [], shiftsByPlan.get(item.id) ?? []),
-    ),
-  };
+  return { daysByPlan, shiftsByPlan };
+}
+
+export async function assertGroupDates(
+  db: Transaction<Database>,
+  traineeId: string,
+  start: string,
+  end: string,
+) {
+  const published = await db
+    .selectFrom('plans')
+    .selectAll()
+    .where('trainee_id', '=', traineeId)
+    .where('status', '=', 'published')
+    .orderBy('start_date')
+    .orderBy('id')
+    .execute();
+  if (!published.length) return;
+  const { daysByPlan, shiftsByPlan } = await calendarRows(
+    db,
+    published.map((p) => p.id),
+  );
+  const conflicts: Range[] = [];
+  for (const plan of published) {
+    const effective = range(plan, daysByPlan.get(plan.id) ?? [], shiftsByPlan.get(plan.id) ?? []);
+    // A group reserves its full requested calendar span, including weeks with no days yet.
+    if (effective.occupiedStart <= end && effective.end_date >= start) {
+      const { id, name, start_date, end_date } = effective;
+      conflicts.push({ id, name, start_date, end_date });
+    }
+  }
+  if (conflicts.length) throw new PlanDatesOverlap(conflicts);
 }
 
 class PlanDatesOverlap extends Error {

@@ -255,6 +255,7 @@ describe('coach overview alert routes', () => {
     await seed(ctx, ids.coach, ids.otherStudent);
     expect((await get(ctx)).body).toEqual({
       generated_at: now.toISOString(),
+      meet_prompts: [],
       plan_ending: [],
       training: [],
     });
@@ -450,6 +451,7 @@ it('excludes ended students from overview alerts and plan-viewed writes', async 
   await request(ctx.app).post(`/coach/students/${ids.trainee}/unbind`).set(auth(ctx.coachToken));
   expect((await get(ctx)).body).toEqual({
     generated_at: now.toISOString(),
+    meet_prompts: [],
     plan_ending: [],
     training: [],
   });
@@ -491,4 +493,69 @@ it('SPEC 068: warm-ups never appear as coach RPE alerts', async () => {
     })
     .execute();
   expect((await get(ctx)).body).toEqual(before.body);
+});
+
+it('returns the single-student meet prompt until the coach dismisses it', async () => {
+  const ctx = await context();
+  await ctx.db
+    .insertInto('student_onboarding_profiles')
+    .values([ids.trainee, ids.otherStudent].map((user_id) => ({ user_id, squat_1rm_kg: '100' })))
+    .execute();
+  const addMeet = (student_id: string, meet_date: string) =>
+    ctx.db
+      .insertInto('meet_results')
+      .values({
+        student_id,
+        name: 'League',
+        meet_date,
+        squat_best_kg: '110',
+        federation: 'IPF',
+        weight_class: '83',
+        bodyweight_kg: '81',
+        entry_mode: 'best',
+        lights_recorded: false,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+  await addMeet(ids.trainee, '2026-09-01');
+  const result = await addMeet(ids.trainee, '2026-10-01');
+  const second = await addMeet(ids.otherStudent, '2026-10-12');
+  const path = '/coach/students/' + ids.trainee + '/meet-results';
+  const prompt = (await request(ctx.app).get(path).set(auth(ctx.coachToken))).body.one_rm_prompt;
+  expect(prompt.meet_result_id).toBe(result.id);
+  expect((await get(ctx)).body.meet_prompts).toEqual([
+    {
+      student_id: ids.trainee,
+      meet_result_id: prompt.meet_result_id,
+      meet_date: prompt.meet_date,
+      name: prompt.name,
+    },
+  ]);
+  await ctx.db
+    .insertInto('bind_requests')
+    .values({
+      student_id: ids.otherStudent,
+      coach_id: ids.coach,
+      status: 'accepted',
+      expired_at: now,
+    })
+    .execute();
+  expect(
+    (await get(ctx)).body.meet_prompts.map((p: { meet_result_id: string }) => p.meet_result_id),
+  ).toEqual([second.id, result.id]);
+  await ctx.db
+    .updateTable('bind_requests')
+    .set({ status: 'ended' })
+    .where('student_id', '=', ids.otherStudent)
+    .where('coach_id', '=', ids.coach)
+    .execute();
+  expect(
+    (
+      await request(ctx.app)
+        .post(path + '/' + result.id + '/one-rm-prompt')
+        .set(auth(ctx.coachToken))
+        .send({ action: 'dismiss' })
+    ).status,
+  ).toBe(200);
+  expect((await get(ctx)).body.meet_prompts).toEqual([]);
 });
