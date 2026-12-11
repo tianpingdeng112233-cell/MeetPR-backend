@@ -1,3 +1,4 @@
+import type { PlanTemplateContent } from '../routes/plans/schemas';
 import type { ExerciseRefV1 } from '../domain/exercise-ref';
 import type {
   ListedCoachesTable,
@@ -324,6 +325,16 @@ export interface ExercisesTable {
   fatigue_tier: NullableColumn<string>;
   overload_modality: NullableColumn<string>;
   required_equipment: NullableColumn<string[]>;
+}
+
+export interface PlanTemplatesTable {
+  id: Generated<string>;
+  coach_id: string;
+  name: string;
+  weeks_count: number;
+  content: ColumnType<PlanTemplateContent, string, string>;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface PlanGroupsTable {
@@ -1092,6 +1103,7 @@ export interface Database {
   sessions: SessionsTable;
   exercises: ExercisesTable;
   plan_groups: PlanGroupsTable;
+  plan_templates: PlanTemplatesTable;
   plans: PlansTable;
   plan_pending_revisions: PlanPendingRevisionsTable;
   plan_days: PlanDaysTable;
