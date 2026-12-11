@@ -162,10 +162,18 @@ it('lists only the coach’s templates, newest first, with seven flags per week'
       id: first.body.id,
       name: 'Spring',
       weeks_count: 2,
-      training_days: [[true, false, false, false, false, false, true], empty],
+      training_days: [[true, false, false, false, false, false, false], empty],
       updated_at: first.body.updated_at,
     },
   ]);
+});
+
+it('lists a day with no exercises as a non-training day', async () => {
+  const created = await post({ ...body, content: withExercises([]) });
+  expect(created.status).toBe(201);
+  const list = await request(ctx.app).get(path).set(auth(ctx.coachToken));
+  expect(list.status).toBe(200);
+  expect(list.body[0].training_days[0][0]).toBe(false);
 });
 
 it('replaces the whole prescription and rejects a stale autosave without changing the newer version', async () => {

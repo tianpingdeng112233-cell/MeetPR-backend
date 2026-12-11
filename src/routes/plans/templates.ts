@@ -69,7 +69,7 @@ export function planTemplatesRouter(db: Kysely<Database>) {
           ...summary,
           training_days: content.weeks.map(({ days }) => {
             const flags = Array<boolean>(7).fill(false);
-            for (const day of days) flags[day.day_of_week - 1] = true;
+            for (const day of days) flags[day.day_of_week - 1] = day.exercises.length > 0;
             return flags;
           }),
         })),
