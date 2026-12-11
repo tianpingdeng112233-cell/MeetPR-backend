@@ -23,11 +23,11 @@ export function isoCalendarDateSchemaMessage(): string {
 
 /** Convert a YYYY-MM-DD API date into a UTC date without locale-dependent parsing. */
 export function utcDate(value: string | Date): Date {
-  if (value instanceof Date) {
-    return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
-  }
-  const [yearText, monthText, dayText] = value.split('-');
-  return new Date(Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText)));
+  const [year, month, day] = normalizeDateOnly(value).split('-');
+  const date = new Date(0);
+  // Date.UTC treats years 0–99 as 1900–1999.
+  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  return date;
 }
 
 export function utcDateOnly(value: Date): string {

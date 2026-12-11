@@ -72,6 +72,7 @@ describe('overview alert policy (SPEC 054 §3–7)', () => {
     'plan ending %s has days_left %i and visibility %s',
     (end_date, days_left, visible) => {
       const input = fixture();
+      first(input.plans).start_date = '2026-10-01';
       first(input.plans).end_date = end_date;
       const result = buildOverviewAlerts(input).plan_ending;
       expect(result).toEqual(
@@ -91,6 +92,26 @@ describe('overview alert policy (SPEC 054 §3–7)', () => {
       end_date: '2026-11-22',
     });
     expect(buildOverviewAlerts(input).plan_ending).toHaveLength(status === 'published' ? 0 : 1);
+  });
+  it('selects the published plan with the latest effective training date', () => {
+    const input = fixture();
+    input.plans.push({
+      ...first(input.plans),
+      id: 'extended',
+      start_date: '2026-10-04',
+      end_date: '2026-10-10',
+    });
+    first(input.plans).end_date = '2026-10-22';
+    input.days.push({ id: 'last', plan_id: 'extended', week_number: 4, day_of_week: 1 });
+    expect(buildOverviewAlerts(input).plan_ending).toEqual([
+      {
+        student_id: 'student',
+        plan_id: 'extended',
+        plan_name: 'Block',
+        end_date: '2026-10-25',
+        days_left: 3,
+      },
+    ]);
   });
   it('plan viewed does not dismiss plan ending', () => {
     const input = fixture();

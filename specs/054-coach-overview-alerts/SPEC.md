@@ -56,7 +56,7 @@ PRIMARY KEY (coach_id, student_id)
 
 判定口径（所有「今天」按学员时区的训练日，沿用 `utils/date` `trainingDay` 与现有时区工具）：
 
-- **plan_ending（计划快结束）**：取该学员在本教练名下 `status='published'` 的计划里 `end_date` 最晚的一份。`days_left = end_date − 今天`，满足 `-14 ≤ days_left ≤ 3` 且不存在另一份 `start_date > 该 end_date` 的已发布计划时出现。草稿不算接上。**不受 `seen_at` 影响**——发布下一份才消失。
+- **plan_ending（计划快结束）**：按提醒结束日选该学员在本教练名下最晚结束的一份已发布计划。043-D 修订（2026-12-11）：提醒结束日取计划声明的结束日与最后一个训练日推荐日期的较晚者；推荐日期含最新有效后移，排除休息日和占位日。没有训练日时使用声明结束日。响应的 `end_date` 即提醒结束日。`days_left = end_date − 今天`，满足 `-14 ≤ days_left ≤ 3` 且不存在另一份 `start_date > 该 end_date` 的已发布计划时出现。草稿不算接上。**不受 `seen_at` 影响**——发布下一份才消失。
 - **rpe_over（RPE 超标）**：计划内 `set_logs`，实际 RPE = `COALESCE(coach_rpe, rpe)`；目标 RPE = `load_mode='rpe'` 取 `target_rpe`，`load_mode='rpe_range'` 取 `rpe_high`；其余模式或目标为空的组不判。`实际 ≥ 目标 + 1` 即一条。
 - **incomplete（未完成）**：学员已完成（`plan_day_completions` 有行）的训练日里，某处方组没有 `completed=true` 的记录（`reason:'missing'`），或该组记录 `failed=true`（`reason:'failed'`）。额外组、自加动作不判。
 - **behind（落后）**：已发布计划里推荐日期（`effectivePlanDays`，含后移）早于今天、且未完成的训练日。只是轻提示，网页不计入红色计数。

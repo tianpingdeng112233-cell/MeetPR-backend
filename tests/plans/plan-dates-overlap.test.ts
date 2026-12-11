@@ -207,7 +207,7 @@ it('protects a shifted workout that precedes its edited cycle start', async () =
   expect(result.body.error).toBe('PLAN_DATES_OVERLAP');
 });
 
-it('keeps date-order validation for a batch edit with an empty effective range', async () => {
+it('validates explicit batch ends and checks overlap after deriving an omitted end', async () => {
   const old = await seed(0, 27);
   await seed(29, 56);
   const shifted = await request(ctx.app)
@@ -218,9 +218,15 @@ it('keeps date-order validation for a batch edit with an empty effective range',
   const invalid = await request(ctx.app)
     .post(`/plans/${old.planId}/days/batch`)
     .set(auth(ctx.coachToken))
-    .send({ plan_patch: { start_date: date(31) } });
+    .send({ plan_patch: { end_date: date(-1) } });
   expect(invalid.status).toBe(400);
   expect(invalid.body.error).toBe('VALIDATION_ERROR');
+  const overlapping = await request(ctx.app)
+    .post(`/plans/${old.planId}/days/batch`)
+    .set(auth(ctx.coachToken))
+    .send({ plan_patch: { start_date: date(31) } });
+  expect(overlapping.status).toBe(409);
+  expect(overlapping.body.error).toBe('PLAN_DATES_OVERLAP');
 });
 
 it('rejects moving a published start into its predecessor and accepts a disjoint start', async () => {
