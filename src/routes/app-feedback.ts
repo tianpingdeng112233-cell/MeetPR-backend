@@ -5,7 +5,7 @@ import type { Config } from '../config';
 import type { Database } from '../db/types';
 import type { Logger } from '../logger';
 import { requireRole } from '../middleware/auth';
-import { sendAppFeedbackNotification } from '../services/mail';
+import { mailSender, sendAppFeedbackNotification } from '../services/mail';
 import { route } from './http';
 
 const fields = z
@@ -159,8 +159,8 @@ export function appFeedbackRouter({
         logger.warn({ contactRequestId: contact.id }, 'app_feedback_notification_unconfigured');
       } else {
         try {
-          if (!config.EMAIL_FROM || !config.RESEND_API_KEY)
-            throw new Error('Mail transport is not configured');
+          const sender = mailSender(config);
+          if (!sender) throw new Error('Mail transport is not configured');
           const coaches = await db
             .selectFrom('bind_requests')
             .leftJoin('coach_profiles', 'coach_profiles.user_id', 'bind_requests.coach_id')
@@ -176,8 +176,7 @@ export function appFeedbackRouter({
             nickname,
             coachNames: coaches.map((c) => c.display_name ?? '未设置昵称'),
             createdAt: contact.created_at,
-            apiKey: config.RESEND_API_KEY,
-            from: config.EMAIL_FROM,
+            ...sender,
             to: config.FEEDBACK_NOTIFY_EMAIL,
           });
         } catch {

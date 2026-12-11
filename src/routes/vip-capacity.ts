@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { billingDay, lockCoach } from '../services/coach-entitlements';
-import { sendContactRequestNotification } from '../services/mail';
+import { mailSender, sendContactRequestNotification } from '../services/mail';
 import type { VipDeps } from '../services/vip/orders';
 import { VipError } from '../services/vip/pricing';
 import { route } from './http';
@@ -54,13 +54,13 @@ export function capacityRequest({ db, config, logger }: VipDeps) {
     });
     if (config.CONTACT_NOTIFY_EMAIL) {
       try {
-        if (!config.EMAIL_FROM || !config.RESEND_API_KEY) throw new Error();
+        const sender = mailSender(config);
+        if (!sender) throw new Error();
         await sendContactRequestNotification({
           ...row,
           message: `微信号：${wechat}\n申请人数：${String(requestedStudents)}`,
           to: config.CONTACT_NOTIFY_EMAIL,
-          from: config.EMAIL_FROM,
-          apiKey: config.RESEND_API_KEY,
+          ...sender,
         });
       } catch {
         logger.error({ contactRequestId: row.id }, 'contact_notification_failed');

@@ -6,7 +6,7 @@ import type { Database } from '../db/types';
 import { generateInviteCode } from '../handlers/invite-codes';
 import { codeHash } from '../routes/auth/email-code';
 import type { CoachApplicationDeps } from '../routes/coach-applications';
-import { sendCoachRejectionEmail, sendCoachWelcomeEmail } from './mail';
+import { mailSender, sendCoachRejectionEmail, sendCoachWelcomeEmail } from './mail';
 
 export const COACH_SETUP_PENDING_HASH = '!coach-setup-pending';
 
@@ -174,7 +174,7 @@ export async function deliverCoachRejection(
 }
 
 export function coachMailInput(deps: CoachApplicationDeps, email: string) {
-  const { RESEND_API_KEY: apiKey, EMAIL_FROM: from } = deps.config;
-  if (!apiKey || !from) throw new Error('COACH_MAIL_NOT_CONFIGURED');
-  return { apiKey, from, to: email };
+  const sender = mailSender(deps.config);
+  if (!sender) throw new Error('COACH_MAIL_NOT_CONFIGURED');
+  return { ...sender, to: email };
 }

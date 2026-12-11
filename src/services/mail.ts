@@ -1,18 +1,38 @@
 import type { Selectable } from 'kysely';
+import type { SendMailOptions, SMTPTransportOptions } from 'nodemailer';
+import type { Config } from '../config';
 import type { ContactRequestsTable } from '../db/types';
 import { copy } from '../i18n/copy';
 const RESEND_EMAILS_URL = 'https://api.resend.com/emails';
 
-interface MailInput {
-  apiKey: string;
-  from: string;
-  to: string;
-  locale?: 'en' | 'zh' | 'zh-Hant';
+type Sender = { from: string } & (
+  | { provider?: 'resend'; apiKey: string }
+  | { provider: 'aliyun'; smtpPassword: string }
+);
+export type MailConfig = Pick<
+  Config,
+  'MAIL_PROVIDER' | 'EMAIL_FROM' | 'RESEND_API_KEY' | 'ALIYUN_MAIL_SMTP_PASSWORD'
+>;
+
+export function mailSender(config: MailConfig): Sender | undefined {
+  const from = config.EMAIL_FROM;
+  if (!from) return undefined;
+  if (config.MAIL_PROVIDER === 'aliyun') {
+    return config.ALIYUN_MAIL_SMTP_PASSWORD
+      ? { provider: 'aliyun', from, smtpPassword: config.ALIYUN_MAIL_SMTP_PASSWORD }
+      : undefined;
+  }
+  return config.RESEND_API_KEY ? { from, apiKey: config.RESEND_API_KEY } : undefined;
 }
 
-export interface PasswordResetEmailInput extends MailInput {
+type MailInput = Sender & {
+  to: string;
+  locale?: 'en' | 'zh' | 'zh-Hant';
+};
+
+export type PasswordResetEmailInput = MailInput & {
   code: string;
-}
+};
 
 interface MailContent {
   subject: string;
@@ -24,7 +44,7 @@ interface MailContent {
 
 export async function sendPasswordResetEmail(
   input: PasswordResetEmailInput,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   const text = `Your MeetPR password reset code is ${input.code}. It expires in 10 minutes. If you did not request this, you can ignore this email.`;
   const html = `<p>Your MeetPR password reset code is <strong>${input.code}</strong>.</p><p>It expires in 10 minutes. If you did not request this, you can ignore this email.</p>`;
@@ -51,7 +71,7 @@ export async function sendPasswordResetEmail(
 
 export async function sendSignupCodeEmail(
   input: PasswordResetEmailInput,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   return sendMail(
     input,
@@ -80,7 +100,7 @@ export async function sendSignupCodeEmail(
 
 export async function sendAlreadyRegisteredEmail(
   input: MailInput,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   return sendMail(
     input,
@@ -105,12 +125,52 @@ export async function sendAlreadyRegisteredEmail(
   );
 }
 
+async function sendSmtp(options: SMTPTransportOptions, message: SendMailOptions) {
+  const { createTransport } = await import('nodemailer');
+  await createTransport(options).sendMail(message);
+}
+type MailTransport = typeof fetch | { fetch: typeof fetch; smtp: typeof sendSmtp };
+
 async function sendMail(
   input: MailInput,
   content: MailContent,
-  fetchImpl: typeof fetch,
+  fetchImpl: MailTransport,
 ): Promise<void> {
-  const response = await fetchImpl(RESEND_EMAILS_URL, {
+  if (input.provider === 'aliyun') {
+    const smtp = typeof fetchImpl === 'function' ? sendSmtp : fetchImpl.smtp;
+    await smtp(
+      {
+        host: 'smtpdm.aliyun.com',
+        port: 465,
+        secure: true,
+        auth: { user: input.from, pass: input.smtpPassword },
+        connectionTimeout: 5000,
+        greetingTimeout: 5000,
+        socketTimeout: 5000,
+      },
+      {
+        from: input.from,
+        to: input.to,
+        subject: content.subject,
+        text: content.text,
+        ...(content.html && { html: content.html }),
+        ...(content.reply_to && { replyTo: content.reply_to }),
+        ...(content.attachments && {
+          attachments: content.attachments.map((a) => ({
+            filename: a.filename,
+            contentType: a.content_type,
+            content: Buffer.from(a.content, 'base64'),
+          })),
+        }),
+      },
+    ).catch(() => {
+      // Some callers log delivery errors. SMTP replies may quote message data.
+      throw new Error('DirectMail SMTP delivery failed');
+    });
+    return;
+  }
+  const resend = typeof fetchImpl === 'function' ? fetchImpl : fetchImpl.fetch;
+  const response = await resend(RESEND_EMAILS_URL, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${input.apiKey}`,
@@ -126,7 +186,7 @@ async function sendMail(
 
 export async function sendCoachApplicationReceipt(
   input: MailInput,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   return sendMail(
     input,
@@ -141,7 +201,7 @@ export async function sendCoachApplicationReceipt(
 
 export async function sendCoachWelcomeEmail(
   input: MailInput & { url: string },
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   const escape = (value: string) =>
     value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -195,7 +255,7 @@ export async function sendCoachWelcomeEmail(
 
 export async function sendCoachRejectionEmail(
   input: MailInput,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   return sendMail(
     input,
@@ -215,7 +275,7 @@ type ContactNotification = Pick<
 
 export async function sendContactRequestNotification(
   input: MailInput & ContactNotification,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   return sendMail(
     input,
@@ -232,7 +292,7 @@ export async function sendContactRequestNotification(
   );
 }
 
-interface AppFeedbackNotification extends MailInput {
+type AppFeedbackNotification = MailInput & {
   userId: string;
   email: string | null;
   nickname: string | null;
@@ -244,11 +304,11 @@ interface AppFeedbackNotification extends MailInput {
   platform: 'ios' | 'android';
   createdAt: Date;
   screenshots: File[];
-}
+};
 
 export async function sendAppFeedbackNotification(
   input: AppFeedbackNotification,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: MailTransport = fetch,
 ): Promise<void> {
   const category = { usage: '使用问题', suggestion: '建议', complaint: '投诉' }[input.category];
   const submitted = new Intl.DateTimeFormat('sv-SE', {

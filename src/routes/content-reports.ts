@@ -6,7 +6,7 @@ import type { Config } from '../config';
 import type { Database, ReportSnapshot } from '../db/types';
 import type { Logger } from '../logger';
 import { requireRole } from '../middleware/auth';
-import { sendContentReportEmail } from '../services/mail';
+import { mailSender, sendContentReportEmail } from '../services/mail';
 import { route, validationEnvelope } from './http';
 
 const itemSchema = z
@@ -210,18 +210,13 @@ export function contentReportsRouter({
         return;
       }
       const { report } = result;
-      if (
-        config.REPORT_NOTIFY_EMAIL &&
-        config.EMAIL_FROM &&
-        config.RESEND_API_KEY &&
-        config.PUBLIC_BASE_URL
-      ) {
+      const sender = mailSender(config);
+      if (config.REPORT_NOTIFY_EMAIL && sender && config.PUBLIC_BASE_URL) {
         try {
           await sendContentReportEmail(
             {
               to: config.REPORT_NOTIFY_EMAIL,
-              from: config.EMAIL_FROM,
-              apiKey: config.RESEND_API_KEY,
+              ...sender,
             },
             report,
             new URL('/', config.PUBLIC_BASE_URL).href,

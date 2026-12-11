@@ -11,7 +11,12 @@ import { selfSignupRoles, type Config } from '../../config';
 import { REGISTERABLE_ROLES, WEB_LOGIN_ROLES, type Database, type UserRole } from '../../db/types';
 import type { Logger } from '../../logger';
 import { createSignupEmailRateLimit, createSignupIpRateLimit } from '../../middleware/rateLimit';
-import { sendAlreadyRegisteredEmail, sendSignupCodeEmail } from '../../services/mail';
+import {
+  type MailConfig,
+  mailSender,
+  sendAlreadyRegisteredEmail,
+  sendSignupCodeEmail,
+} from '../../services/mail';
 import { appleCredentials, exchangeAppleAuthorizationCode } from '../../services/apple';
 import { createOidcVerifier, OidcKeysUnavailableError } from '../../services/oidc';
 import { requestedTimeZone } from '../../utils/timezone';
@@ -68,20 +73,19 @@ const EmailLoginBodySchema = z
   })
   .strict();
 
-type GlobalAuthConfig = Pick<
-  Config,
-  | 'COACH_SELF_SIGNUP_ENABLED'
-  | 'EMAIL_SIGNUP_VERIFICATION'
-  | 'MAIL_LOCALE'
-  | 'SELF_SIGNUP_ROLES'
-  | 'APPLE_CLIENT_ID'
-  | 'GOOGLE_CLIENT_IDS'
-  | 'RESEND_API_KEY'
-  | 'EMAIL_FROM'
-  | 'SIWA_KEY_ID'
-  | 'SIWA_TEAM_ID'
-  | 'SIWA_PRIVATE_KEY'
->;
+type GlobalAuthConfig = MailConfig &
+  Pick<
+    Config,
+    | 'COACH_SELF_SIGNUP_ENABLED'
+    | 'EMAIL_SIGNUP_VERIFICATION'
+    | 'MAIL_LOCALE'
+    | 'SELF_SIGNUP_ROLES'
+    | 'APPLE_CLIENT_ID'
+    | 'GOOGLE_CLIENT_IDS'
+    | 'SIWA_KEY_ID'
+    | 'SIWA_TEAM_ID'
+    | 'SIWA_PRIVATE_KEY'
+  >;
 
 interface TokenPair {
   accessToken: string;
@@ -476,12 +480,12 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
           .execute();
         return value;
       });
-      if (deps.config.RESEND_API_KEY === undefined || deps.config.EMAIL_FROM === undefined) {
+      const sender = mailSender(deps.config);
+      if (!sender) {
         deps.logger.warn('signup_email_not_configured');
       } else {
         const input = {
-          apiKey: deps.config.RESEND_API_KEY,
-          from: deps.config.EMAIL_FROM,
+          ...sender,
           to: email,
           locale: mailLocale(req.get('X-MeetPR-Locale'), deps.config.MAIL_LOCALE),
         };
