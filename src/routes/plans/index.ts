@@ -16,7 +16,6 @@ import {
 import {
   lockPlanCalendarChange,
   assertPlanDates,
-  endDateForWeeks,
   planDatesErrorHandler,
 } from '../../handlers/plan-dates';
 import { readHandoffPlans } from '../../handlers/plan-handoff';
@@ -50,7 +49,8 @@ import type { Logger } from '../../logger';
 import { requireRole } from '../../middleware/auth';
 import { notifyPlanPublished } from '../../services/notifications';
 import { pushDisplayNameFields, tryEnqueuePushOutbox } from '../../services/push-outbox';
-import { calculateTrainingMaxKg, formatTrainingMaxKg } from '../../services/trainingMax';
+import { draftAccess, insertDraft, trainingMaxWrite } from './drafts';
+import { planGroup, planGroups } from './groups';
 import { uuidEquals } from '../../utils/uuid';
 import {
   isoWeekday,
@@ -1225,14 +1225,6 @@ function dayHistoryImmutable(dayId: string, exerciseIds: string[]) {
   };
 }
 
-function trainingMaxWrite(oneRmKg: number | undefined): Record<string, unknown> {
-  if (oneRmKg === undefined) return {};
-  return {
-    training_max: formatTrainingMaxKg(calculateTrainingMaxKg(oneRmKg)),
-    tm_set_at: sql<Date>`now()`,
-  };
-}
-
 function mergedSetValidation(
   existing: PlanSetValidationShape,
   patch: Partial<PlanSetValidationShape>,
@@ -1329,40 +1321,16 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
-      const trainee = await deps.db
-        .selectFrom('users')
-        .select(['id'])
-        .where('id', '=', body.data.trainee_id)
-        .where('role', 'in', ['coached_student', 'self_train_student'])
-        .executeTakeFirst();
-
-      if (!trainee) {
-        res.status(400).json({ error: 'TRAINEE_NOT_FOUND' });
+      const result = await deps.db.transaction().execute(async (trx) => {
+        const denied = await draftAccess(trx, user.id, body.data.trainee_id);
+        if (denied) return { denied };
+        return { plan: await insertDraft(trx, user.id, body.data) };
+      });
+      if (result.denied) {
+        res.status(result.denied.status).json({ error: result.denied.error });
         return;
       }
-
-      if (!(await hasAcceptedBond(deps.db, user.id, body.data.trainee_id))) {
-        res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
-        return;
-      }
-      const plan = await deps.db
-        .insertInto('plans')
-        .values({
-          coach_id: user.id,
-          trainee_id: body.data.trainee_id,
-          name: body.data.name,
-          start_date: body.data.start_date,
-          end_date:
-            body.data.end_date ?? endDateForWeeks(body.data.start_date, body.data.plan_weeks),
-          plan_weeks: body.data.plan_weeks,
-          source: body.data.source,
-          source_template_id: body.data.source_template_id ?? null,
-          kind: body.data.kind ?? 'regular',
-          anchor_weekday: body.data.anchor_weekday ?? null,
-          ...trainingMaxWrite(body.data.one_rm_kg),
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
+      const plan = result.plan;
 
       deps.logger.info(
         {
@@ -1375,7 +1343,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         'plan_created',
       );
 
-      res.status(201).json(toPlan(plan));
+      res.status(201).json({ ...toPlan(plan), group: null });
     }),
   );
 
@@ -1566,6 +1534,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         user.role === 'coach'
           ? {
               ...response,
+              group: await planGroup(deps.db, plan),
               ...(includeRestDays
                 ? {
                     rest_days_enabled: deps.restDaysEnabled === true,
@@ -1713,7 +1682,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
-      res.status(200).json(toPlan(result.plan));
+      res.status(200).json({
+        ...toPlan(result.plan),
+        group: await planGroup(deps.db, result.plan),
+      });
     }),
   );
 
@@ -2007,7 +1979,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         deps.logger.warn({ err: error, planId: result.plan.id }, 'plan_publish_notify_failed');
       }
 
-      res.status(200).json(toPlan(result.plan));
+      res.status(200).json({
+        ...toPlan(result.plan),
+        group: await planGroup(deps.db, result.plan),
+      });
     }),
   );
 
@@ -3449,6 +3424,7 @@ export function studentPlansRouter(deps: PlansRouterDeps): ExpressRouter {
           const facts = (await readHandoffPlans(trx, plans)).sort(handoffOrder);
           const id = currentPlanId(facts);
           const current = facts.find((plan) => plan.id === id);
+          const groups = user.role === 'coach' ? await planGroups(trx, plans) : null;
           const byId = new Map(plans.map((plan) => [plan.id, plan]));
           return {
             current_plan_id: id,
@@ -3461,6 +3437,7 @@ export function studentPlansRouter(deps: PlansRouterDeps): ExpressRouter {
                   start_date: plan.start_date,
                   end_date: normalizeDateOnly(row.end_date),
                 }),
+                ...(groups && { group: groups.get(plan.id) ?? null }),
                 ...trainingProgress(plan),
                 handoff_status: handoffStatus(plan, current),
               };
@@ -3509,10 +3486,12 @@ export function studentPlansRouter(deps: PlansRouterDeps): ExpressRouter {
         }
 
         const plans = await dbQuery.execute();
+        const groups = await planGroups(deps.db, plans);
         const { summaries: shiftSummaries } = await planShiftSummaries(deps.db, plans);
         res.status(200).json({
           plans: plans.map(({ pending_revision_saved_at: savedAt, ...plan }) => ({
             ...toPlan(plan),
+            group: groups.get(plan.id) ?? null,
             ...(shiftSummaries.get(plan.id) ?? toPlanShiftSummary(plan, [], [], [])),
             pending_revision_saved_at: savedAt === null ? null : timestamp(savedAt),
           })),

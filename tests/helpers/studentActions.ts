@@ -80,6 +80,13 @@ export function responseId(response: Response): string {
 }
 
 function registerPgMemFunctions(mem: ReturnType<typeof newDb>): void {
+  mem.public.registerOperator({
+    operator: '~',
+    left: DataType.text,
+    right: DataType.text,
+    returns: DataType.bool,
+    implementation: (value: string, pattern: string) => new RegExp(pattern).test(value),
+  });
   mem.public.registerFunction({
     name: 'gen_random_uuid',
     returns: DataType.uuid,
@@ -608,6 +615,7 @@ export async function makeContext(
     'CREATE TABLE coach_review_words (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), word text NOT NULL UNIQUE)',
   );
   mem.public.none(fs.readFileSync('db/migrations/0093-report-unbind-suspend.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0100-meet-results.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {

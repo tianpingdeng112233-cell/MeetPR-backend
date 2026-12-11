@@ -326,7 +326,16 @@ export interface ExercisesTable {
   required_equipment: NullableColumn<string[]>;
 }
 
+export interface PlanGroupsTable {
+  id: Generated<string>;
+  coach_id: string;
+  trainee_id: string;
+  name: string;
+  created_at: TimestampColumn;
+}
+
 export interface PlansTable {
+  group_id: NullableColumn<string>;
   id: Generated<string>;
   coach_id: NullableColumn<string>;
   trainee_id: string;
@@ -1082,6 +1091,7 @@ export interface Database {
   email_signup_codes: EmailSignupCodesTable;
   sessions: SessionsTable;
   exercises: ExercisesTable;
+  plan_groups: PlanGroupsTable;
   plans: PlansTable;
   plan_pending_revisions: PlanPendingRevisionsTable;
   plan_days: PlanDaysTable;
