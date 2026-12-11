@@ -39,7 +39,7 @@
             "sets": [              // 1..30
               { "set_number": 1, "target_reps": 3, "target_reps_max": null,
                 "set_type": "working",
-                "load_mode": "pct",   // null | "pct" | "rpe"
+                "load_mode": "pct",   // null | "pct" | "rpe" | "free_weight" | "bodyweight"（后两者不带任何数值，12/11 追加）
                 "target_pct": 80,     // load_mode=pct 时必填，20..110，参照固定 1RM
                 "target_rpe": null }  // load_mode=rpe 时必填，同 plan_sets.target_rpe 范围
             ] } ] } ] } ]
