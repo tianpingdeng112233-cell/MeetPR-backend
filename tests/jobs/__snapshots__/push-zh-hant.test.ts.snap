@@ -1,10 +1,86 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`all push locales > bind_accepted preserves existing Chinese and English payloads 1`] = `
+[
+  {
+    "alert": {
+      "body": "打开 MeetPR 看看接下来做什么",
+      "title": "教练已接受你的申请",
+    },
+    "collapseId": "bind-accepted-10000000-0000-4000-8000-000000000001",
+    "custom": {
+      "kind": "bind_accepted",
+      "request_id": "10000000-0000-4000-8000-000000000001",
+      "student_id": "10000000-0000-4000-8000-000000000001",
+    },
+    "threadId": "bind_accepted",
+  },
+  {
+    "alert": {
+      "body": "Open MeetPR to see what's next",
+      "title": "Your coach accepted your request",
+    },
+    "collapseId": "bind-accepted-10000000-0000-4000-8000-000000000001",
+    "custom": {
+      "kind": "bind_accepted",
+      "request_id": "10000000-0000-4000-8000-000000000001",
+      "student_id": "10000000-0000-4000-8000-000000000001",
+    },
+    "threadId": "bind_accepted",
+  },
+]
+`;
+
+exports[`all push locales > bind_accepted renders the traditional Chinese alert 1`] = `
+{
+  "body": "開啟 MeetPR 看看接下來做什麼",
+  "title": "教練已接受你的申請",
+}
+`;
+
+exports[`all push locales > bind_ended preserves existing Chinese and English payloads 1`] = `
+[
+  {
+    "alert": {
+      "body": "训练记录都还在，输入邀请码可重新绑定",
+      "title": "教练已与你解绑",
+    },
+    "collapseId": "bind-ended-10000000-0000-4000-8000-000000000001",
+    "custom": {
+      "kind": "bind_ended",
+      "request_id": "10000000-0000-4000-8000-000000000001",
+      "student_id": "10000000-0000-4000-8000-000000000001",
+    },
+    "threadId": "bind_ended",
+  },
+  {
+    "alert": {
+      "body": "Your training history is kept. Enter an invite code to link again.",
+      "title": "Your coach has unlinked you",
+    },
+    "collapseId": "bind-ended-10000000-0000-4000-8000-000000000001",
+    "custom": {
+      "kind": "bind_ended",
+      "request_id": "10000000-0000-4000-8000-000000000001",
+      "student_id": "10000000-0000-4000-8000-000000000001",
+    },
+    "threadId": "bind_ended",
+  },
+]
+`;
+
+exports[`all push locales > bind_ended renders the traditional Chinese alert 1`] = `
+{
+  "body": "訓練記錄都還在，輸入邀請碼可重新綁定",
+  "title": "教練已與你解綁",
+}
+`;
+
 exports[`all push locales > bind_request preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张同学 申请绑定",
+      "body": "有学员申请绑定",
       "title": "新学员申请",
     },
     "custom": {
@@ -15,7 +91,7 @@ exports[`all push locales > bind_request preserves existing Chinese and English 
   },
   {
     "alert": {
-      "body": "张同学 requested to link",
+      "body": "A student requested to link",
       "title": "New student request",
     },
     "custom": {
@@ -27,12 +103,19 @@ exports[`all push locales > bind_request preserves existing Chinese and English 
 ]
 `;
 
+exports[`all push locales > bind_request renders the traditional Chinese alert 1`] = `
+{
+  "body": "有學員申請繫結",
+  "title": "新學員申請",
+}
+`;
+
 exports[`all push locales > chat_message preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "视频看过了",
-      "title": "张教练",
+      "body": "你收到一条新消息",
+      "title": "新消息",
     },
     "collapseId": "conv-10000000-0000-4000-8000-000000000001",
     "custom": {
@@ -44,8 +127,8 @@ exports[`all push locales > chat_message preserves existing Chinese and English 
   },
   {
     "alert": {
-      "body": "视频看过了",
-      "title": "张教练",
+      "body": "You have a new message",
+      "title": "New message",
     },
     "collapseId": "conv-10000000-0000-4000-8000-000000000001",
     "custom": {
@@ -56,6 +139,13 @@ exports[`all push locales > chat_message preserves existing Chinese and English 
     "threadId": "chat_message",
   },
 ]
+`;
+
+exports[`all push locales > chat_message renders the traditional Chinese alert 1`] = `
+{
+  "body": "你收到一條新訊息",
+  "title": "新訊息",
+}
 `;
 
 exports[`all push locales > coach_daily_digest preserves existing Chinese and English payloads 1`] = `
@@ -93,11 +183,18 @@ exports[`all push locales > coach_daily_digest preserves existing Chinese and En
 ]
 `;
 
+exports[`all push locales > coach_daily_digest renders the traditional Chinese alert 1`] = `
+{
+  "body": "昨天：1 練完 · 2 缺練",
+  "title": "昨日訓練摘要",
+}
+`;
+
 exports[`all push locales > missed_training preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张同学已 2 天未训练",
+      "body": "有学员已 2 天未训练",
       "title": "学员缺练提醒",
     },
     "custom": {
@@ -108,7 +205,7 @@ exports[`all push locales > missed_training preserves existing Chinese and Engli
   },
   {
     "alert": {
-      "body": "张同学 hasn't trained for 2 days",
+      "body": "A student hasn't trained for 2 days",
       "title": "Missed training",
     },
     "custom": {
@@ -118,6 +215,13 @@ exports[`all push locales > missed_training preserves existing Chinese and Engli
     "threadId": "missed_training",
   },
 ]
+`;
+
+exports[`all push locales > missed_training renders the traditional Chinese alert 1`] = `
+{
+  "body": "有學員已 2 天未訓練",
+  "title": "學員缺練提醒",
+}
 `;
 
 exports[`all push locales > plan_published preserves existing Chinese and English payloads 1`] = `
@@ -151,11 +255,18 @@ exports[`all push locales > plan_published preserves existing Chinese and Englis
 ]
 `;
 
+exports[`all push locales > plan_published renders the traditional Chinese alert 1`] = `
+{
+  "body": "新的訓練週期已經準備好，開啟看看",
+  "title": "教練發布了新課表",
+}
+`;
+
 exports[`all push locales > plan_shift preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张同学 将本周期顺延 2 天",
+      "body": "有学员将本周期顺延 2 天",
       "title": "学员顺延了计划",
     },
     "collapseId": "shift-10000000-0000-4000-8000-000000000001",
@@ -168,7 +279,7 @@ exports[`all push locales > plan_shift preserves existing Chinese and English pa
   },
   {
     "alert": {
-      "body": "张同学 shifted this cycle by 2 days",
+      "body": "A student shifted this cycle by 2 days",
       "title": "Plan shifted",
     },
     "collapseId": "shift-10000000-0000-4000-8000-000000000001",
@@ -182,11 +293,18 @@ exports[`all push locales > plan_shift preserves existing Chinese and English pa
 ]
 `;
 
+exports[`all push locales > plan_shift renders the traditional Chinese alert 1`] = `
+{
+  "body": "有學員將本週期順延 2 天",
+  "title": "學員順延了課表",
+}
+`;
+
 exports[`all push locales > plan_shift_undone preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张教练 恢复了原来的推荐日期",
+      "body": "教练恢复了原来的推荐日期",
       "title": "教练撤销了上次的日期调整",
     },
     "collapseId": "10000000-0000-4000-8000-000000000001",
@@ -213,11 +331,18 @@ exports[`all push locales > plan_shift_undone preserves existing Chinese and Eng
 ]
 `;
 
+exports[`all push locales > plan_shift_undone renders the traditional Chinese alert 1`] = `
+{
+  "body": "教練恢復了原來的推薦日期",
+  "title": "教練復原了上次的日期調整",
+}
+`;
+
 exports[`all push locales > plan_shifted preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张教练 把 10月22日 起的训练后移了 2 天",
+      "body": "教练把 10月22日 起的训练后移了 2 天",
       "title": "教练调整了你的计划日期",
     },
     "collapseId": "10000000-0000-4000-8000-000000000001",
@@ -244,11 +369,18 @@ exports[`all push locales > plan_shifted preserves existing Chinese and English 
 ]
 `;
 
+exports[`all push locales > plan_shifted renders the traditional Chinese alert 1`] = `
+{
+  "body": "教練把 10月22日 起的訓練後移了 2 天",
+  "title": "教練調整了你的課表日期",
+}
+`;
+
 exports[`all push locales > plan_updated preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张教练 调整了你正在练的计划，打开看看",
+      "body": "教练调整了你正在练的计划，打开看看",
       "title": "教练更新了你的计划",
     },
     "collapseId": "plan-updated-10000000-0000-4000-8000-000000000001",
@@ -261,7 +393,7 @@ exports[`all push locales > plan_updated preserves existing Chinese and English 
   },
   {
     "alert": {
-      "body": "张教练 adjusted your current plan",
+      "body": "Your coach adjusted your current plan",
       "title": "Your plan was updated",
     },
     "collapseId": "plan-updated-10000000-0000-4000-8000-000000000001",
@@ -275,11 +407,18 @@ exports[`all push locales > plan_updated preserves existing Chinese and English 
 ]
 `;
 
+exports[`all push locales > plan_updated renders the traditional Chinese alert 1`] = `
+{
+  "body": "教練調整了你正在練的課表，開啟看看",
+  "title": "教練更新了你的課表",
+}
+`;
+
 exports[`all push locales > pr_congrats preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张同学 硬拉 实测重量新高 ↑2.5kg",
+      "body": "有学员实测重量新高 ↑2.5kg",
       "title": "破 PR 🎉",
     },
     "custom": {
@@ -290,7 +429,7 @@ exports[`all push locales > pr_congrats preserves existing Chinese and English p
   },
   {
     "alert": {
-      "body": "张同学 hit a new weight PR ↑2.5kg",
+      "body": "A student hit a new weight PR ↑2.5kg",
       "title": "New PR 🎉",
     },
     "custom": {
@@ -302,11 +441,18 @@ exports[`all push locales > pr_congrats preserves existing Chinese and English p
 ]
 `;
 
+exports[`all push locales > pr_congrats renders the traditional Chinese alert 1`] = `
+{
+  "body": "有學員實測重量新高 ↑2.5kg",
+  "title": "破 PR 🎉",
+}
+`;
+
 exports[`all push locales > video_pending preserves existing Chinese and English payloads 1`] = `
 [
   {
     "alert": {
-      "body": "张同学上传了 杠铃卧推 视频",
+      "body": "有学员上传了训练视频",
       "title": "新视频待反馈",
     },
     "collapseId": "vid-10000000-0000-4000-8000-000000000001",
@@ -319,7 +465,7 @@ exports[`all push locales > video_pending preserves existing Chinese and English
   },
   {
     "alert": {
-      "body": "张同学 uploaded a training video",
+      "body": "A student uploaded a training video",
       "title": "New video to review",
     },
     "collapseId": "vid-10000000-0000-4000-8000-000000000001",
@@ -331,4 +477,11 @@ exports[`all push locales > video_pending preserves existing Chinese and English
     "threadId": "video_pending",
   },
 ]
+`;
+
+exports[`all push locales > video_pending renders the traditional Chinese alert 1`] = `
+{
+  "body": "有學員上傳了訓練影片",
+  "title": "新影片待反饋",
+}
 `;
