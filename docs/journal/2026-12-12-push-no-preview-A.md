@@ -28,6 +28,6 @@
 
 iOS 1.0(49) 是 meetpr-rn 构建。它点通知只读 `notification.request.content.data`（即 custom），不读 alert 文案，所以不受影响。
 
-## 待拍
+## 拍板
 
-chat_message 标题现为固定「新消息」，推荐保留（A）。备选 B 是标题保留发送人昵称，但昵称仍会经 Apple 出境，与「不出境」口径冲突。
+2026-12-12 David 放行 #548，chat_message 标题选 A：固定「新消息」（不保留发送人昵称）。
