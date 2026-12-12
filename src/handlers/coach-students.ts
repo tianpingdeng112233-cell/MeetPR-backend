@@ -4,6 +4,7 @@ import type { Database } from '../db/types';
 import { effectivePlanDays } from '../domain/plan-calendar';
 import { completionTrainingDay, normalizeDateOnly, trainingDay } from '../utils/date';
 import { DEFAULT_TIME_ZONE } from '../utils/timezone';
+import { latestStudentRequest } from './bind-requests';
 import { coachSetVideoProvenancePredicate } from './set-video-access';
 import { timestamp } from './serialization';
 
@@ -296,20 +297,39 @@ export async function renameCoachStudent(
 
 /** Conditional transition is also the concurrent/repeated-unbind gate. */
 export async function unbindCoachStudent(db: Kysely<Database>, coachId: string, studentId: string) {
-  return db.transaction().execute((trx) => endBond(trx, studentId, coachId));
+  return db.transaction().execute((trx) => endBond(trx, studentId, { coachId }));
 }
 
-export function unbindStudent(db: Kysely<Database>, studentId: string) {
-  return db.transaction().execute((trx) => endBond(trx, studentId));
+export function unbindStudent(db: Kysely<Database>, studentId: string, expectedBindingId?: string) {
+  return db.transaction().execute((trx) => endBond(trx, studentId, { expectedBindingId }));
 }
 
-async function endBond(trx: Transaction<Database>, studentId: string, coachId?: string) {
+async function endBond(
+  trx: Transaction<Database>,
+  studentId: string,
+  scope: { coachId: string } | { expectedBindingId: string | undefined },
+) {
   let update = trx
     .updateTable('bind_requests')
     .set({ status: 'ended', ended_at: sql<Date>`now()` })
     .where('student_id', '=', studentId)
     .where('status', '=', 'accepted');
-  if (coachId !== undefined) update = update.where('coach_id', '=', coachId);
+  if ('coachId' in scope) {
+    update = update.where('coach_id', '=', scope.coachId);
+  } else if (scope.expectedBindingId !== undefined) {
+    // Legacy students may have several accepted coaches. One confirmation
+    // cannot authorize ending them all or imply that the student is unbound.
+    const otherBindings = trx
+      .selectFrom('bind_requests')
+      .select('student_id')
+      .where('student_id', '=', studentId)
+      .where('status', '=', 'accepted')
+      .where('id', '!=', scope.expectedBindingId);
+    update = update
+      .where('id', '=', scope.expectedBindingId)
+      .where('student_id', 'not in', otherBindings)
+      .where('id', 'in', latestStudentRequest(trx, studentId).select('br.id'));
+  }
   const ended = await update.returning(['id', 'student_id', 'coach_id', 'ended_at']).execute();
   const first = ended[0];
   if (!first) return undefined;
