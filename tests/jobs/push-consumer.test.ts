@@ -135,7 +135,7 @@ describe('consumePushOutbox', () => {
     const fake = fakeClient({ ok: true, status: 200 });
     await consumePushOutbox(ctx.db, fake.client, now, logger);
     expect(fake.send.mock.calls[0]?.[1]).toMatchObject({
-      aps: { alert: { body: '张同学上傳了 杠铃卧推 影片' } },
+      aps: { alert: { body: '有學員上傳了訓練影片' } },
     });
   });
   it('prioritizes the reported language over deployment and phone', async () => {
@@ -157,7 +157,7 @@ describe('consumePushOutbox', () => {
     const fake = fakeClient({ ok: true, status: 200 });
     await consumePushOutbox(ctx.db, fake.client, now, logger);
     expect(fake.send.mock.calls[0]?.[1]).toMatchObject({
-      aps: { alert: { title: '學員缺練提醒', body: 'Alex已 1 天未訓練' } },
+      aps: { alert: { title: '學員缺練提醒', body: '有學員已 1 天未訓練' } },
     });
   });
   it('keeps domestic email recipients on Chinese copy', async () => {
@@ -175,7 +175,7 @@ describe('consumePushOutbox', () => {
     const fake = fakeClient({ ok: true, status: 200 });
     await consumePushOutbox(ctx.db, fake.client, now, logger, { JWT_AUDIENCE: 'meetpr-client' });
     expect(fake.send.mock.calls[0]?.[1]).toMatchObject({
-      aps: { alert: { title: '学员缺练提醒', body: 'Alex已 1 天未训练' } },
+      aps: { alert: { title: '学员缺练提醒', body: '有学员已 1 天未训练' } },
     });
   });
 
@@ -194,7 +194,7 @@ describe('consumePushOutbox', () => {
     const cnPayload = cnFake.send.mock.calls[0]?.[1] as {
       aps: { alert: { title: string; body: string } };
     };
-    expect(cnPayload.aps.alert).toEqual({ title: '学员缺练提醒', body: 'Alex已 1 天未训练' });
+    expect(cnPayload.aps.alert).toEqual({ title: '学员缺练提醒', body: '有学员已 1 天未训练' });
 
     // Same event again for the same coach after the track flips to global.
     await ctx.db.updateTable('users').set({ phone: null }).where('id', '=', ids.coach).execute();
@@ -208,7 +208,7 @@ describe('consumePushOutbox', () => {
     };
     expect(globalPayload.aps.alert).toEqual({
       title: 'Missed training',
-      body: "Alex hasn't trained for 1 day",
+      body: "A student hasn't trained for 1 day",
     });
 
     const statuses = await ctx.db
@@ -380,7 +380,7 @@ describe('consumePushOutbox', () => {
       'aaaa',
       {
         aps: {
-          alert: { title: '王晨曦', body: '今天练吗？' },
+          alert: { title: '新消息', body: '你收到一条新消息' },
           sound: 'default',
           'thread-id': 'chat_message',
         },
@@ -425,7 +425,7 @@ describe('consumePushOutbox', () => {
     expect(send).toHaveBeenCalledWith(
       'aaaa',
       expect.objectContaining({
-        aps: expect.objectContaining({ alert: { title: '王晨曦', body: preview } }),
+        aps: expect.objectContaining({ alert: { title: '新消息', body: '你收到一条新消息' } }),
       }),
       expect.anything(),
     );

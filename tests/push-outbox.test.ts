@@ -51,12 +51,12 @@ describe('push outbox writer', () => {
 
 describe('bind_ended push', () => {
   it.each([
-    ['zh', '王教练', '王教练已与你解绑', '训练记录都还在，输入邀请码可重新绑定'],
-    ['zh-Hant', '王教练', '王教练已與你解綁', '訓練記錄都還在，輸入邀請碼可重新綁定'],
+    ['zh', '王教练', '教练已与你解绑', '训练记录都还在，输入邀请码可重新绑定'],
+    ['zh-Hant', '王教练', '教練已與你解綁', '訓練記錄都還在，輸入邀請碼可重新綁定'],
     [
       'en',
       'Alex',
-      'Alex has unlinked you',
+      'Your coach has unlinked you',
       'Your training history is kept. Enter an invite code to link again.',
     ],
     ['zh', null, '教练已与你解绑', '训练记录都还在，输入邀请码可重新绑定'],

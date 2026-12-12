@@ -52,6 +52,6 @@ describe('generated Taiwan artifacts', () => {
     expect(copy('zh-Hant', '次日')).toBe('次日');
   });
   it('does not reinterpret placeholders or simplified words inside user content', () => {
-    expect(copy('zh-Hant', '{0} 申请绑定', ['张学员{1}'])).toBe('张学员{1} 申請繫結');
+    expect(copy('zh-Hant', '{0} 练完', ['张学员{1}'])).toBe('张学员{1} 練完');
   });
 });
