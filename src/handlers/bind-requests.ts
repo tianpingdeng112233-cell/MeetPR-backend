@@ -246,6 +246,35 @@ async function fetchFirstRun(
   };
 }
 
+/** Shared by /mine and the guarded unbind UPDATE to keep the same ordering. */
+export function latestStudentRequest(db: DbExecutor, studentId: string) {
+  return (
+    db
+      .selectFrom('bind_requests as br')
+      .where('br.student_id', '=', studentId)
+      // A historical unbind must not hide a still-active coach. Other request
+      // statuses keep their existing chronological ordering.
+      .where((eb) =>
+        eb.or([
+          eb('br.status', '!=', 'ended'),
+          eb(
+            'br.student_id',
+            'not in',
+            eb
+              .selectFrom('bind_requests as active')
+              .select('active.student_id')
+              .where('active.student_id', '=', studentId)
+              .where('active.status', '=', 'accepted'),
+          ),
+        ]),
+      )
+      .orderBy(sql`coalesce(br.ended_at, br.submitted_at)`, 'desc')
+      .orderBy('br.submitted_at', 'desc')
+      .orderBy('br.id', 'desc')
+      .limit(1)
+  );
+}
+
 /** Latest bind request for the student (any status), after lazy expiry. */
 export async function fetchMyBindRequest(
   db: Kysely<Database>,
@@ -253,32 +282,10 @@ export async function fetchMyBindRequest(
 ): Promise<(BindRequestResponse & { first_run: FirstRunResponse | null }) | null> {
   await expireStaleBindRequests(db, { studentId });
 
-  const row = await db
-    .selectFrom('bind_requests as br')
+  const row = await latestStudentRequest(db, studentId)
     .leftJoin('coach_profiles as cp', 'cp.user_id', 'br.coach_id')
     .selectAll('br')
     .select('cp.display_name as coach_display_name')
-    .where('br.student_id', '=', studentId)
-    // A historical unbind must not hide a still-active coach. Other request
-    // statuses keep their existing chronological ordering.
-    .where((eb) =>
-      eb.or([
-        eb('br.status', '!=', 'ended'),
-        eb(
-          'br.student_id',
-          'not in',
-          eb
-            .selectFrom('bind_requests as active')
-            .select('active.student_id')
-            .where('active.student_id', '=', studentId)
-            .where('active.status', '=', 'accepted'),
-        ),
-      ]),
-    )
-    .orderBy(sql`coalesce(br.ended_at, br.submitted_at)`, 'desc')
-    .orderBy('br.submitted_at', 'desc')
-    .orderBy('br.id', 'desc')
-    .limit(1)
     .executeTakeFirst();
 
   if (!row) return null;
