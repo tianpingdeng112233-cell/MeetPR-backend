@@ -30,6 +30,7 @@ export function createGlobalRateLimit(
  */
 export function createEventsRateLimit(
   config: Pick<Config, 'EVENTS_RATE_LIMIT_WINDOW_MS' | 'EVENTS_RATE_LIMIT_MAX'>,
+  onLimited?: (req: Request) => void,
 ): RateLimitRequestHandler {
   return rateLimit({
     windowMs: config.EVENTS_RATE_LIMIT_WINDOW_MS,
@@ -42,7 +43,8 @@ export function createEventsRateLimit(
       if (req.user?.id) return req.user.id;
       return req.ip ?? 'unknown';
     },
-    handler: (_req, res) => {
+    handler: (req, res) => {
+      onLimited?.(req);
       res.status(204).end();
     },
     // anon_id is the real key; the IP fallback is incidental, so skip the

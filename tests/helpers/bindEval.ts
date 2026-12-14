@@ -205,6 +205,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE TABLE attachments (
+      ready_at TIMESTAMPTZ,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       owner_id UUID NOT NULL REFERENCES users(id),
       kind TEXT NOT NULL,

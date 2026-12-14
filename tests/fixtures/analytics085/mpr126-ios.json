@@ -1,0 +1,136 @@
+{
+  "platform": "ios",
+  "events": [
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": {
+        "source": "coach",
+        "field": "weight",
+        "direction": "up",
+        "count": 1,
+        "action": "field_edit"
+      },
+      "name": "student_action",
+      "seq": 0,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "E7E5DE6C-0EAD-422C-8CC2-C4E02522B8EF",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "method": "exercise", "affected": 5, "action": "completion" },
+      "name": "student_action",
+      "seq": 1,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "AD588455-109E-4BBA-865E-2E2B040BD810",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": {
+        "method": "single",
+        "outcome": "completed",
+        "set_id": "84372ab8-fe66-41cb-b572-b3078c5011b9",
+        "action": "set_result"
+      },
+      "name": "student_action",
+      "seq": 2,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "F0445C71-3DD0-4780-8A7F-5FC6B98E2877",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "direction": "down", "affected": 2, "action": "fill" },
+      "name": "student_action",
+      "seq": 3,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "DA957CF2-3101-415C-AE3B-25DC36589D0D",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "stage": "start", "start_sec": 240, "action": "timer" },
+      "name": "student_action",
+      "seq": 4,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "7738E0A4-AEE2-4C5A-AD87-F736D5EDDC6D",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "stage": "start", "lens": "front", "action": "camera" },
+      "name": "student_action",
+      "seq": 5,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "44F605DC-5CAE-4470-9128-DFC61DD28CBC",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "stage": "confirm", "source": "camera", "action": "trim" },
+      "name": "student_action",
+      "seq": 6,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "D611D8DC-9581-4663-81FB-56D14D3B2F8A",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "stage": "saved", "action": "album" },
+      "name": "student_action",
+      "seq": 7,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "70971C29-8FC8-43B3-B463-F497D06F66EB",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": {
+        "stage": "confirm",
+        "send_id": "84372ab8-fe66-41cb-b572-b3078c5011b9",
+        "action": "delivery"
+      },
+      "name": "student_action",
+      "seq": 8,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "B1D4AD10-0719-473E-B44F-6D91A8F97C3D",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": {
+        "stage": "marker",
+        "action": "feedback",
+        "kind": "marker",
+        "open_id": "84372ab8-fe66-41cb-b572-b3078c5011b9",
+        "marker_id": "84372ab8-fe66-41cb-b572-b3078c5011b9",
+        "entry": "coach"
+      },
+      "name": "student_action",
+      "seq": 9,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "333BA827-586E-410D-B679-B3DF1772ED62",
+      "schema_version": 2
+    },
+    {
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": {
+        "visible": 2,
+        "stage": "coverage",
+        "coverage": "partial",
+        "action": "message",
+        "total": 5,
+        "kind": "share"
+      },
+      "name": "student_action",
+      "seq": 10,
+      "ts_client": "2026-12-14T07:31:17Z",
+      "event_id": "63DDCE0B-E521-47D0-ADE5-CF813BE8A09F",
+      "schema_version": 2
+    }
+  ],
+  "app_version": "1.0",
+  "build": "50",
+  "anon_id": "2FEF4919-B235-4C41-8394-AC4830A5336C"
+}

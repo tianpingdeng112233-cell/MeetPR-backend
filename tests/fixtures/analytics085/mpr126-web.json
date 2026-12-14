@@ -1,0 +1,38 @@
+{
+  "anon_id": "86bf2dbb-c0ca-462f-b763-2e7b9bcd637a",
+  "platform": "web",
+  "build": "1787824347672",
+  "events": [
+    {
+      "name": "coach_action",
+      "schema_version": 2,
+      "seq": 0,
+      "session_id": "4e3398a3-f712-4bdc-84f2-366357010d04",
+      "event_id": "a11fc2f1-4ca8-4bc2-90f0-5b305c892608",
+      "ts_client": "2026-12-14T07:45:27.176Z",
+      "props": {
+        "action": "plan_start",
+        "stage": "click",
+        "operation_id": "82bebe28-de66-478c-a8a9-450a567a05d8",
+        "source": "excel"
+      }
+    },
+    {
+      "name": "coach_action",
+      "schema_version": 2,
+      "seq": 1,
+      "session_id": "4e3398a3-f712-4bdc-84f2-366357010d04",
+      "event_id": "c659a5f4-9744-47d6-9295-d0a7ec023d67",
+      "ts_client": "2026-12-14T07:45:27.177Z",
+      "props": {
+        "action": "publish",
+        "stage": "success",
+        "operation_id": "82bebe28-de66-478c-a8a9-450a567a05d8",
+        "active_ms": 230,
+        "unmatched": 0,
+        "changes": 3,
+        "source": "excel"
+      }
+    }
+  ]
+}

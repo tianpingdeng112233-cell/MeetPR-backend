@@ -1,3 +1,4 @@
+import { siteCounts, sitePath } from './events/site';
 import { vipRouters, vipErrors } from './vip-payments';
 import type { sendOtp } from '../services/sms';
 import { coachSignupRouter } from './auth/coach-signup';
@@ -236,6 +237,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use('/coach', deps.requireAuth, coachOneRmRouter({ db: deps.db }));
   app.use('/coach', deps.requireAuth, coachSignalsRouter({ db: deps.db, logger: deps.logger }));
   app.use('/student', deps.requireAuth, studentRouter(deps.db), appFeedbackRouter(deps));
+  app.post(sitePath, ...siteCounts(deps));
   // Analytics ingest (SPEC 008). optional-auth (NOT requireAuth): pre-login
   // onboarding events must not 401. The whole /events surface is exempt from the
   // global per-IP limiter and carries its own anon_id-keyed fail-open limiter.

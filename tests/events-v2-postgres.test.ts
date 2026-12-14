@@ -1,0 +1,104 @@
+// pg-mem returns the existing row for INSERT ... DO NOTHING RETURNING.
+// Verify both duplicate counts and the mobile encoders on a real, isolated PG.
+import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { Pool } from 'pg';
+import pino from 'pino';
+import request from 'supertest';
+import { expect, it } from 'vitest';
+import { createApp } from '../src/app';
+import { createDb } from '../src/db/kysely';
+import { markAttachmentReady } from '../src/handlers/attachments';
+import { config, auth, ids, signToken } from './helpers/studentActions';
+
+it.skipIf(!process.env.MPR085_TEST_SOCKET)(
+  'replays encoder fixtures against an isolated local PostgreSQL schema',
+  async () => {
+    const host = process.env.MPR085_TEST_SOCKET ?? '';
+    if (!/^\/tmp\/mpr085\.[a-zA-Z0-9]+$/.test(host)) throw Error('local test socket only');
+    const schema = 'test_' + randomUUID().replaceAll('-', '');
+    const pool = new Pool({
+      host,
+      user: 'probe',
+      database: 'postgres',
+      port: 53791,
+      options: '-c search_path=' + schema,
+    });
+    const db = createDb(pool);
+    try {
+      await pool.query('create schema ' + schema);
+      await pool.query(readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
+      await pool.query(
+        'alter table users add column suspended_at timestamptz; create table attachments(id uuid primary key,status text,actual_size_bytes bigint,updated_at timestamptz)',
+      );
+      await pool.query(readFileSync('db/migrations/0029-init-events.sql', 'utf8'));
+      await pool.query(readFileSync('db/migrations/0104-analytics.sql', 'utf8'));
+      for (const [id, role] of [
+        [ids.trainee, 'coached_student'],
+        [ids.coach, 'coach'],
+      ]) {
+        await pool.query(
+          "insert into users(id,phone,password_hash,role) values($1::uuid,$1::uuid::text,'unused',$2)",
+          [id, role],
+        );
+      }
+      const id = randomUUID();
+      await pool.query("insert into attachments(id,status) values ($1,'completing')", [id]);
+      const ready = await markAttachmentReady(db, id, 123);
+      expect(ready?.ready_at).toBeInstanceOf(Date);
+      expect(await markAttachmentReady(db, id, 999)).toBeUndefined();
+      const logs: string[] = [];
+      const app = createApp({
+        db,
+        config,
+        logger: pino({ level: 'info' }, { write: (line) => logs.push(line) }),
+      });
+      const dir = 'tests/fixtures/analytics085/';
+      for (const file of readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+        const body = JSON.parse(readFileSync(dir + file, 'utf8')) as {
+          events: { event_id: string }[];
+          platform: string;
+        };
+        const coach = body.platform === 'web';
+        const token = coach
+          ? signToken(ids.coach, 'coach')
+          : signToken(ids.trainee, 'coached_student');
+        const send = () => request(app).post('/events').set(auth(token)).send(body);
+        await send().expect(204);
+        await send().expect(204);
+        const counts = logs
+          .map((l) => JSON.parse(l) as Record<string, unknown>)
+          .filter((l) => l.msg === 'events_ingest')
+          .slice(-2);
+        const size = body.events.length;
+        expect(counts, file).toMatchObject([
+          { accepted: size, inserted: size, skipped: 0, duplicates: 0 },
+          { accepted: size, inserted: 0, duplicates: size, skipped: 0 },
+        ]);
+        const result = await pool.query(
+          'select user_id,platform from events where event_id=any($1::uuid[])',
+          [body.events.map((e) => e.event_id)],
+        );
+        expect(result.rowCount).toBe(size);
+        for (const row of result.rows)
+          expect(row).toEqual({
+            user_id: coach ? ids.coach : ids.trainee,
+            platform: body.platform,
+          });
+        console.info(file, size, 'inserted then deduplicated');
+      }
+      const site = () =>
+        request(app)
+          .post('/events/site')
+          .set('Origin', 'https://meetpr.cn')
+          .set(auth(signToken(ids.coach, 'coach')))
+          .send({ name: 'trial', build: 'cn-003' });
+      await Promise.all([site().expect(204), site().expect(204)]);
+      expect((await pool.query('select name,total from site_daily_counts')).rows).toEqual([
+        { name: 'trial', total: '2' },
+      ]);
+    } finally {
+      await db.destroy();
+    }
+  },
+);
