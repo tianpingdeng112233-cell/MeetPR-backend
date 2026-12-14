@@ -20,6 +20,7 @@ import type {
 } from '../db/types';
 import { type BindRequestResponse, expireStaleBindRequests, toBindRequest } from './bind-requests';
 import { type EvaluationPeriodResponse, toEvaluationPeriod } from './evaluations';
+import { coachInjuryFields } from './injury-consent';
 import { dateOnly, decimal, timestamp } from './serialization';
 
 export interface CoachBindRequestOnboardingSummary {
@@ -77,6 +78,7 @@ export function maskPhone(phone: string | null): string | null {
 export async function fetchCoachBindRequestQueue(
   db: Kysely<Database>,
   coachId: string,
+  injuryConsentEnforced: boolean,
 ): Promise<CoachBindRequestItem[]> {
   await expireStaleBindRequests(db, { coachId });
 
@@ -86,6 +88,7 @@ export async function fetchCoachBindRequestQueue(
     .leftJoin('users as u', 'u.id', 'br.student_id')
     .leftJoin('invite_codes as ic', 'ic.id', 'br.invite_code_id')
     .leftJoin('student_onboarding_profiles as op', 'op.user_id', 'br.student_id')
+    .select((eb) => eb('br.expired_at', '>', sql<Date>`now()`).as('has_live_bond'))
     .select([
       'br.id as id',
       'br.student_id as student_id',
@@ -109,6 +112,7 @@ export async function fetchCoachBindRequestQueue(
       'op.training_days as training_days',
       'op.injury_notes as injury_notes',
       'op.injury_areas as injury_areas',
+      'op.injury_consent_at as injury_consent_at',
       'op.muscle_groups_to_strengthen as muscle_groups_to_strengthen',
       'op.gym_tier as gym_tier',
       'op.is_competing as is_competing',
@@ -177,8 +181,7 @@ export async function fetchCoachBindRequestQueue(
       deadlift_style: row.deadlift_style,
       bench_grip: row.bench_grip,
       training_days: row.training_days,
-      injury_notes: row.injury_notes,
-      injury_areas: row.injury_areas,
+      ...coachInjuryFields(row, injuryConsentEnforced),
       muscle_groups_to_strengthen: row.muscle_groups_to_strengthen,
       gym_tier: row.gym_tier,
       is_competing: row.is_competing,

@@ -422,6 +422,7 @@ export async function makeContext(
   );
 
   mem.public.none(fs.readFileSync('db/migrations/0083-service-term.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0105-injury-consent.sql', 'utf8'));
 
   mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();

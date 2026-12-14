@@ -70,6 +70,7 @@ interface RouteDeps {
 
 export function mountRoutes(app: Express, deps: RouteDeps): void {
   const billingEnforced = deps.config.COACH_BILLING_ENFORCED === true;
+  const injuryConsentEnforced = deps.config.INJURY_CONSENT_ENFORCED === true;
   const contentBlocked = createContentFilter(deps.db, deps.logger, deps.snapshotPool);
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
@@ -138,7 +139,11 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     studentFeedbackRouter({ billingEnforced, db: deps.db, oss: deps.oss }),
   );
   app.use('/students', deps.requireAuth, studentEvaluationsRouter({ db: deps.db }));
-  app.use('/students', deps.requireAuth, studentOnboardingRouter({ db: deps.db }));
+  app.use(
+    '/students',
+    deps.requireAuth,
+    studentOnboardingRouter({ db: deps.db, injuryConsentEnforced }),
+  );
   app.use(
     '/coach/students/:id/meet-results',
     deps.requireAuth,
@@ -227,6 +232,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     deps.requireAuth,
     coachBindRequestsRouter({
       billingEnforced,
+      injuryConsentEnforced,
       db: deps.db,
       logger: deps.logger,
       pushEnabled: deps.config.PUSH_ENABLED,

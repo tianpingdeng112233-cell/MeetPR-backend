@@ -169,7 +169,9 @@ function respondWithGateError(res: Response, result: RespondBindRequestResult): 
   }
 }
 
-export function coachBindRequestsRouter(deps: BindRequestsRouterDeps): ExpressRouter {
+export function coachBindRequestsRouter(
+  deps: BindRequestsRouterDeps & { injuryConsentEnforced: boolean },
+): ExpressRouter {
   const router = Router();
 
   router.get(
@@ -181,7 +183,11 @@ export function coachBindRequestsRouter(deps: BindRequestsRouterDeps): ExpressRo
         return;
       }
 
-      const bindRequests = await fetchCoachBindRequestQueue(deps.db, req.user.id);
+      const bindRequests = await fetchCoachBindRequestQueue(
+        deps.db,
+        req.user.id,
+        deps.injuryConsentEnforced,
+      );
       res.status(200).json({ bind_requests: bindRequests });
     }),
   );

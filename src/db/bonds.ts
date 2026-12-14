@@ -71,31 +71,29 @@ export async function hasAcceptedBond(
 }
 
 /**
- * True when the coach may read the student's onboarding profile: accepted/ended bond
- * OR a live (not yet expired) pending bind request — the receive-queue
- * "view full profile" path (spec 005 D16). Read-only check: does not flip
- * stale pendings to expired.
+ * Accepted bonds and live applications allow profile reads (spec 005 D16).
+ * Ended bonds only grant historical access, excluding injuries (spec 126).
  */
-export async function hasOnboardingReadAccess(
+export function onboardingBonds(
   db: DbExecutor,
   coachId: string,
   studentId: string,
-): Promise<boolean> {
-  const row = await db
+  scope: 'profile' | 'injury',
+) {
+  return db
     .selectFrom('bind_requests')
     .select(sql<number>`1`.as('exists'))
     .where('coach_id', '=', coachId)
     .where('student_id', '=', studentId)
     .where((eb) =>
       eb.or([
-        eb('status', 'in', ['accepted', 'ended']),
+        scope === 'profile'
+          ? eb('status', 'in', ['accepted', 'ended'])
+          : eb('status', '=', 'accepted'),
         eb.and([eb('status', '=', 'pending'), eb('expired_at', '>', sql<Date>`now()`)]),
       ]),
     )
-    .limit(1)
-    .executeTakeFirst();
-
-  return row !== undefined;
+    .limit(1);
 }
 
 /** A historical coaching relationship grants reads, never writes. */

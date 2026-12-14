@@ -1,9 +1,11 @@
 import type { Insertable, Kysely, Selectable, Transaction, Updateable } from 'kysely';
 import { sql } from 'kysely';
 
+import { onboardingBonds } from '../db/bonds';
 import type { Database, StudentOnboardingProfilesTable, UserRole } from '../db/types';
 import { localCalendarDate, utcDateOnly } from '../utils/date';
 import { lockBodyWeightUser, upsertBodyWeightRecord } from './body-weights';
+import { coachInjuryFields, injuryConsentStatus } from './injury-consent';
 import { dateOnly, decimal, timestamp } from './serialization';
 
 type DbExecutor = Kysely<Database> | Transaction<Database>;
@@ -329,15 +331,35 @@ export async function completeOnboardingProfile(
 export async function fetchOnboardingProfile(
   db: Kysely<Database>,
   userId: string,
-): Promise<OnboardingProfileResponse | null> {
+  viewer: { coachId: string | null; injuryConsentEnforced: boolean },
+) {
+  // Read the bond and consent in one snapshot. A later application must
+  // never expose injury data withdrawn after this profile was read.
   const row = await db
     .selectFrom('student_onboarding_profiles')
     .selectAll()
+    .select((eb) =>
+      (viewer.coachId !== null && viewer.injuryConsentEnforced
+        ? eb.exists(onboardingBonds(db, viewer.coachId, userId, 'injury'))
+        : eb.lit(false)
+      ).as('has_live_bond'),
+    )
     .where('user_id', '=', userId)
     .executeTakeFirst();
 
   if (!row) return null;
-  return toOnboardingProfile(row, await fetchUploadIds(db, userId));
+  const profile = toOnboardingProfile(row, await fetchUploadIds(db, userId));
+  if (viewer.coachId !== null) {
+    return { ...profile, ...coachInjuryFields(row, viewer.injuryConsentEnforced) };
+  }
+  return {
+    ...profile,
+    injury_consent: {
+      status: injuryConsentStatus(row),
+      granted_at: row.injury_consent_at ? timestamp(row.injury_consent_at) : null,
+      notice_version: row.injury_consent_version,
+    },
+  };
 }
 
 export interface OneRmPatch {
