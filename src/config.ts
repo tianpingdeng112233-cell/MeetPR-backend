@@ -131,6 +131,7 @@ export const ConfigSchema = z
     COACH_SELF_SIGNUP_ENABLED: BooleanEnvSchema.default('false'),
     TRIAL_LEDGER_KEY: z.string().optional(),
     COACH_BILLING_ENFORCED: BooleanEnvSchema.default('false'),
+    INJURY_CONSENT_ENFORCED: BooleanEnvSchema.default('false'),
     COACH_ONBOARDING_ENABLED: BooleanEnvSchema,
     COACH_ONBOARDING_URL: z.string().url().optional(),
     MAIL_LOCALE: z.enum(['en', 'zh']).default('en'),
@@ -390,6 +391,7 @@ export type Config = Omit<
   | 'COACH_SELF_SIGNUP_ENABLED'
   | 'DAY_COMPLETION_V2_ENABLED'
   | 'COACH_BILLING_ENFORCED'
+  | 'INJURY_CONSENT_ENFORCED'
   | 'GOOGLE_CLIENT_IDS'
   | 'EMAIL_SIGNUP_VERIFICATION'
   | 'MAIL_PROVIDER'
@@ -410,6 +412,7 @@ export type Config = Omit<
   COACH_SELF_SIGNUP_ENABLED?: boolean;
   DAY_COMPLETION_V2_ENABLED?: boolean;
   COACH_BILLING_ENFORCED?: boolean;
+  INJURY_CONSENT_ENFORCED?: boolean;
   COACH_PLAN_SHIFT_ENABLED?: ParsedConfig['COACH_PLAN_SHIFT_ENABLED'];
   GOOGLE_CLIENT_IDS?: ParsedConfig['GOOGLE_CLIENT_IDS'];
 };

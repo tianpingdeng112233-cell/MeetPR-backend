@@ -10,7 +10,7 @@ import type {
   CoachReviewReportsTable,
 } from '../services/coach-reviews/types';
 import type { PreferredLocale } from '../i18n/locale';
-import type { ColumnType, Generated } from 'kysely';
+import type { ColumnType, Generated, GeneratedAlways } from 'kysely';
 
 import type { SetRefV1 } from '../domain/set-ref';
 
@@ -198,6 +198,7 @@ export type LoadMode = (typeof LOAD_MODES)[number];
 export type PctAnchor = (typeof PCT_ANCHORS)[number];
 export type TrainingDay = (typeof TRAINING_DAYS)[number];
 export type InjuryArea = (typeof INJURY_AREAS)[number];
+export type InjuryConsentPlatform = 'ios' | 'android';
 export type ReadinessMuscleGroup = (typeof READINESS_MUSCLE_GROUPS)[number];
 export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
 export type AttachmentStatus = (typeof ATTACHMENT_STATUSES)[number];
@@ -210,6 +211,7 @@ export type SignalSeverity = (typeof SIGNAL_SEVERITIES)[number];
 export type SignalStatus = (typeof SIGNAL_STATUSES)[number];
 
 type NullableColumn<T> = ColumnType<T | null, T | null | undefined, T | null>;
+type InsertOnlyColumn<T> = ColumnType<T, T, never>;
 type TimestampColumn = ColumnType<Date, Date | undefined, Date>;
 type NumericColumn = ColumnType<string, string | number | undefined, string | number>;
 type NullableNumericColumn = ColumnType<
@@ -616,6 +618,9 @@ export interface StudentOnboardingProfilesTable {
   muscle_groups_to_strengthen: NullableColumn<MuscleGroup[]>;
   injury_notes: NullableColumn<string>;
   injury_areas: NullableColumn<InjuryArea[]>;
+  injury_consent_at: NullableColumn<Date>;
+  injury_consent_version: NullableColumn<string>;
+  injury_consent_platform: NullableColumn<InjuryConsentPlatform>;
   is_competing: NullableColumn<boolean>;
   competition_date: NullableColumn<string>;
   target_weight_class: NullableColumn<string>;
@@ -623,6 +628,15 @@ export interface StudentOnboardingProfilesTable {
   completed_at: NullableColumn<Date>;
   created_at: TimestampColumn;
   updated_at: TimestampColumn;
+}
+
+export interface InjuryConsentEventsTable {
+  id: GeneratedAlways<string>;
+  user_id: InsertOnlyColumn<string>;
+  action: InsertOnlyColumn<'grant' | 'withdraw' | 'reject'>;
+  notice_version: InsertOnlyColumn<string | null>;
+  platform: InsertOnlyColumn<InjuryConsentPlatform | null>;
+  created_at: GeneratedAlways<Date>;
 }
 
 export interface OnboardingUploadsTable {
@@ -1126,6 +1140,7 @@ export interface Database {
   student_evaluations: StudentEvaluationsTable;
   student_evaluation_versions: StudentEvaluationVersionsTable;
   student_onboarding_profiles: StudentOnboardingProfilesTable;
+  injury_consent_events: InjuryConsentEventsTable;
   meet_results: MeetResultsTable;
   meet_result_attempts: MeetResultAttemptsTable;
   body_weight_records: BodyWeightRecordsTable;

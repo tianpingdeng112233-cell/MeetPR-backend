@@ -2,7 +2,7 @@ import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
 
-import { hasAcceptedBond, hasOnboardingReadAccess } from '../db/bonds';
+import { hasAcceptedBond, onboardingBonds } from '../db/bonds';
 import type { Database } from '../db/types';
 import {
   BENCH_GRIPS,
@@ -15,6 +15,7 @@ import {
   TRAINING_DAYS,
   UNIT_PREFERENCES,
 } from '../db/types';
+import { clearInjuryConsent, grantInjuryConsent } from '../handlers/injury-consent';
 import {
   completeOnboardingProfile,
   fetchOnboardingProfile,
@@ -62,6 +63,15 @@ const ScaleSchema = z.number().int().min(1).max(5);
 function uniqueItems(values: readonly string[]): boolean {
   return new Set(values).size === values.length;
 }
+
+const InjuryConsentBodySchema = z
+  .object({
+    notice_version: z.string().trim().min(1).max(100),
+    platform: z.enum(['ios', 'android']),
+  })
+  .strict();
+
+const ClearConsentQuerySchema = z.object({ reason: z.enum(['withdraw', 'reject']) }).strict();
 
 const OnboardingBodySchema = z
   .object({
@@ -139,8 +149,46 @@ export const OneRmBodySchema = z
     'At least one of squat_1rm_kg / bench_1rm_kg / deadlift_1rm_kg is required',
   );
 
-export function studentOnboardingRouter(deps: OnboardingRouterDeps): ExpressRouter {
+export function studentOnboardingRouter(
+  deps: OnboardingRouterDeps & { injuryConsentEnforced: boolean },
+): ExpressRouter {
   const router = Router();
+
+  router.put(
+    '/me/injury-consent',
+    requireRole('coached_student', 'self_train_student'),
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const body = InjuryConsentBodySchema.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json(validationEnvelope(body.error));
+        return;
+      }
+      await grantInjuryConsent(deps.db, req.user.id, body.data);
+      res.status(204).end();
+    }),
+  );
+
+  router.delete(
+    '/me/injury-consent',
+    requireRole('coached_student', 'self_train_student'),
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const query = ClearConsentQuerySchema.safeParse(req.query);
+      if (!query.success) {
+        res.status(400).json(validationEnvelope(query.error));
+        return;
+      }
+      await clearInjuryConsent(deps.db, req.user.id, query.data.reason);
+      res.status(204).end();
+    }),
+  );
 
   router.put(
     '/me/onboarding',
@@ -217,14 +265,22 @@ export function studentOnboardingRouter(deps: OnboardingRouterDeps): ExpressRout
           res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
           return;
         }
-        const allowed = await hasOnboardingReadAccess(deps.db, req.user.id, params.data.id);
+        const allowed = await onboardingBonds(
+          deps.db,
+          req.user.id,
+          params.data.id,
+          'profile',
+        ).executeTakeFirst();
         if (!allowed) {
           res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
           return;
         }
       }
 
-      const profile = await fetchOnboardingProfile(deps.db, params.data.id);
+      const profile = await fetchOnboardingProfile(deps.db, params.data.id, {
+        coachId: isSelf ? null : req.user.id,
+        injuryConsentEnforced: deps.injuryConsentEnforced,
+      });
       if (!profile) {
         res.status(404).json({ error: 'ONBOARDING_NOT_FOUND' });
         return;

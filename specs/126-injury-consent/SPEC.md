@@ -1,6 +1,6 @@
 # 126 — 伤病信息单独同意（伤病授权）
 
-- **状态**：Ready
+- **状态**：InProgress
 - **PR**：后端 / iOS / 安卓各一个（填入链接）
 - **来源**：grill 记录 `~/Projects/scratch/2026-12-12-injury-consent-grill.md`（12/12 共识经 David「确认」，12/14 屏幕稿通过，可交互稿「定稿」）
 - **定稿参照物**：同目录 `approved-prototype.html`（单文件，浏览器直接打开，顶部切三个场景；Codex 以它为准，不以外链为准）
