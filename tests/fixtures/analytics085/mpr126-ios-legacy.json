@@ -1,0 +1,85 @@
+{
+  "app_version": "1.0",
+  "build": "50",
+  "platform": "ios",
+  "events": [
+    {
+      "name": "bind_coach_action",
+      "schema_version": 1,
+      "event_id": "68BA9331-3649-403D-89B9-334A9CEBFEFD",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "stage": "submitted" },
+      "seq": 11
+    },
+    {
+      "name": "onboarding_step",
+      "schema_version": 1,
+      "event_id": "10F01057-4268-475D-B321-09CD128967FC",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "step_name": "basics", "step_index": 1 },
+      "seq": 12
+    },
+    {
+      "name": "onboarding_complete",
+      "schema_version": 1,
+      "event_id": "1374A32F-AE0D-4B34-89A6-493F72C32AEC",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "n_steps_filled": 4, "used_draft_resume": false },
+      "seq": 13
+    },
+    {
+      "name": "flow_cancel",
+      "schema_version": 1,
+      "event_id": "23582C57-5380-408F-9EFE-5AA1B70855AF",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "flow": "bind", "from_screen": "bind_enter_code" },
+      "seq": 14
+    },
+    {
+      "name": "workout_log_start",
+      "schema_version": 1,
+      "event_id": "2217C679-4BEB-4B26-8773-A5A7C96B0762",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "source": "training" },
+      "seq": 15
+    },
+    {
+      "name": "set_logged",
+      "schema_version": 1,
+      "event_id": "C88F8B98-66A4-43FD-A903-2426E2E20000",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": {
+        "outcome": "completed",
+        "has_video": false,
+        "set_index": 1,
+        "exercise_id": "84372ab8-fe66-41cb-b572-b3078c5011b9"
+      },
+      "seq": 16
+    },
+    {
+      "name": "workout_log_save",
+      "schema_version": 1,
+      "event_id": "B78B5F6E-F7D7-4E59-81E7-5C6033FE5416",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "n_sets": 5, "duration_ms": 365000 },
+      "seq": 17
+    },
+    {
+      "name": "progress_viewed",
+      "schema_version": 1,
+      "event_id": "AFB38DB5-60DA-4C60-986C-7FD216FCE4D7",
+      "ts_client": "2026-12-14T07:31:17Z",
+      "session_id": "D158CAB5-FB68-4ED8-B1F5-D8E34B6C4095",
+      "props": { "tab": "intensity" },
+      "seq": 18
+    }
+  ],
+  "anon_id": "2FEF4919-B235-4C41-8394-AC4830A5336C"
+}

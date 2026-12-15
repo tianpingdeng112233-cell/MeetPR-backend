@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { studentProps, coachProps } from './operations';
 import { EVENT_PLATFORMS } from '../../db/types';
 
 // Enum value sets (SPEC §8.1). The single source of truth is the iOS 043 Swift
@@ -40,6 +41,9 @@ const FIELDS = [
   'experience',
 ] as const;
 const STEP_NAMES = [
+  'basics',
+  'background',
+  'supplement',
   'goal',
   'experience',
   'lifts',
@@ -67,9 +71,12 @@ function ev<N extends string, T extends z.ZodRawShape>(name: N, props: z.ZodObje
     .object({
       event_id: uuid,
       session_id: uuid,
-      seq: nonNegInt,
-      schema_version: z.number().int().positive().default(1),
-      ts_client: z.string().datetime({ offset: true }),
+      seq: nonNegInt.max(2147483647),
+      schema_version: z.number().int().positive().max(32767).default(1),
+      ts_client: z
+        .string()
+        .datetime({ offset: true })
+        .refine((value) => Number.isFinite(Date.parse(value))),
       name: z.literal(name),
       props: props.strict(),
     })
@@ -78,7 +85,19 @@ function ev<N extends string, T extends z.ZodRawShape>(name: N, props: z.ZodObje
 
 // name enum allowlist + per-event strict props (SPEC §8). props are ids/int/bool/
 // enum ONLY — never free text or measured values.
+const publicNames = [
+  'coach_application_submitted',
+  'coach_application_approved',
+  'coach_password_set',
+  'invite_landing_open',
+  'install_clicked',
+];
+export function isPublicEvent(name: string) {
+  return publicNames.includes(name);
+}
 const EventByNameSchema = z.discriminatedUnion('name', [
+  ev('student_action', z.object({})).extend({ schema_version: z.literal(2), props: studentProps }),
+  ev('coach_action', z.object({})).extend({ schema_version: z.literal(2), props: coachProps }),
   ev('coach_application_submitted', z.object({})),
   ev('coach_application_approved', z.object({})),
   ev('coach_password_set', z.object({})),
@@ -91,7 +110,7 @@ const EventByNameSchema = z.discriminatedUnion('name', [
   ev('screen_view', z.object({ screen: z.enum(SCREENS) })),
   ev(
     'workout_log_start',
-    z.object({ plan_id: uuid.optional(), source: z.enum(['dashboard', 'calendar']) }),
+    z.object({ plan_id: uuid.optional(), source: z.enum(['dashboard', 'calendar', 'training']) }),
   ),
   ev(
     'set_logged',
@@ -120,7 +139,7 @@ const EventByNameSchema = z.discriminatedUnion('name', [
     }),
   ),
   ev('plan_viewed', z.object({ plan_id: uuid })),
-  ev('progress_viewed', z.object({ tab: z.enum(['e1rm', 'volume', 'history']) })),
+  ev('progress_viewed', z.object({ tab: z.enum(['e1rm', 'volume', 'history', 'intensity']) })),
   ev('coach_open_student', z.object({ student_id: uuid })),
   ev('coach_feedback_sent', z.object({ student_id: uuid, kind: z.enum(['text', 'video']) })),
   ev('coach_plan_assigned', z.object({ student_id: uuid })),
@@ -166,6 +185,11 @@ const EventByNameSchema = z.discriminatedUnion('name', [
     }),
   ),
 ]);
+
+export function knownEventName(raw: unknown): string {
+  const name = (raw as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && EventByNameSchema.optionsMap.has(name) ? name : 'unknown';
+}
 
 export const EventSchema = EventByNameSchema.superRefine((event, ctx) => {
   if (event.name !== 'notification_permission_action') return;
@@ -222,6 +246,9 @@ export const FeedbackSchema = z
       .refine((s) => !hasControlChars(s), 'no control chars'),
     app_version: z.string().max(64).optional(),
     build: z.string().max(64).optional(),
-    ts_client: z.string().datetime({ offset: true }),
+    ts_client: z
+      .string()
+      .datetime({ offset: true })
+      .refine((value) => Number.isFinite(Date.parse(value))),
   })
   .strict();

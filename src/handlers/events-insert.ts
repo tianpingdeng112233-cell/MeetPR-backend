@@ -11,22 +11,26 @@ import type { AnalyticsFeedbackTable, Database, EventsTable } from '../db/types'
 export async function insertEvents(
   db: Kysely<Database>,
   rows: Insertable<EventsTable>[],
-): Promise<void> {
-  await db
+): Promise<string[]> {
+  const inserted = await db
     .insertInto('events')
     .values(rows)
     .onConflict((oc) => oc.column('event_id').doNothing())
+    .returning('event_id')
     .execute();
+  return inserted.map((row) => row.event_id);
 }
 
 /** §4b free-text path — same idempotency + await-before-respond contract. */
 export async function insertFeedback(
   db: Kysely<Database>,
   row: Insertable<AnalyticsFeedbackTable>,
-): Promise<void> {
-  await db
+): Promise<number> {
+  const rows = await db
     .insertInto('analytics_feedback')
     .values(row)
     .onConflict((oc) => oc.column('event_id').doNothing())
+    .returning('event_id')
     .execute();
+  return rows.length;
 }

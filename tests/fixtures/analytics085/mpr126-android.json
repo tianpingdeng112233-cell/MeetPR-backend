@@ -1,0 +1,237 @@
+{
+  "anon_id": "e9a11fb4-caee-4ce2-9a47-21623277a1a1",
+  "app_version": "1.0",
+  "build": "126",
+  "platform": "android",
+  "events": [
+    {
+      "event_id": "8690bcf2-6260-4717-8816-b27eca095b2e",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 0,
+      "name": "bind_coach_action",
+      "props": { "stage": "submitted" },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "c01c4d7b-8e4d-4c76-a578-fe6dbc989cfc",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 1,
+      "name": "onboarding_step",
+      "props": { "step_index": 1, "step_name": "basics" },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "212c61fa-269f-4412-ba62-618828fb0c3e",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 2,
+      "name": "onboarding_complete",
+      "props": { "n_steps_filled": 4, "used_draft_resume": false },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "e763c6bf-afcb-4df2-9a94-2833b6e8dd61",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 3,
+      "name": "flow_cancel",
+      "props": { "flow": "onboarding", "from_screen": "onboarding_wizard" },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "6d5beaec-4c62-439d-8888-f197bb3109c3",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 4,
+      "name": "workout_log_start",
+      "props": { "source": "training" },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "eb6b47ce-9131-4303-86bd-96d924ed0599",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 5,
+      "name": "set_logged",
+      "props": {
+        "exercise_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "set_index": 0,
+        "has_video": true,
+        "outcome": "completed"
+      },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "6cbe4472-83ea-48d9-bd89-6354a713224a",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 6,
+      "name": "workout_log_save",
+      "props": { "n_sets": 1, "duration_ms": 157 },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "01911c08-0f87-46df-bf04-73e46c13595c",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 7,
+      "name": "progress_viewed",
+      "props": { "tab": "intensity" },
+      "schema_version": 1,
+      "ts_client": "2026-12-14T07:30:12.089Z"
+    },
+    {
+      "event_id": "217adc0f-7a76-4e15-bc37-d999e155ea02",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 8,
+      "name": "student_action",
+      "props": {
+        "action": "message",
+        "stage": "coverage",
+        "kind": "share",
+        "visit_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "coverage": "partial",
+        "total": 2,
+        "visible": 1
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.090Z"
+    },
+    {
+      "event_id": "77bb06a2-fccb-431c-9fc9-2ca1ad874db8",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 9,
+      "name": "student_action",
+      "props": {
+        "action": "timer",
+        "operation_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "stage": "start",
+        "kind": "main",
+        "preset_sec": 180,
+        "start_sec": 210
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.090Z"
+    },
+    {
+      "event_id": "b9d7330e-180e-4a77-8568-30409add8cb7",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 10,
+      "name": "student_action",
+      "props": { "action": "camera", "stage": "ready", "duration_ms": 104 },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.090Z"
+    },
+    {
+      "event_id": "3b3ab78d-8d15-461e-ab13-fb18127d997e",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 11,
+      "name": "student_action",
+      "props": {
+        "action": "trim",
+        "stage": "confirm",
+        "source": "album",
+        "edge": "start",
+        "count": 2,
+        "is_reverted": true,
+        "removed": "none"
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.090Z"
+    },
+    {
+      "event_id": "ef081da3-2f53-4adb-b944-7ab47acba257",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 12,
+      "name": "student_action",
+      "props": { "action": "album", "stage": "saved" },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.090Z"
+    },
+    {
+      "event_id": "e01fddfd-63a6-4adf-bc5d-1bf34c4e4bc2",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 13,
+      "name": "student_action",
+      "props": {
+        "action": "delivery",
+        "set_log_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "stage": "confirm",
+        "send_id": "aaaaaaaa-0000-4000-8000-000000000001"
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.091Z"
+    },
+    {
+      "event_id": "155c0c34-b6dd-495a-81bb-23cdbe892fa3",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 14,
+      "name": "student_action",
+      "props": {
+        "action": "feedback",
+        "stage": "opened",
+        "kind": "text",
+        "entry": "replay",
+        "feedback_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "open_id": "aaaaaaaa-0000-4000-8000-000000000001"
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.091Z"
+    },
+    {
+      "event_id": "954df91a-03d7-477d-ac40-199e9167ab6d",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 15,
+      "name": "student_action",
+      "props": {
+        "action": "field_edit",
+        "field": "weight",
+        "source": "coach",
+        "direction": "up",
+        "count": 1,
+        "is_reverted": false
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.091Z"
+    },
+    {
+      "event_id": "c21d6439-0c6b-4b70-a987-8c15194411b0",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 16,
+      "name": "student_action",
+      "props": {
+        "action": "completion",
+        "operation_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "method": "single",
+        "affected": 1
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.091Z"
+    },
+    {
+      "event_id": "293f3fca-a912-4487-ac68-9ec154edcb23",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 17,
+      "name": "student_action",
+      "props": {
+        "action": "set_result",
+        "set_log_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "operation_id": "aaaaaaaa-0000-4000-8000-000000000001",
+        "method": "single",
+        "outcome": "completed"
+      },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.091Z"
+    },
+    {
+      "event_id": "f863f6be-e898-4a7b-ae53-141269be16a4",
+      "session_id": "f6bf34ac-5b77-4866-ac54-dbaabeb54974",
+      "seq": 18,
+      "name": "student_action",
+      "props": { "action": "fill", "direction": "up", "affected": 1, "field": "weight" },
+      "schema_version": 2,
+      "ts_client": "2026-12-14T07:30:12.091Z"
+    }
+  ]
+}

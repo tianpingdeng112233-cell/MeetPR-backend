@@ -372,3 +372,35 @@ it('SPEC 068: refuses a warm-up video before creating an attachment or calling O
   expect(upload.body).toEqual({ error: 'SET_WARMUP_NO_VIDEO' });
   expect(ctx.oss.calls.initiate).toHaveLength(0);
 });
+
+it('returns the owner’s ready set video even beyond the wall cap without expanding coach access', async () => {
+  const ctx = await makeUploadsContext();
+  const log = await seedSetLog(ctx);
+  const path = '/students/' + ids.trainee + '/sets?scope=all&from=2026-05-15&to=2026-05-16';
+  const get = async (token: string) =>
+    (await request(ctx.app).get(path).set(auth(token))).body as { logs: Record<string, unknown>[] };
+  expect((await get(ctx.traineeToken)).logs[0]).toMatchObject({ id: log, ready_video_id: null });
+  const video = await uploadReadyVideo(ctx, log);
+  const newer = {
+    is_unlinked_explicit: false,
+    set_log_id: null,
+    kind: 'set_video',
+    status: 'ready',
+    owner_id: ids.trainee,
+    content_type: 'video/mp4',
+    part_count: 1,
+    size_bytes: 1234,
+    created_at: new Date('2099-03-01T00:00:00Z'),
+  } as const;
+  await ctx.db
+    .insertInto('attachments')
+    .values([
+      ...Array.from({ length: 100 }, (_, i) => ({ ...newer, oss_key: 'wall-' + String(i) })),
+      { ...newer, oss_key: 'pending', status: 'uploading', set_log_id: log },
+      { ...newer, oss_key: 'elsewhere', owner_id: ids.otherStudent, set_log_id: log },
+      { ...newer, oss_key: 'unlinked', is_unlinked_explicit: true, set_log_id: log },
+    ])
+    .execute();
+  expect((await get(ctx.traineeToken)).logs[0]).toMatchObject({ id: log, ready_video_id: video });
+  expect((await get(ctx.coachToken)).logs[0]).not.toHaveProperty('ready_video_id');
+});

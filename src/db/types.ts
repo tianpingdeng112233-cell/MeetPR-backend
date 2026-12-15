@@ -781,6 +781,7 @@ export interface AttachmentsTable {
     number | null | undefined,
     string | number | null
   >;
+  ready_at: NullableColumn<Date>;
   status: Generated<AttachmentStatus>;
   coach_viewed_at: NullableColumn<Date>;
   created_at: TimestampColumn;

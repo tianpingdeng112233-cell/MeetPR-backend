@@ -386,6 +386,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
     );
 
     CREATE TABLE attachments (
+      ready_at TIMESTAMPTZ,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       kind TEXT NOT NULL,

@@ -28,6 +28,7 @@ type SerializableSetLogRow = Pick<
 >;
 
 export interface SetLogResponse {
+  ready_video_id?: string | null;
   id: string;
   student_id: string;
   plan_exercise_id: string | null;
@@ -105,7 +106,29 @@ export async function fetchOwnSetLogs(
           .orderBy('logged_at', 'desc')
           .execute();
 
-  return rows.map(toSetLog);
+  if (!rows.length) return [];
+
+  // The wall is capped at 100. Resolve the owner's actual date window in one
+  // pass, without signing URLs or issuing one request per set. The coach query
+  // deliberately has no such projection, even for a bonded coach.
+  const videos = await db
+    .selectFrom('attachments as a')
+    .innerJoin('set_logs as s', 's.id', 'a.set_log_id')
+    .select(['s.id as log', 'a.id as video'])
+    .where('s.student_id', '=', studentId)
+    .where('s.logged_date', '>=', from)
+    .where('s.logged_date', '<', to)
+    .where('s.is_warmup', '=', false)
+    .where('a.owner_id', '=', studentId)
+    .where('a.kind', '=', 'set_video')
+    .where('a.status', '=', 'ready')
+    .where('a.is_unlinked_explicit', '=', false)
+    .orderBy('a.created_at', 'desc')
+    .orderBy('a.id', 'desc')
+    .execute();
+  const latest = new Map<string, string>();
+  for (const row of videos) if (!latest.has(row.log)) latest.set(row.log, row.video);
+  return rows.map((row) => ({ ...toSetLog(row), ready_video_id: latest.get(row.id) ?? null }));
 }
 
 export async function fetchCoachSetLogs(

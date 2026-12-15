@@ -1,3 +1,4 @@
+import { sitePath } from './routes/events/site';
 import type { sendOtp } from './services/sms';
 import type { Pool } from 'pg';
 import { createSuspensionCheck, type SuspensionCheck } from './services/account-suspension';
@@ -74,7 +75,7 @@ export function createApp(deps: AppDeps): Express {
     next('router');
   };
   requestMiddleware
-    .route(contactRequestsPath)
+    .route([contactRequestsPath, sitePath])
     .post(contactRequestsCors, skipDefaults)
     .options(contactRequestsCors, skipDefaults);
   requestMiddleware.use(

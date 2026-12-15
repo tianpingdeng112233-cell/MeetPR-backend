@@ -96,7 +96,12 @@ export async function markAttachmentReady(
 ): Promise<AttachmentRow | undefined> {
   return db
     .updateTable('attachments')
-    .set({ status: 'ready', actual_size_bytes: actualSizeBytes, updated_at: sql<Date>`now()` })
+    .set({
+      status: 'ready',
+      ready_at: sql<Date>`coalesce(ready_at,now())`,
+      actual_size_bytes: actualSizeBytes,
+      updated_at: sql<Date>`now()`,
+    })
     .where('id', '=', attachmentId)
     .where('status', '=', 'completing')
     .returningAll()
