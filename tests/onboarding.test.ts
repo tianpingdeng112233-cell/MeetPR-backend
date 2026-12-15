@@ -1,7 +1,9 @@
-import request from 'supertest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import pino from 'pino';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { auth, ids, makeContext, type TestContext } from './helpers/bindEval';
+import { createApp } from '../src/app';
+import { auth, config, ids, makeContext, type TestContext } from './helpers/bindEval';
+import { supertestApp as request } from './helpers/supertest';
 
 const fullProfile = {
   unit_preference: 'kg',
@@ -58,6 +60,388 @@ const relaxedFields = {
 async function putOnboarding(ctx: TestContext, token: string, body: Record<string, unknown>) {
   return request(ctx.app).put('/students/me/onboarding').set(auth(token)).send(body);
 }
+
+const injury = { injury_areas: fullProfile.injury_areas, injury_notes: fullProfile.injury_notes };
+const profilePath = `/students/${ids.boundStudent}/onboarding`;
+const consentPath = '/students/me/injury-consent';
+const hiddenInjury = { injury_areas: [], injury_notes: null };
+
+describe('injury consent', () => {
+  const grant = { notice_version: 'v2.2', platform: 'ios' };
+
+  it.each([true, false])(
+    'keeps the historical profile readable by an ended coach when enforced=%s',
+    async (enforced) => {
+      const ctx = await makeContext(undefined, { INJURY_CONSENT_ENFORCED: enforced });
+      const api = request(ctx.app);
+      const coach = auth(ctx.coachToken);
+      const student = auth(ctx.boundStudentToken);
+      await api.put(consentPath).set(student).send(grant).expect(204);
+      await api.put('/students/me/onboarding').set(student).send({ training_years: 3 }).expect(200);
+      await api.post(`/coach/students/${ids.boundStudent}/unbind`).set(coach).expect(200);
+      await api.put('/students/me/onboarding').set(student).send(injury).expect(200);
+      const history = await api.get(profilePath).set(coach).expect(200);
+      expect(history.body).toMatchObject({
+        training_years: 3,
+        ...(enforced ? hiddenInjury : injury),
+      });
+    },
+  );
+
+  async function formerCoachWithInvite() {
+    const ctx = await makeContext(undefined, { INJURY_CONSENT_ENFORCED: true });
+    const api = request(ctx.app);
+    const coach = auth(ctx.coachToken);
+    const student = auth(ctx.boundStudentToken);
+    await api.put(consentPath).set(student).send(grant).expect(204);
+    await api.put('/students/me/onboarding').set(student).send(injury).expect(200);
+    await api.post(`/coach/students/${ids.boundStudent}/unbind`).set(coach).expect(200);
+    const invite = await api
+      .post('/coach/invite-codes')
+      .set(coach)
+      .send({ type: 'personal_permanent' })
+      .expect(201);
+    const apply = () =>
+      api
+        .post('/bind-requests')
+        .set(student)
+        .send({ code: invite.body.code, display_name: '张三' })
+        .expect(201);
+    return { ctx, api, coach, student, apply };
+  }
+
+  it('restores injury access only while a new application to the former coach is live', async () => {
+    const { ctx, api, coach, apply } = await formerCoachWithInvite();
+    const application = await apply();
+    expect((await api.get(profilePath).set(coach).expect(200)).body).toMatchObject(injury);
+    await ctx.db
+      .updateTable('bind_requests')
+      .set({ expired_at: new Date(0) })
+      .where('id', '=', application.body.id)
+      .execute();
+    expect((await api.get(profilePath).set(coach).expect(200)).body).toMatchObject(hiddenInjury);
+    expect((await api.get('/coach/bind-requests').set(coach).expect(200)).body).toStrictEqual({
+      bind_requests: [],
+    });
+  });
+
+  it('never combines withdrawn injury data with a later application during a coach read', async () => {
+    const { ctx, api, coach, student, apply } = await formerCoachWithInvite();
+    // Interleave the student requests once the database has materialized the old profile.
+    let reapplied = false;
+    const db = ctx.db.withPlugin({
+      transformQuery: ({ node }) => node,
+      async transformResult({ result }) {
+        if (!reapplied && result.rows[0]?.injury_notes === injury.injury_notes) {
+          await api.delete(`${consentPath}?reason=withdraw`).set(student).expect(204);
+          await apply();
+          reapplied = true;
+        }
+        return result;
+      },
+    });
+    const reader = createApp({
+      config: { ...config, INJURY_CONSENT_ENFORCED: true },
+      db,
+      logger: pino({ level: 'silent' }),
+    });
+    const history = await request(reader).get(profilePath).set(coach).expect(200);
+    expect(reapplied).toBe(true);
+    expect(history.body).toMatchObject(hiddenInjury);
+  });
+
+  it('restricts writes to the student and validates the notice, platform and reason', async () => {
+    const ctx = await makeContext();
+    const coach = auth(ctx.coachToken);
+    const student = auth(ctx.selfTrainStudentToken);
+    await request(ctx.app).put(consentPath).set(coach).send(grant).expect(403);
+    await request(ctx.app).delete(`${consentPath}?reason=reject`).set(coach).expect(403);
+    for (const body of [
+      { ...grant, user_id: ids.boundStudent },
+      { ...grant, platform: 'web' },
+      { ...grant, notice_version: ' ' },
+    ]) {
+      await request(ctx.app).put(consentPath).set(student).send(body).expect(400);
+    }
+    const forged = await putOnboarding(ctx, ctx.selfTrainStudentToken, {
+      injury_consent_at: new Date(),
+    });
+    expect(forged.status).toBe(400);
+    await request(ctx.app).put(consentPath).set(student).send(grant).expect(204);
+    await request(ctx.app).delete(consentPath).set(student).expect(400);
+    await request(ctx.app).delete(`${consentPath}?reason=unknown`).set(student).expect(400);
+    await request(ctx.app).delete(`${consentPath}?reason=withdraw`).set(student).expect(204);
+    const events = await ctx.db.selectFrom('injury_consent_events').selectAll().execute();
+    expect(events).toHaveLength(2);
+    expect(events).toContainEqual(
+      expect.objectContaining({ user_id: ids.selfTrainStudent, action: 'withdraw' }),
+    );
+  });
+
+  it.each(['withdraw', 'reject'])(
+    'clears injury data and appends one %s event even on retry',
+    async (reason) => {
+      const ctx = await makeContext(undefined, { INJURY_CONSENT_ENFORCED: true });
+      const student = auth(ctx.boundStudentToken);
+      const clear = () =>
+        request(ctx.app).delete(`${consentPath}?reason=${reason}`).set(student).expect(204);
+      await clear();
+      await putOnboarding(ctx, ctx.boundStudentToken, { ...injury, training_years: 3 });
+      if (reason === 'withdraw') {
+        await request(ctx.app).put(consentPath).set(student).send(grant).expect(204);
+      }
+      await clear();
+      await clear();
+      const self = await request(ctx.app).get(profilePath).set(student).expect(200);
+      expect(self.body).toMatchObject({
+        ...hiddenInjury,
+        training_years: 3,
+        injury_consent: { status: 'none', granted_at: null, notice_version: null },
+      });
+      const coach = await request(ctx.app).get(profilePath).set(auth(ctx.coachToken)).expect(200);
+      expect(coach.body).toMatchObject(hiddenInjury);
+      const row = await ctx.db
+        .selectFrom('student_onboarding_profiles')
+        .selectAll()
+        .where('user_id', '=', ids.boundStudent)
+        .executeTakeFirstOrThrow();
+      expect(row).toMatchObject({
+        ...hiddenInjury,
+        injury_consent_at: null,
+        injury_consent_version: null,
+        injury_consent_platform: null,
+      });
+      const events = await ctx.db
+        .selectFrom('injury_consent_events')
+        .select(['action', 'notice_version', 'platform'])
+        .where('user_id', '=', ids.boundStudent)
+        .execute();
+      expect(events).toHaveLength(reason === 'withdraw' ? 2 : 1);
+      expect(events).toContainEqual(
+        reason === 'withdraw'
+          ? { action: 'withdraw', ...grant }
+          : { action: 'reject', notice_version: null, platform: null },
+      );
+      await request(ctx.app).put(consentPath).set(student).send(grant).expect(204);
+      const restored = await request(ctx.app).get(profilePath).set(student).expect(200);
+      expect(restored.body).toMatchObject({
+        ...hiddenInjury,
+        injury_consent: { status: 'granted' },
+      });
+      const newInjury = { injury_areas: ['knee'], injury_notes: '右膝不适' };
+      const saved = await putOnboarding(ctx, ctx.boundStudentToken, newInjury);
+      expect(saved.status).toBe(200);
+      const readBack = await request(ctx.app)
+        .get(profilePath)
+        .set(auth(ctx.coachToken))
+        .expect(200);
+      expect(readBack.body).toMatchObject(newInjury);
+    },
+  );
+
+  it.each(['missing', 'none', 'pending', 'granted'])(
+    'preserves both complete legacy coach responses for %s when enforcement is off',
+    async (state) => {
+      const now = '2026-12-14T10:00:00.000Z';
+      const expires = '2026-12-21T10:00:00.000Z';
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date(now) });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const ctx = await makeContext(undefined, { INJURY_CONSENT_ENFORCED: false });
+      const api = request(ctx.app);
+      const student = auth(ctx.boundStudentToken);
+      const requestId = '80000000-0000-4000-8000-000000000002';
+      await ctx.db
+        .insertInto('bind_requests')
+        .values({
+          id: requestId,
+          coach_id: ids.otherCoach,
+          student_id: ids.boundStudent,
+          status: 'pending',
+          submitted_at: new Date(now),
+          expired_at: new Date(expires),
+        })
+        .execute();
+      const hasInjury = state === 'pending' || state === 'granted';
+      if (state !== 'missing') {
+        await api
+          .put('/students/me/onboarding')
+          .set(student)
+          .send({ training_years: 3, ...(hasInjury ? injury : {}) })
+          .expect(200);
+      }
+      if (state === 'granted') await api.put(consentPath).set(student).send(grant).expect(204);
+
+      const shared = {
+        gender: null,
+        birth_date: null,
+        height_cm: null,
+        weight_kg: null,
+        training_years: state === 'missing' ? null : 3,
+        squat_1rm_kg: null,
+        bench_1rm_kg: null,
+        deadlift_1rm_kg: null,
+        squat_stance: null,
+        deadlift_style: null,
+        bench_grip: null,
+        training_days: null,
+        injury_notes: hasInjury ? injury.injury_notes : null,
+        injury_areas: hasInjury ? injury.injury_areas : null,
+        muscle_groups_to_strengthen: null,
+        gym_tier: null,
+        is_competing: null,
+        competition_date: null,
+        target_weight_class: null,
+        note_to_coach: null,
+      };
+      const detail = await api
+        .get(profilePath)
+        .set(auth(ctx.coachToken))
+        .expect(state === 'missing' ? 404 : 200);
+      expect(detail.body).toStrictEqual(
+        state === 'missing'
+          ? { error: 'ONBOARDING_NOT_FOUND' }
+          : {
+              ...shared,
+              user_id: ids.boundStudent,
+              unit_preference: null,
+              equipment_overrides: null,
+              daily_life_intensity: null,
+              life_stress: null,
+              recovery_speed: null,
+              sleep_hours: null,
+              completed_at: null,
+              created_at: now,
+              updated_at: now,
+              upload_attachment_ids: [],
+            },
+      );
+      const queue = await api
+        .get('/coach/bind-requests')
+        .set(auth(ctx.otherCoachToken))
+        .expect(200);
+      expect(queue.body).toStrictEqual({
+        bind_requests: [
+          {
+            id: requestId,
+            student_id: ids.boundStudent,
+            display_name: 'Bound Student',
+            previously_ended_at: null,
+            masked_phone: '138****5004',
+            invite_code: null,
+            submitted_at: now,
+            expired_at: expires,
+            onboarding: { ...shared, completed: false, upload_count: 0 },
+          },
+        ],
+      });
+    },
+  );
+
+  it.each([true, false])('filters binding summaries when enforced=%s', async (enforced) => {
+    const ctx = await makeContext(undefined, { INJURY_CONSENT_ENFORCED: enforced });
+    const coach = auth(ctx.coachToken);
+    const student = auth(ctx.freeStudentToken);
+    const code = await request(ctx.app)
+      .post('/coach/invite-codes')
+      .set(coach)
+      .send({ type: 'personal_permanent' });
+    await request(ctx.app)
+      .post('/bind-requests')
+      .set(student)
+      .send({ code: code.body.code, display_name: '张三' });
+    const queue = async (): Promise<unknown> => {
+      const result = await request(ctx.app).get('/coach/bind-requests').set(coach).expect(200);
+      return result.body.bind_requests[0].onboarding;
+    };
+    expect
+      .soft(await queue())
+      .toMatchObject({ injury_areas: enforced ? [] : null, injury_notes: null });
+    await putOnboarding(ctx, ctx.freeStudentToken, injury);
+    expect(await queue()).toMatchObject(enforced ? hiddenInjury : injury);
+    const detail = await request(ctx.app)
+      .get(`/students/${ids.freeStudent}/onboarding`)
+      .set(coach)
+      .expect(200);
+    expect(detail.body).toMatchObject(enforced ? hiddenInjury : injury);
+    await request(ctx.app)
+      .put(consentPath)
+      .set(student)
+      .send({ ...grant, platform: 'android' })
+      .expect(204);
+    expect(await queue()).toMatchObject(injury);
+  });
+
+  it.each([true, false])(
+    'filters the bound coach profile only when enforced=%s',
+    async (enforced) => {
+      const ctx = await makeContext(undefined, { INJURY_CONSENT_ENFORCED: enforced });
+      const coachRead = () =>
+        request(ctx.app).get(profilePath).set(auth(ctx.coachToken)).expect(200);
+      const saved = await putOnboarding(ctx, ctx.boundStudentToken, {
+        ...injury,
+        training_years: 2,
+      });
+      expect(saved.status).toBe(200);
+      const pending = await coachRead();
+      expect(pending.body).toMatchObject({
+        training_years: 2,
+        ...(enforced ? hiddenInjury : injury),
+      });
+      expect(pending.body).not.toHaveProperty('injury_consent');
+      await putOnboarding(ctx, ctx.boundStudentToken, { injury_areas: null, injury_notes: null });
+      expect((await coachRead()).body.injury_areas).toEqual(enforced ? [] : null);
+      await putOnboarding(ctx, ctx.boundStudentToken, injury);
+      await request(ctx.app)
+        .put(consentPath)
+        .set(auth(ctx.boundStudentToken))
+        .send(grant)
+        .expect(204);
+      expect((await coachRead()).body).toMatchObject(injury);
+    },
+  );
+
+  it('grants before the first onboarding save and keeps the original grant on retries', async () => {
+    const ctx = await makeContext();
+    const student = auth(ctx.boundStudentToken);
+    await request(ctx.app).put(consentPath).set(student).send(grant).expect(204);
+    const first = await request(ctx.app).get(profilePath).set(student).expect(200);
+    expect(first.body.injury_consent).toEqual({
+      status: 'granted',
+      granted_at: expect.any(String),
+      notice_version: grant.notice_version,
+    });
+    await putOnboarding(ctx, ctx.boundStudentToken, injury);
+    await request(ctx.app).put(consentPath).set(student).send(grant).expect(204);
+    const again = await request(ctx.app).get(profilePath).set(student).expect(200);
+    expect(again.body).toMatchObject({ ...injury, injury_consent: first.body.injury_consent });
+    const events = await ctx.db.selectFrom('injury_consent_events').selectAll().execute();
+    expect(events).toMatchObject([{ user_id: ids.boundStudent, action: 'grant', ...grant }]);
+  });
+
+  it('accepts legacy saves and shows the student pending for either injury field alone', async () => {
+    const ctx = await makeContext(undefined, { INJURY_CONSENT_ENFORCED: true });
+    const student = auth(ctx.boundStudentToken);
+    for (const { status, ...fields } of [
+      { status: 'none', injury_areas: [], injury_notes: null },
+      { status: 'pending', injury_areas: ['knee'], injury_notes: null },
+      { status: 'pending', injury_areas: null, injury_notes: '肩' },
+    ]) {
+      const saved = await putOnboarding(ctx, ctx.boundStudentToken, fields);
+      expect(saved.status).toBe(200);
+      const self = await request(ctx.app).get(profilePath).set(student).expect(200);
+      expect(self.body).toMatchObject({
+        ...fields,
+        injury_consent: {
+          status,
+          granted_at: null,
+          notice_version: null,
+        },
+      });
+    }
+  });
+});
 
 describe('student onboarding profile', () => {
   it('upserts step by step and merges partial submissions', async () => {
