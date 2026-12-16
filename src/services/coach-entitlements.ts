@@ -48,7 +48,7 @@ export function resolveEntitlement(
         : null,
       daysLeft: days < 0 ? days + graceDays : days,
       canPlan: true,
-      canVideo: status !== 'trial',
+      canVideo: true,
       importRule: status === 'trial' ? 'trial_total' : 'per_student_daily',
     };
   }
