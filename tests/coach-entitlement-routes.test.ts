@@ -290,6 +290,13 @@ it.each(['trial', 'expired'])(
       text: 'History',
       video: { poster_url: expect.any(String) },
     });
+    if (status === 'trial') {
+      expect((await ctx.api.get(download).set(ctx.coach)).body.url).toContain('sig=get');
+      await ctx.api
+        .put(adminPath)
+        .set(ctx.admin)
+        .send({ trial_until: '2020-01-31', note: 'expire trial' });
+    }
     const markerBody = { time_ms: 10, note: 'Review' };
     for (const [method, path, body] of [
       ['get', download, {}],
@@ -303,7 +310,7 @@ it.each(['trial', 'expired'])(
       const r = await ctx.api[method](path).set(ctx.coach).send(body);
       expect([r.status, r.body], path).toEqual([
         402,
-        { error: 'ENTITLEMENT_REQUIRED', reason: 'video_requires_vip', status },
+        { error: 'ENTITLEMENT_REQUIRED', reason: 'video_requires_vip', status: 'expired' },
       ]);
     }
     const signs = ctx.oss.calls.signGet.length,
@@ -574,24 +581,18 @@ it.each(activeStatuses)(
     );
 
     const video = await createReadyAttachment(ctx, ctx.traineeToken);
-    const path = '/videos/' + video,
-      locked = status === 'trial';
+    const path = '/videos/' + video;
     const feedback = { student_id: ids.trainee, video_id: video, text: 'review' };
     await ctx.db
       .insertInto('feedback')
       .values({ ...feedback, coach_id: ids.coach })
       .execute();
-    await send('get', '/uploads/' + video + '/url', {}, locked ? 402 : 200);
-    await send('get', path + '/markers', {}, locked ? 402 : 200);
-    const marker = await send('post', path + '/markers', { time_ms: 1 }, locked ? 402 : 201);
-    await send(
-      'delete',
-      path + '/markers/' + (locked ? randomUUID() : marker.id),
-      {},
-      locked ? 402 : 204,
-    );
-    await send('post', path + '/viewed', {}, locked ? 402 : 200);
-    await send('post', '/coach/feedback', feedback, locked ? 402 : 201);
+    await send('get', '/uploads/' + video + '/url', {}, 200);
+    await send('get', path + '/markers', {}, 200);
+    const marker = await send('post', path + '/markers', { time_ms: 1 }, 201);
+    await send('delete', path + '/markers/' + marker.id, {}, 204);
+    await send('post', path + '/viewed', {}, 200);
+    await send('post', '/coach/feedback', feedback, 201);
     await ctx.db
       .updateTable('bind_requests')
       .set({ responded_at: new Date() })
@@ -612,21 +613,16 @@ it.each(activeStatuses)(
           .send({ kind: 'text', body: '[视频]', video_id: chatVideo, client_id: 'matrix' })
       ).status,
     ).toBe(201);
-    await send(
-      'get',
-      '/uploads/' + chatVideo + '/url',
-      {},
-      status === 'off' ? 404 : locked ? 402 : 200,
-    );
+    await send('get', '/uploads/' + chatVideo + '/url', {}, status === 'off' ? 404 : 200);
     const item = (await ctx.api.get(messages).set(ctx.coach)).body.messages[0];
     const wall = (await ctx.api.get('/students/' + ids.trainee + '/videos').set(ctx.coach)).body
       .videos[0];
     const reviewed = (await ctx.api.get('/students/' + ids.trainee + '/feedback').set(ctx.coach))
       .body.items[0].video;
     for (const v of [item, wall, reviewed]) {
-      expect(v.video_locked).toBe(locked ? true : undefined);
-      expect(v.poster_url).toEqual(locked ? null : expect.any(String));
+      expect(v).not.toHaveProperty('video_locked');
+      expect(v.poster_url).toContain('sig=poster');
     }
-    expect(item.video_url).toEqual(locked ? null : expect.any(String));
+    expect(item.video_url).toContain('sig=get');
   },
 );
