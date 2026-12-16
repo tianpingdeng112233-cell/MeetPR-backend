@@ -38,6 +38,7 @@ import {
 import { globalIdentityRouter } from './global';
 
 const MAX_ACTIVE_SESSIONS = 5;
+const MAX_ACTIVE_TEST_SESSIONS = 50;
 const PREVIOUS_JTI_GRACE_SECONDS = 60;
 
 export type AuthConfig = MailConfig &
@@ -157,7 +158,15 @@ async function revokeExcessSessions(trx: Transaction<Database>, userId: string):
     .orderBy('created_at', 'asc')
     .orderBy('id', 'asc')
     .execute();
-  const excessCount = activeSessions.length - MAX_ACTIVE_SESSIONS;
+  if (activeSessions.length <= MAX_ACTIVE_SESSIONS) return;
+
+  const user = await trx
+    .selectFrom('users')
+    .select('is_test')
+    .where('id', '=', userId)
+    .executeTakeFirstOrThrow();
+  const limit = user.is_test ? MAX_ACTIVE_TEST_SESSIONS : MAX_ACTIVE_SESSIONS;
+  const excessCount = activeSessions.length - limit;
   if (excessCount <= 0) return;
 
   await trx
