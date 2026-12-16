@@ -82,6 +82,15 @@ it.each([false, true])('reports billingEnforced=%s for an expired coach', async 
   expect(response.body).toMatchObject({ status: 'expired', billingEnforced: enforced });
 });
 
+it('keeps trialImports null for a trial coach with billing enforced', async () => {
+  const { api, coach, admin } = await setup();
+  await api.put(adminPath).set(admin).send({ trial_until: '2099-12-01', note: 'trial' });
+  expect((await api.get('/coach/entitlement').set(coach)).body).toMatchObject({
+    status: 'trial',
+    trialImports: null,
+  });
+});
+
 it('returns stored entitlement dates and tier even after the grace period ends', async () => {
   const { api, coach, admin } = await setup();
   const read = () => api.get('/coach/entitlement').set(coach);
@@ -125,9 +134,9 @@ it('returns resolved coach status with flag off and audits manual changes under 
   expect(
     (await api.put(adminPath).set(admin).send({ trial_until: '2099-12-01', note: 'trial' })).status,
   ).toBe(200);
-  expect((await api.get('/coach/entitlement').set(coach)).body.trialImports).toEqual({
-    used: 0,
-    limit: 10,
+  expect((await api.get('/coach/entitlement').set(coach)).body).toMatchObject({
+    status: 'trial',
+    trialImports: null,
   });
   expect(
     (

@@ -17,9 +17,8 @@ interface Entitlement {
   daysLeft: number;
   canPlan: boolean;
   canVideo: boolean;
-  importRule: 'trial_total' | 'per_student_daily' | 'blocked';
+  importRule: 'per_student_daily' | 'blocked';
 }
-export const TRIAL_IMPORT_LIMIT = 10;
 const DAY_MS = 86400000;
 
 export function resolveEntitlement(
@@ -49,7 +48,7 @@ export function resolveEntitlement(
       daysLeft: days < 0 ? days + graceDays : days,
       canPlan: true,
       canVideo: true,
-      importRule: status === 'trial' ? 'trial_total' : 'per_student_daily',
+      importRule: 'per_student_daily',
     };
   }
   return {
@@ -94,14 +93,6 @@ export async function boundStudents(db: Kysely<Database>, id: string) {
     .select((eb) => eb.fn.countAll().as('count'))
     .where('coach_id', '=', id)
     .where('status', '=', 'accepted')
-    .executeTakeFirstOrThrow();
-  return Number(row.count);
-}
-export async function importCount(db: Kysely<Database>, coachId: string) {
-  const row = await db
-    .selectFrom('plan_import_runs')
-    .select((eb) => eb.fn.countAll().as('count'))
-    .where('coach_id', '=', coachId)
     .executeTakeFirstOrThrow();
   return Number(row.count);
 }
@@ -159,9 +150,9 @@ export async function changeEntitlement(
 }
 export class EntitlementRequired extends Error {
   constructor(
-    readonly reason: 'expired' | 'video_requires_vip' | 'student_limit' | 'trial_import_limit',
+    readonly reason: 'expired' | 'video_requires_vip' | 'student_limit',
     readonly status: EntitlementStatus,
-    readonly details: { limit?: number; bound?: number; used?: number } = {},
+    readonly details: { limit?: number; bound?: number } = {},
   ) {
     super('ENTITLEMENT_REQUIRED');
   }

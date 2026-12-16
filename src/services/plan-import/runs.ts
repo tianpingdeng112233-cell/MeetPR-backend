@@ -2,12 +2,7 @@ import type { Kysely } from 'kysely';
 import type { Database } from '../../db/types';
 import type { TokenUsage } from './model';
 
-import {
-  currentEntitlement,
-  EntitlementRequired,
-  importCount,
-  TRIAL_IMPORT_LIMIT,
-} from '../coach-entitlements';
+import { currentEntitlement, EntitlementRequired } from '../coach-entitlements';
 
 export const DAILY_LIMIT = 3;
 
@@ -48,19 +43,6 @@ export async function importQuota(
   const rule = state?.importRule ?? 'per_student_daily';
   if (rule === 'blocked')
     return { rule, limit: 0, remaining: 0, error: new EntitlementRequired('expired', 'expired') };
-  if (state && rule === 'trial_total') {
-    const limit = TRIAL_IMPORT_LIMIT;
-    const used = await importCount(db, coachId);
-    return {
-      rule,
-      limit,
-      remaining: Math.max(0, limit - used),
-      error:
-        used >= limit
-          ? new EntitlementRequired('trial_import_limit', state.status, { used, limit })
-          : null,
-    };
-  }
   const limit = enforced ? 5 : DAILY_LIMIT;
   return {
     rule,
