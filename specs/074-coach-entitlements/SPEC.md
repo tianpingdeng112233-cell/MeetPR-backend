@@ -16,14 +16,14 @@
 | VIP | 今天 ≤ VIP 有效期至 | 能 | 能 | 每位学员每天 5 次 | 已绑定人数 < 档位上限 |
 | VIP 宽限 | VIP 有效期至后的第 1–3 天 | 能 | 能 | 每位学员每天 5 次 | 同上 |
 | 老教练免费月 | 今天 ≤ 免费月至 | 能 | 能 | 每位学员每天 5 次 | 已绑定人数 < 50 |
-| 试用 | 今天 ≤ 试用至 | 能 | **不能** | 账号合计 10 次 | 不限 |
+| 试用 | 今天 ≤ 试用至 | 能 | 能 | 账号合计 10 次 | 不限 |
 | 已到期 | 以上都不是 | **不能** | 不能 | 不能 | **不能** |
 
 - 多个条件同时成立时取能力最多的：VIP（含宽限）＞ 免费月 ＞ 试用。
 - 只有付费 VIP 有宽限期（2026-12-05 David 定：只有付费 VIP 有 3 天宽限期，试用、免费月到期后第二天起就是已到期，改掉收费共识第五节「试用结束同样有 3 天宽限」与第八节由此推出的免费月宽限。）
 - 例：VIP 有效期至 12/1，12/2–12/4 是宽限，12/5 起已到期。
 - 「已绑定人数」只数有效绑定（`bind_requests.status='accepted'`），待处理的申请不占名额；申请 7 天不处理自动过期，照旧。
-- 视频规则只有一条：没有有效 VIP（含宽限）或免费月的教练，学员的训练视频、聊天里的视频、视频反馈都看不了也发不了。**学员端一律不动**：照常拍、传、看已发布的计划、训练、记录。试用期和到期期间攒下的视频保留，有权益后能看。
+- 视频规则只有一条：已到期的教练，学员的训练视频、聊天里的视频、视频反馈都看不了也发不了；试用、VIP（含宽限）、免费月都能用。（2026-12-16 David 定：试用期视频全部开放，改掉原先「试用期不能看视频」。视频是核心功能，试用要能走通「学员传视频、教练反馈」的完整闭环；学员端照常上传，锁住也省不下存储。）**学员端一律不动**：照常拍、传、看已发布的计划、训练、记录。到期期间攒下的视频保留，有权益后能看。
 - 被拦住时后端返回一个统一的错误，网页端据此弹收费界面（收费 spec）。
 - 管理员账号不受任何限制。
 
@@ -46,7 +46,7 @@
   - 迁移给现有每位教练插一行全空的 `coach_entitlements`，不改任何存量表的行。
 - **状态计算**：一个纯函数 `resolveEntitlement(row, today, boundStudents)`，输入上海日历的今天，输出 `{status, tier, studentLimit, until, graceUntil, daysLeft, canPlan, canVideo, importRule}`。`status` 取 `vip`|`vip_grace`|`legacy_free`|`trial`|`expired`。一行全空（没有任何权益）算 `expired`。所有拦截只调这一个函数，不各自判断日期。
 - **拦截开关**：新环境变量 `COACH_BILLING_ENFORCED`，默认关。关的时候所有拦截放行、导入限额保持现在的每位学员每天 3 次，行为和今天完全一样；状态照常计算、接口照常返回、试用照常开。开关打开前必须先跑完老教练回填（见「上线」）。
-- **错误**：被拦一律 `402 {error:"ENTITLEMENT_REQUIRED", reason, status}`，reason 取 `expired`（到期后新建、发布、更新、导入、接受）、`video_requires_vip`（试用或到期时的视频）、`student_limit`（到上限点接受，另带 `limit`、`bound`）、`trial_import_limit`（试用 10 次用完，另带 `used`、`limit`）。VIP 和免费月的每天 5 次用完沿用现有 `429 IMPORT_DAILY_LIMIT`，网页端已认识。
+- **错误**：被拦一律 `402 {error:"ENTITLEMENT_REQUIRED", reason, status}`，reason 取 `expired`（到期后新建、发布、更新、导入、接受）、`video_requires_vip`（到期时的视频）、`student_limit`（到上限点接受，另带 `limit`、`bound`）、`trial_import_limit`（试用 10 次用完，另带 `used`、`limit`）。VIP 和免费月的每天 5 次用完沿用现有 `429 IMPORT_DAILY_LIMIT`，网页端已认识。
 - **读接口**：`GET /coach/entitlement`（教练）返回 `{status, tier, studentLimit, boundStudents, until, graceUntil, daysLeft, trialImports:{used, limit}|null}`。收费 spec 的顶栏入口、横幅、「我的 VIP」都读它。
 - **拦在哪些接口**（开关打开时）：
   - 新建、发布、更新计划，要求 `canPlan`：`POST /plans`；`POST /plans/:id/publish`；`PATCH /plans/:id` 里把计划变成已发布的那种（暂停 → 已发布）；对**已发布**计划的所有写（`PATCH /plans/:id`、`POST /plans/:id/days/batch`、`POST /plans/:id/days`、`PATCH|DELETE /plans/days/:dayId`、`POST /plans/days/:dayId/exercises`、`PATCH|DELETE /plans/exercises/:exerciseId`、`POST /plans/exercises/:exerciseId/sets`、`PATCH|DELETE /plans/sets/:setId`、`POST|DELETE /plans/:id/shift` 的教练请求）；`POST /plans/:id/imported-history`。**草稿**上的编辑和 `PUT /plans/:id/pending-revision`（云端暂存）不拦，教练到期后写的东西不丢，续费后能发布。学员发起的请求（如学员自己挪训练日）不拦。
@@ -69,7 +69,7 @@
 - [ ] 开关关：现有全部测试照旧通过；导入仍是每位学员每天 3 次；任何教练的计划、视频、导入、接受都和今天一样。
 - [ ] 开关开，分别用试用、VIP、VIP 宽限、免费月、已到期五种教练账号，逐条打「拦在哪些接口」里的每个接口，结果与状态表一致；被拦时返回体符合约定。
 - [ ] 已到期教练：草稿能改、云端暂存能存；不能新建、发布、更新；续费（人工开通改有效期）后马上能发布刚才的草稿，内容完整。
-- [ ] 试用教练：学员上传视频成功；教练取不到地址，列表里视频条目带 `video_locked:true`、没有签名地址；人工开通成 VIP 后，试用期上传的视频都能看。
+- [ ] 试用教练：学员上传视频成功；教练能取到地址、能打点、能标已看、能发带视频的反馈，列表条目不带 `video_locked`。试用至后第 1 天起（已到期）：教练取不到地址，列表里视频条目带 `video_locked:true`、没有签名地址；人工开通成 VIP 后，试用期上传的视频都能看。
 - [ ] 导入：试用账号跨不同学员合计第 11 次被拒（`trial_import_limit`）；VIP 同一学员当天第 6 次 429、换一位学员能导入、次日恢复。
 - [ ] 接受：入门版已有 10 位时第 11 个申请接受被拒（`student_limit`），申请仍是待处理；解绑一位后能接受；已到期教练接受被拒（`expired`）；试用期接受第 60 位仍能接受。
 - [ ] 学员端不受影响：开关开时，试用和已到期教练的学员照常看计划、训练、记录、上传视频、看历史反馈文字。
