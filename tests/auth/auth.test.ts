@@ -71,6 +71,7 @@ class InMemoryAuthDb {
       implementation: randomUUID,
     });
     this.mem.public.none(fs.readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
+    this.mem.public.none('ALTER TABLE users ADD COLUMN is_test boolean NOT NULL DEFAULT false');
     this.mem.public.none(
       'ALTER TABLE users ADD COLUMN suspended_at timestamptz, ADD COLUMN suspended_by uuid',
     );
@@ -372,6 +373,46 @@ describe('auth endpoints', () => {
     const sessions = db.getSessions(user?.id ?? '');
     expect(sessions.filter((session) => session.revoked_at === null)).toHaveLength(5);
     expect(db.getSessionByCurrentJti(oldestJti)?.revoked_at).toBeInstanceOf(Date);
+  });
+
+  async function loginTestAccount(times: number) {
+    const { app, db } = makeApp();
+    const credentials = { phone: '+8613800000001', password: 'hunter2hunter2' };
+    const { id } = await db
+      .asKysely()
+      .insertInto('users')
+      .values({
+        phone: credentials.phone,
+        password_hash: await bcrypt.hash(credentials.password, 4),
+        role: 'coach',
+        is_test: true,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const jtis: string[] = [];
+    for (let i = 0; i < times; i += 1) {
+      const response = await request(app).post('/auth/login').send(credentials).expect(200);
+      jtis.push(refreshJti(response.body.refreshToken as string));
+    }
+    return { app, db, id, credentials, jtis };
+  }
+
+  it('keeps all six sessions active for a test account', async () => {
+    const { db, id } = await loginTestAccount(6);
+    expect(db.getSessions(id).filter((session) => session.revoked_at === null)).toHaveLength(6);
+  });
+
+  it('revokes only the least recently used session on a test account’s 51st login', async () => {
+    const { app, db, id, credentials, jtis } = await loginTestAccount(50);
+    const leastRecentlyUsed = jtis[1];
+    if (!leastRecentlyUsed) throw new Error('Missing second login session');
+    db.makeSessionOld(leastRecentlyUsed);
+    await request(app).post('/auth/login').send(credentials).expect(200);
+
+    const sessions = db.getSessions(id);
+    expect(sessions.filter((session) => session.revoked_at === null)).toHaveLength(50);
+    expect(db.getSessionByCurrentJti(leastRecentlyUsed)?.revoked_at).toBeInstanceOf(Date);
   });
 
   it('rejects login with a wrong password without revealing phone existence', async () => {
