@@ -11,7 +11,7 @@ const empty = {
 for (const [field, status, limit, video, rule] of [
   ['vip_until', 'vip', 25, true, 'per_student_daily'],
   ['legacy_free_until', 'legacy_free', 50, true, 'per_student_daily'],
-  ['trial_until', 'trial', null, true, 'trial_total'],
+  ['trial_until', 'trial', null, true, 'per_student_daily'],
 ] as const) {
   const graceEnd = status === 'vip' ? '2026-12-04' : null;
   it.each([

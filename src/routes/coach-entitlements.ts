@@ -5,11 +5,9 @@ import type { Database } from '../db/types';
 import { requireRole } from '../middleware/auth';
 import {
   billingDay,
-  TRIAL_IMPORT_LIMIT,
   boundStudents,
   changeEntitlement,
   entitlementRow,
-  importCount,
   lockCoach,
   resolveEntitlement,
 } from '../services/coach-entitlements';
@@ -46,8 +44,11 @@ export function coachEntitlementRouter(
       const id = req.user.id;
       const bound = await boundStudents(db, id);
       const row = await entitlementRow(db, id);
-      const { status, tier, studentLimit, until, graceUntil, daysLeft, importRule } =
-        resolveEntitlement(row, billingDay(), bound);
+      const { status, tier, studentLimit, until, graceUntil, daysLeft } = resolveEntitlement(
+        row,
+        billingDay(),
+        bound,
+      );
       res.json({
         billingEnforced,
         status,
@@ -63,10 +64,7 @@ export function coachEntitlementRouter(
           legacyFreeUntil: row?.legacy_free_until ?? null,
         },
         lastTier: row?.vip_tier ?? null,
-        trialImports:
-          importRule === 'trial_total'
-            ? { used: await importCount(db, id), limit: TRIAL_IMPORT_LIMIT }
-            : null,
+        trialImports: null,
       });
     }),
   );

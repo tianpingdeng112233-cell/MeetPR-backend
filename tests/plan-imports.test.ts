@@ -3429,7 +3429,7 @@ it.each([
   expect(result.body.blocks[0].sheets).toEqual([first, last]);
   expect(result.body.weeks).toEqual(result.body.blocks[0].weeks);
 });
-it('shares ten trial outlines across students, finishes the tenth weeks call, and blocks imports at Shanghai midnight', async () => {
+it('allows more than ten trial outlines across students and blocks imports at trial expiry', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
   const ctx = await enabledContext(
@@ -3446,14 +3446,21 @@ it('shares ten trial outlines across students, finishes the tenth weeks call, an
     .set({ trial_until: '2026-12-01' })
     .where('coach_user_id', '=', ids.coach)
     .execute();
+  const thirdStudent = '10000000-0000-4000-8000-000000000006';
+  await ctx.db
+    .insertInto('users')
+    .values({ id: thirdStudent, role: 'coached_student', password_hash: 'disabled' })
+    .execute();
   await ctx.db
     .insertInto('bind_requests')
-    .values({
-      student_id: ids.otherStudent,
-      coach_id: ids.coach,
-      status: 'accepted',
-      expired_at: new Date(),
-    })
+    .values(
+      [ids.otherStudent, thirdStudent].map((student_id) => ({
+        student_id,
+        coach_id: ids.coach,
+        status: 'accepted' as const,
+        expired_at: new Date(),
+      })),
+    )
     .execute();
   const api = request(ctx.app),
     coach = auth(ctx.coachToken);
@@ -3462,25 +3469,21 @@ it('shares ten trial outlines across students, finishes the tenth weeks call, an
       .post('/coach/plan-imports')
       .set(coach)
       .send({ ...input, trainee_id: id });
-  let last = '';
-  for (let i = 0; i < 10; i++) {
-    const r = await start(i % 2 === 0 ? ids.trainee : ids.otherStudent);
-    expect(r.status).toBe(200);
-    last = String(r.body.import_id);
+  for (let i = 0; i < 5; i++) {
+    expect((await start(ids.trainee)).status).toBe(200);
+    expect((await start(ids.otherStudent)).status).toBe(200);
   }
   const status = () => api.get('/coach/plan-imports/status?trainee_id=' + ids.trainee).set(coach);
-  expect((await status()).body).toMatchObject({ remaining_today: 0, rule: 'trial_total' });
-  const stopped = await start(ids.trainee);
-  expect([stopped.status, stopped.body]).toEqual([
-    402,
-    {
-      error: 'ENTITLEMENT_REQUIRED',
-      status: 'trial',
-      reason: 'trial_import_limit',
-      limit: 10,
-      used: 10,
-    },
-  ]);
+  expect.soft((await status()).body).toMatchObject({
+    daily_limit: 5,
+    remaining_today: 0,
+    rule: 'per_student_daily',
+  });
+  const sixth = await start(ids.trainee);
+  expect.soft([sixth.status, sixth.body.error]).toEqual([429, 'IMPORT_DAILY_LIMIT']);
+  const eleventh = await start(thirdStudent);
+  expect(eleventh.status).toBe(200);
+  const last = String(eleventh.body.import_id);
   const weeks = () =>
     api
       .post('/coach/plan-imports/' + last + '/weeks')
@@ -3498,7 +3501,7 @@ it('shares ten trial outlines across students, finishes the tenth weeks call, an
   expect((await status()).body).toMatchObject({ rule: 'blocked', remaining_today: 0 });
 });
 
-it.each(['vip', 'vip_grace', 'legacy_free'])(
+it.each(['vip', 'vip_grace', 'legacy_free', 'trial'])(
   'allows five %s outlines per student and resets at Shanghai midnight',
   async (status) => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -3523,7 +3526,9 @@ it.each(['vip', 'vip_grace', 'legacy_free'])(
               vip_student_limit: 25,
               vip_until: status === 'vip' ? '2099-12-01' : '2026-11-30',
             }
-          : { legacy_free_until: '2099-12-01' },
+          : status === 'trial'
+            ? { trial_until: '2099-12-01' }
+            : { legacy_free_until: '2099-12-01' },
       )
       .where('coach_user_id', '=', ids.coach)
       .execute();
