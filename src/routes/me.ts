@@ -124,9 +124,8 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
     }),
   );
 
-  // Account deletion (spec 011 §1, Apple 5.1.1(v)). Students only: a coach
-  // deletion would cascade their plans into bonded students — offboarding
-  // semantics live outside this wave.
+  // Account deletion (spec 011 §1, Apple 5.1.1(v)). Students only.
+  // Coach offboarding requires a separate policy for shared records.
   router.delete(
     '/',
     requireRole('coached_student', 'self_train_student'),
@@ -159,8 +158,8 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         }
       }
 
-      // Every users FK is ON DELETE CASCADE (new tables must keep this) — one
-      // statement clears every table. Repeat deletes affect 0 rows, stay 204.
+      // Student-owned rows cascade. Analytics and actor references detach
+      // where the record survives (0106). A repeat delete still returns 204.
       await deps.db.deleteFrom('users').where('id', '=', req.user.id).execute();
       deps.logger.info({ userId: req.user.id, role: req.user.role }, 'account_deleted');
       res.status(204).end();

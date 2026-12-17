@@ -403,7 +403,7 @@ export interface PlanDayCompletionsTable {
 export interface PlanShiftBatchesTable {
   id: string;
   plan_id: string;
-  actor_id: string;
+  actor_id: NullableColumn<string>;
   actor_role: 'coach' | 'coached_student';
   // DATE-as-text in production; pg-mem returns a Date in integration tests.
   anchor_date: ColumnType<string | Date, string, string>;
