@@ -46,7 +46,11 @@ const config: Config = {
   EMAIL_FROM: 'MeetPR <no-reply@example.com>',
 };
 
-function makeContext(configOverride: Partial<Config> = {}, omitGate = false) {
+function makeContext(
+  configOverride: Partial<Config> = {},
+  omitGate = false,
+  logger = pino({ level: 'silent' }),
+) {
   const mem = newDb();
   // pg-mem has no advisory locks; these tests verify serial HTTP behavior only.
   mem.public.registerFunction({
@@ -76,6 +80,7 @@ function makeContext(configOverride: Partial<Config> = {}, omitGate = false) {
   mem.public.none(fs.readFileSync('db/migrations/0065-email-channel.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0066-add-user-timezone.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0072-email-signup-codes.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const db: Kysely<Database> = createDb(new Pool());
   const appConfig = { ...config, ...configOverride };
@@ -83,7 +88,7 @@ function makeContext(configOverride: Partial<Config> = {}, omitGate = false) {
   const app = createApp({
     config: appConfig,
     db,
-    logger: pino({ level: 'silent' }),
+    logger,
   });
   return { app, db };
 }
@@ -410,4 +415,89 @@ describe('signup compatibility and conflicts', () => {
     for (let i = 0; i < 4; i++) expect((await register(app, '000000')).status).toBe(401);
     expect((await register(app, code)).status).toBe(201);
   });
+});
+
+it('correlates email login outcomes with trusted client metadata and safe access logs', async () => {
+  const lines: Record<string, unknown>[] = [];
+  const logger = pino(
+    { level: 'info' },
+    {
+      write: (line) => {
+        lines.push(JSON.parse(line));
+      },
+    },
+  );
+  const { app, db } = makeContext(
+    { TRUST_PROXY: 1, CLIENT_PORT_HEADERS: 'X-Edge-Port' },
+    true,
+    logger,
+  );
+  const signup = await register(app);
+  expect(signup.status).toBe(201);
+  const userId = signup.body.user.id as string;
+  const login = await request(app)
+    .post('/auth/email/login?private=omit-me')
+    .set({
+      Host: 'app.example.test',
+      'X-Forwarded-For': '192.0.2.99, 203.0.113.5',
+      'X-Edge-Port': '54321',
+      'X-Request-Id': 'accepted',
+      'X-App-Platform': 'android',
+      'X-App-Version': '2.1',
+      'User-Agent': 'client',
+    })
+    .send({ email, password });
+  expect(login.status).toBe(200);
+  const failed = await request(app)
+    .post('/auth/email/login')
+    .set('X-Request-Id', 'denied')
+    .send({ email, password: 'unknown-password' });
+  expect(failed.status).toBe(401);
+  await vi.waitFor(async () => {
+    const rows = await db.selectFrom('user_operation_logs').selectAll().execute();
+    expect(rows).toHaveLength(3);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          user_id: userId,
+          dest_path: '/auth/email/register',
+          status_code: 201,
+        }),
+        expect.objectContaining({
+          user_id: userId,
+          role: 'coached_student',
+          request_id: 'accepted',
+          src_ip: '203.0.113.5',
+          src_port: 54321,
+          src_port_source: 'header',
+          dest_host: 'app.example.test',
+          dest_path: '/auth/email/login',
+          http_method: 'POST',
+          op_type: 'POST /auth/email/login',
+          status_code: 200,
+          user_agent: 'client',
+          app_platform: 'android',
+          app_version: '2.1',
+          occurred_at: expect.any(Date),
+        }),
+        expect.objectContaining({
+          user_id: null,
+          role: null,
+          request_id: 'denied',
+          status_code: 401,
+          src_port: 42001,
+          src_port_source: 'proxy',
+        }),
+      ]),
+    );
+    expect(JSON.stringify(rows)).not.toMatch(/omit-me|password|@example/);
+  });
+  expect(lines).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ msg: 'auth_email_login_success', userId, reqId: 'accepted' }),
+      expect.objectContaining({ msg: 'request completed', userId, reqId: 'accepted' }),
+      expect.objectContaining({ msg: 'request completed', reqId: 'denied' }),
+    ]),
+  );
+  expect(JSON.stringify(lines)).not.toContain('omit-me');
 });

@@ -469,7 +469,7 @@ it('keeps filtering with the last word list when refresh fails and retries after
   let reads = 0;
   const ctx = await makeContext(undefined, {
     afterQuery: (query) => {
-      if (query.startsWith('select "word" from "coach_review_words"')) {
+      if (query.startsWith('select "id", "word" from "coach_review_words"')) {
         reads++;
         if (offline) throw new Error('test database offline');
       }
@@ -491,11 +491,20 @@ it('keeps filtering with the last word list when refresh fails and retries after
     clock.mockReturnValue(start + 60000);
     offline = true;
     expect((await post('bad')).body.error).toBe('CONTENT_BLOCKED');
-    expect((await post('ok')).status).toBe(201);
+    const allowed = await post('ok');
+    expect(allowed.status).toBe(201);
     expect(reads).toBe(2);
     offline = false;
     clock.mockReturnValue(start + 65000);
     expect((await post('bad')).status).toBe(201);
+    const events = await ctx.db.selectFrom('content_filter_events').selectAll().execute();
+    expect(events.filter((event) => event.event_type === 'hit')).toHaveLength(2);
+    expect(events.filter((event) => event.event_type === 'filter_unavailable')).toEqual([
+      expect.objectContaining({
+        location: 'feedback',
+        request_id: allowed.headers['x-request-id'],
+      }),
+    ]);
   } finally {
     clock.mockRestore();
   }
@@ -823,7 +832,7 @@ it('replays an existing message while the word list is unavailable', async () =>
   const error = vi.spyOn(logger, 'error');
   let reads = 0;
   const ctx = await setup((query) => {
-    if (query.startsWith('select "word" from "coach_review_words"')) {
+    if (query.startsWith('select "id", "word" from "coach_review_words"')) {
       reads++;
       throw cause;
     }
@@ -859,6 +868,22 @@ it('replays an existing message while the word list is unavailable', async () =>
   expect(history.body.messages).toContainEqual(
     expect.objectContaining({ id: sent.body.message.id, body: 'retry' }),
   );
+  expect(reads).toBe(1);
+  const another = await send(randomUUID());
+  expect(another.status).toBe(201);
+  const events = await ctx.db.selectFrom('content_filter_events').selectAll().execute();
+  expect(events).toHaveLength(2);
+  for (const response of [sent, another]) {
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        user_id: ids.coach,
+        location: 'chat',
+        event_type: 'filter_unavailable',
+        word_id: null,
+        request_id: response.headers['x-request-id'],
+      }),
+    );
+  }
   expect(reads).toBe(1);
   expect(error.mock.calls).toEqual([[{ err: cause }, 'content_filter_words_unavailable']]);
 });

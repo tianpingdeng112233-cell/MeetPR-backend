@@ -853,7 +853,7 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
         !result &&
         body.data.kind === 'text' &&
         !standaloneVideo &&
-        (await deps.contentBlocked(body.data.body));
+        (await deps.contentBlocked(body.data.body, 'chat', req));
       const executeSendAttempt = async (): Promise<SendMessageResult> =>
         db.transaction().execute(async (trx) => {
           const canonical = await resolveCanonicalAcceptedBond(trx, conversation.student_id);

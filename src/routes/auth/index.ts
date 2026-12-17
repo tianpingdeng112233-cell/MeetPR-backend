@@ -336,7 +336,11 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
       }
       const { user, jti } = registration;
       const tokens = signTokenPair(deps.config, user.id, user.role, jti);
-      deps.logger.info({ userId: user.id, role: user.role }, 'auth_register_success');
+      req.auditActor = { id: user.id, role: user.role };
+      deps.logger.info(
+        { reqId: req.id, userId: user.id, role: user.role },
+        'auth_register_success',
+      );
 
       res.status(201).json({ user: toClientUser(user), ...tokens });
     }),
@@ -388,7 +392,11 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
       }
 
       const tokens = signTokenPair(deps.config, login.user.id, login.user.role, login.jti);
-      deps.logger.info({ userId: login.user.id, role: login.user.role }, 'auth_login_success');
+      req.auditActor = { id: login.user.id, role: login.user.role };
+      deps.logger.info(
+        { reqId: req.id, userId: login.user.id, role: login.user.role },
+        'auth_login_success',
+      );
 
       res.status(200).json({
         user: toClientUser(login.user),
@@ -593,7 +601,11 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
       }
 
       const tokens = signTokenPair(deps.config, result.userId, result.role, result.jti);
-      deps.logger.info({ userId: result.userId, role: result.role }, 'auth_refresh_success');
+      req.auditActor = { id: result.userId, role: result.role };
+      deps.logger.info(
+        { reqId: req.id, userId: result.userId, role: result.role },
+        'auth_refresh_success',
+      );
 
       res.status(200).json({ ...tokens, ...phoneBindingStatus(deps.config, result) });
     }),

@@ -355,8 +355,9 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
         }
       }
       const tokens = deps.issueTokens(login.user.id, login.user.role, login.jti);
+      req.auditActor = { id: login.user.id, role: login.user.role };
       deps.logger.info(
-        { userId: login.user.id, role: login.user.role, created: login.created },
+        { reqId: req.id, userId: login.user.id, role: login.user.role, created: login.created },
         'auth_apple_success',
       );
       res.status(200).json({
@@ -413,8 +414,9 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
         return;
       }
       const tokens = deps.issueTokens(login.user.id, login.user.role, login.jti);
+      req.auditActor = { id: login.user.id, role: login.user.role };
       deps.logger.info(
-        { userId: login.user.id, role: login.user.role, created: login.created },
+        { reqId: req.id, userId: login.user.id, role: login.user.role, created: login.created },
         'auth_google_success',
       );
       res.status(200).json({
@@ -605,8 +607,9 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
           registration.user.role,
           registration.jti,
         );
+        req.auditActor = { id: registration.user.id, role: registration.user.role };
         deps.logger.info(
-          { userId: registration.user.id, role: registration.user.role },
+          { reqId: req.id, userId: registration.user.id, role: registration.user.role },
           'auth_email_register_success',
         );
         res.status(201).json({ user: clientUser(registration.user), ...tokens });
@@ -685,8 +688,9 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
       }
 
       const tokens = deps.issueTokens(login.user.id, login.user.role, login.jti);
+      req.auditActor = { id: login.user.id, role: login.user.role };
       deps.logger.info(
-        { userId: login.user.id, role: login.user.role },
+        { reqId: req.id, userId: login.user.id, role: login.user.role },
         'auth_email_login_success',
       );
       res.status(200).json({

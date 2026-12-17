@@ -1,3 +1,4 @@
+import { requestIdOf } from '../middleware/requestId';
 import { adminVipRouter } from './admin-vip';
 import { adminEntitlementRouter } from './coach-entitlements';
 import { adminContentReportsRouter } from './admin-content-reports';
@@ -78,6 +79,13 @@ export function adminRouter(deps: AdminRouterDeps): ExpressRouter {
           res.status(400).json(validationEnvelope(params.error));
           return;
         }
+        const body = z
+          .object({ reason: z.string().trim().max(500).nullish() })
+          .safeParse(req.body ?? {});
+        if (!body.success) {
+          res.status(422).json(validationEnvelope(body.error));
+          return;
+        }
         const id = params.data.id;
         if (!req.user) {
           res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
@@ -100,6 +108,16 @@ export function adminRouter(deps: AdminRouterDeps): ExpressRouter {
               .updateTable('users')
               .set({ suspended_at: suspend ? new Date() : null, suspended_by: suspend ? by : null })
               .where('id', '=', id)
+              .execute();
+            await trx
+              .insertInto('account_action_history')
+              .values({
+                actor_id: by,
+                target_user_id: id,
+                action,
+                reason: body.data.reason ?? null,
+                request_id: requestIdOf(req),
+              })
               .execute();
           }
           return undefined;

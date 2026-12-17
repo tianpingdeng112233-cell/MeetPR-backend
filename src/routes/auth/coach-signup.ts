@@ -1,3 +1,4 @@
+import type { ContentFilter } from '../../services/content-filter';
 import type { Logger } from '../../logger';
 import type { Transaction } from 'kysely';
 import { WEB_LOGIN_ROLES, type Database, type UserRole } from '../../db/types';
@@ -108,7 +109,13 @@ async function smsCoach(
   return user;
 }
 
-export function coachSignupRouter(deps: CoachSignupDeps & { requireAuth: RequestHandler }) {
+export function coachSignupRouter(
+  deps: CoachSignupDeps & {
+    requireAuth: RequestHandler;
+    logger: Logger;
+    contentBlocked: ContentFilter;
+  },
+) {
   const router = Router();
   router.post(
     '/auth/coach/sms',
@@ -133,6 +140,10 @@ export function coachSignupRouter(deps: CoachSignupDeps & { requireAuth: Request
       const body = registerBody.safeParse(req.body);
       if (!body.success) throw new CoachSignupError(422, 'VALIDATION_ERROR');
       const { phone, code, password, displayName } = body.data;
+      if (await deps.contentBlocked(displayName, 'nickname', req)) {
+        res.status(422).json({ error: 'CONTENT_BLOCKED' });
+        return;
+      }
       const signup = await withCoachOtp(deps, phone, 'register', code, async (trx) => {
         const user = await trx
           .insertInto('users')
@@ -149,6 +160,7 @@ export function coachSignupRouter(deps: CoachSignupDeps & { requireAuth: Request
         await startCoachTrial(trx, user.id, null, deps.config.TRIAL_LEDGER_KEY);
         return issueCoachSession(deps, trx, user);
       });
+      req.auditActor = { id: signup.user.id, role: signup.user.role };
       res.status(201).json(signup);
     }),
   );
@@ -161,6 +173,11 @@ export function coachSignupRouter(deps: CoachSignupDeps & { requireAuth: Request
       const login = await withCoachOtp(deps, phone, 'login', code, async (trx, accountId) =>
         issueCoachSession(deps, trx, await smsCoach(trx, phone, accountId, WEB_LOGIN_ROLES)),
       );
+      req.auditActor = { id: login.user.id, role: login.user.role };
+      deps.logger.info(
+        { reqId: req.id, userId: login.user.id, role: login.user.role },
+        'auth_sms_login_success',
+      );
       res.json(login);
     }),
   );
@@ -170,13 +187,14 @@ export function coachSignupRouter(deps: CoachSignupDeps & { requireAuth: Request
       const body = resetBody.safeParse(req.body);
       if (!body.success) throw new CoachSignupError(422, 'VALIDATION_ERROR');
       const { phone, code, password } = body.data;
-      await withCoachOtp(deps, phone, 'reset', code, async (trx, accountId) => {
+      req.auditActor = await withCoachOtp(deps, phone, 'reset', code, async (trx, accountId) => {
         const user = await smsCoach(trx, phone, accountId, ['coach']);
         await storePasswordAndRevokeSessions(
           trx,
           user.id,
           await bcrypt.hash(password, BCRYPT_COST),
         );
+        return { id: user.id, role: user.role };
       });
       res.status(204).end();
     }),

@@ -62,6 +62,7 @@ interface RouteDeps {
   planImportModel?: PlanImportModel | undefined;
   config: Config;
   db: Kysely<Database>;
+  auditDb?: Kysely<Database> | undefined;
   snapshotPool?: Pool | undefined;
   logger: Logger;
   hub?: RealtimeHub | undefined;
@@ -72,7 +73,7 @@ interface RouteDeps {
 export function mountRoutes(app: Express, deps: RouteDeps): void {
   const billingEnforced = deps.config.COACH_BILLING_ENFORCED === true;
   const injuryConsentEnforced = deps.config.INJURY_CONSENT_ENFORCED === true;
-  const contentBlocked = createContentFilter(deps.db, deps.logger, deps.snapshotPool);
+  const contentBlocked = createContentFilter(deps.db, deps.logger, deps.snapshotPool, deps.auditDb);
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
@@ -87,7 +88,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use('/app', appMinVersionRouter(deps.config));
 
   if (deps.config.COACH_SELF_SIGNUP_ENABLED) {
-    app.use(coachSignupRouter(deps));
+    app.use(coachSignupRouter({ ...deps, contentBlocked }));
     app.post('/coach-applications', (_req, res) => {
       res.status(410).json({ error: 'APPLICATIONS_CLOSED' });
     });
@@ -99,7 +100,10 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   }
   app.use('/auth', authRouter({ config: deps.config, db: deps.db, logger: deps.logger }));
   if (deps.config.COACH_REVIEWS_ENABLED === true) {
-    app.use('/public/coach-reviews', coachReviewsRouter({ db: deps.db, config: deps.config }));
+    app.use(
+      '/public/coach-reviews',
+      coachReviewsRouter({ db: deps.db, config: deps.config, contentBlocked }),
+    );
     app.use(
       '/admin/coach-reviews',
       createOptionalAuth(deps.config, deps.isSuspended),
@@ -169,6 +173,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     '/bind-requests',
     deps.requireAuth,
     studentBindRequestsRouter({
+      contentBlocked,
       db: deps.db,
       logger: deps.logger,
       pushEnabled: deps.config.PUSH_ENABLED,

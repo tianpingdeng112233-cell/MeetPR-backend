@@ -46,8 +46,23 @@ function main(): void {
   snapshotPool.on('error', (err) => {
     logger.warn({ err }, 'snapshot_pool_idle_client_error');
   });
+  // Best-effort audit inserts must not consume business or auth connections
+  // while a log table is locked. Account decisions stay on the business transaction.
+  const auditPool = createPool(
+    config.DATABASE_URL,
+    {
+      max: 2,
+      connectionTimeoutMillis: 1000,
+      statement_timeout: 1000,
+    },
+    config.DATABASE_CA_CERT,
+  );
+  auditPool.on('error', () => {
+    logger.warn('audit_pool_idle_client_error');
+  });
+  const auditDb = createDb(auditPool);
   const isSuspended = createSuspensionCheck(db, snapshotPool);
-  const app = createApp({ snapshotPool, isSuspended, config, logger, db, oss, hub });
+  const app = createApp({ auditDb, snapshotPool, isSuspended, config, logger, db, oss, hub });
 
   const server = app.listen(config.PORT, () => {
     logger.info({ port: config.PORT, env: config.NODE_ENV }, 'server_listening');
@@ -75,7 +90,7 @@ function main(): void {
       if (closeErr) {
         logger.error({ err: closeErr }, 'server_close_error');
       }
-      Promise.all([pool.end(), snapshotPool.end()])
+      Promise.all([pool.end(), snapshotPool.end(), auditDb.destroy()])
         .then(() => {
           logger.info({}, 'server_shutdown_complete');
           process.exit(closeErr ? 1 : 0);

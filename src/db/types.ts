@@ -1044,7 +1044,51 @@ export interface ReportSnapshot {
   video_key: string | null;
 }
 
+export interface UserOperationLogsTable {
+  id: Generated<string>;
+  user_id: string | null;
+  role: UserRole | 'reviewer' | null;
+  op_type: string;
+  occurred_at: Generated<Date>;
+  src_ip: string | null;
+  src_port: number | null;
+  src_port_source: 'header' | 'proxy';
+  dest_host: string | null;
+  dest_path: string;
+  http_method: string;
+  status_code: number;
+  user_agent: string | null;
+  app_platform: string | null;
+  app_version: string | null;
+  request_id: string;
+}
+
+export interface ContentFilterEventsTable {
+  id: Generated<string>;
+  user_id: string | null;
+  location: 'chat' | 'feedback' | 'marker' | 'nickname';
+  event_type: 'hit' | 'filter_unavailable';
+  word_id: string | null;
+  occurred_at: Generated<Date>;
+  request_id: string;
+}
+
+export interface AccountActionHistoryTable {
+  id: Generated<string>;
+  actor_id: string;
+  target_user_id: string;
+  action: 'suspend' | 'restore' | 'delete' | 'keep' | 'close';
+  report_id: NullableColumn<string>;
+  review_id: NullableColumn<string>;
+  reason: string | null;
+  occurred_at: Generated<Date>;
+  request_id: string;
+}
+
 export interface Database {
+  account_action_history: AccountActionHistoryTable;
+  content_filter_events: ContentFilterEventsTable;
+  user_operation_logs: UserOperationLogsTable;
   vip_orders: VipOrdersTable;
   vip_coupons: {
     id: Generated<string>;

@@ -236,7 +236,7 @@ export function videoMarkersRouter(deps: VideoMarkersRouterDeps): ExpressRouter 
         res.status(409).json({ error: 'ATTACHMENT_NOT_READY', status: access.video.status });
         return;
       }
-      if (body.data.note && (await deps.contentBlocked(body.data.note))) {
+      if (body.data.note && (await deps.contentBlocked(body.data.note, 'marker', req))) {
         res.status(422).json({ error: 'CONTENT_BLOCKED' });
         return;
       }

@@ -1,3 +1,4 @@
+import { requestIdOf } from '../middleware/requestId';
 import { Router } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
@@ -69,7 +70,12 @@ export function adminCoachReviewReportsRouter(db: Kysely<Database>) {
     '/reports/:id/decision',
     route(async (req, res) => {
       const id = Id.safeParse(req.params.id),
-        input = z.object({ action: z.enum(['keep', 'delete']) }).safeParse(req.body);
+        input = z
+          .object({
+            action: z.enum(['keep', 'delete']),
+            reason: z.string().trim().max(500).nullish(),
+          })
+          .safeParse(req.body);
       if (!id.success) {
         res.status(400).json(validationEnvelope(id.error));
         return;
@@ -78,10 +84,15 @@ export function adminCoachReviewReportsRouter(db: Kysely<Database>) {
         res.status(400).json(validationEnvelope(input.error));
         return;
       }
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const by = req.user.id;
       const result = await db.transaction().execute(async (trx) => {
         const review = await trx
           .selectFrom('coach_reviews')
-          .select('id')
+          .select(['id', 'account_id'])
           .where('id', '=', id.data)
           .forUpdate()
           .executeTakeFirst();
@@ -97,15 +108,27 @@ export function adminCoachReviewReportsRouter(db: Kysely<Database>) {
         if (input.data.action === 'delete')
           await trx
             .updateTable('coach_reviews')
-            .set({ deleted_at: now, deleted_by: `admin:${req.user?.id ?? ''}` })
+            .set({ deleted_at: now, deleted_by: `admin:${by}` })
             .where('id', '=', id.data)
             .where('deleted_at', 'is', null)
             .execute();
         await trx
           .updateTable('coach_review_reports')
-          .set({ closed_at: now, decision: input.data.action, decided_by: req.user?.id ?? null })
+          .set({ closed_at: now, decision: input.data.action, decided_by: by })
           .where('review_id', '=', id.data)
           .where('closed_at', 'is', null)
+          .execute();
+        await trx
+          .insertInto('account_action_history')
+          .values({
+            actor_id: by,
+            target_user_id: review.account_id,
+            review_id: review.id,
+            action: input.data.action,
+            reason: input.data.reason ?? null,
+            occurred_at: now,
+            request_id: requestIdOf(req),
+          })
           .execute();
         return true;
       });

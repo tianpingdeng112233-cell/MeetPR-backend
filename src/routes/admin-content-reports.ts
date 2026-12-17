@@ -1,3 +1,4 @@
+import { requestIdOf } from '../middleware/requestId';
 import { Router } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
@@ -105,7 +106,10 @@ export function adminContentReportsRouter(db: Kysely<Database>, oss?: OssService
     route(async (req, res) => {
       const id = z.string().uuid().safeParse(req.params.id);
       const body = z
-        .object({ action: z.enum(['keep', 'delete', 'close']) })
+        .object({
+          action: z.enum(['keep', 'delete', 'close']),
+          reason: z.string().trim().max(500).nullish(),
+        })
         .strict()
         .safeParse(req.body);
       if (!id.success) {
@@ -124,7 +128,7 @@ export function adminContentReportsRouter(db: Kysely<Database>, oss?: OssService
       const result = await db.transaction().execute(async (trx) => {
         const report = await trx
           .selectFrom('content_reports')
-          .select('closed_at')
+          .select(['closed_at', 'reported_id'])
           .where('id', '=', id.data)
           .forUpdate()
           .executeTakeFirst();
@@ -153,6 +157,18 @@ export function adminContentReportsRouter(db: Kysely<Database>, oss?: OssService
           .updateTable('content_reports')
           .set({ decision: body.data.action, closed_at: now, decided_by: by })
           .where('id', '=', id.data)
+          .execute();
+        await trx
+          .insertInto('account_action_history')
+          .values({
+            actor_id: by,
+            target_user_id: report.reported_id,
+            report_id: id.data,
+            action: body.data.action,
+            reason: body.data.reason ?? null,
+            occurred_at: now,
+            request_id: requestIdOf(req),
+          })
           .execute();
         return undefined;
       });

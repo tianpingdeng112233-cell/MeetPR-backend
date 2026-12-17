@@ -112,6 +112,8 @@ function bearerAuth(
     }
     void isSuspended(user.id)
       .then((blocked) => {
+        // A disconnect while awaiting auth has already ended request auditing.
+        if (res.destroyed) return;
         if (blocked) {
           res.status(401).json({ error: 'ACCOUNT_SUSPENDED' });
           return;

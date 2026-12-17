@@ -153,17 +153,18 @@ export function emailRecoveryRouter(deps: EmailRecoveryRouterDeps): ExpressRoute
       // lock. Doing it for invalid codes too avoids an account-existence timing
       // split on this public endpoint.
       const passwordHash = await bcrypt.hash(body.data.newPassword, BCRYPT_COST);
-      const resetUserId = await deps.db.transaction().execute(async (trx) => {
+      const resetUser = await deps.db.transaction().execute(async (trx) => {
         // Match issuance/resend's lock order: user first, then reset codes.
         // This prevents reset-versus-resend deadlocks on the same account.
-        await trx
+        const user = await trx
           .selectFrom('users as user')
           .innerJoin('user_identities as identity', 'identity.user_id', 'user.id')
-          .select('user.id')
+          .select(['user.id', 'user.role'])
           .where('identity.provider', '=', 'email')
           .where('identity.provider_uid', '=', email)
           .forUpdate()
           .executeTakeFirst();
+        if (!user) return null;
         let candidateQuery = trx
           .selectFrom('password_reset_codes as reset_code')
           .innerJoin('user_identities as identity', 'identity.user_id', 'reset_code.user_id')
@@ -223,14 +224,15 @@ export function emailRecoveryRouter(deps: EmailRecoveryRouterDeps): ExpressRoute
           .where('user_id', '=', candidate.user_id)
           .where('used_at', 'is', null)
           .execute();
-        return candidate.user_id;
+        return user;
       });
 
-      if (resetUserId === null) {
+      if (resetUser === null) {
         invalidResetCode(res);
         return;
       }
-      deps.logger.info({ userId: resetUserId }, 'password_reset_success');
+      req.auditActor = resetUser;
+      deps.logger.info({ userId: resetUser.id, reqId: req.id }, 'password_reset_success');
       res.status(204).end();
     }),
   );

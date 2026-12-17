@@ -123,7 +123,7 @@ export function coachFeedbackRouter(
         }
       }
 
-      if (await deps.contentBlocked(body.data.text)) {
+      if (await deps.contentBlocked(body.data.text, 'feedback', req)) {
         res.status(422).json({ error: 'CONTENT_BLOCKED' });
         return;
       }

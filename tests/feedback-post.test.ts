@@ -303,6 +303,14 @@ it('blocks new exercise and daily feedback before persisting either', async () =
     const blocked = await send('ＢＡＤ', fields);
     expect(blocked.status).toBe(422);
     expect(blocked.body).toEqual({ error: 'CONTENT_BLOCKED' });
+    expect(await ctx.db.selectFrom('content_filter_events').selectAll().execute()).toContainEqual(
+      expect.objectContaining({
+        user_id: ids.coach,
+        location: 'feedback',
+        event_type: 'hit',
+        request_id: blocked.headers['x-request-id'],
+      }),
+    );
   }
   const list = await request(ctx.app)
     .get('/students/' + ids.trainee + '/feedback')

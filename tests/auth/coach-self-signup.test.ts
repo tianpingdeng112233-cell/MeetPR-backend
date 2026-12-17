@@ -68,6 +68,10 @@ function setup(
   );
   seedLegacy?.(mem);
   migrateCoachSignup(mem);
+  mem.public.none(
+    'CREATE TABLE coach_review_words (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), word text NOT NULL UNIQUE)',
+  );
+  runMigration(mem, 'db/migrations/0107-security-assessment-hardening.sql');
   const { Pool } = mem.adapters.createPg();
   const db = createDb(new Pool());
   const config = loadConfig({
@@ -309,6 +313,29 @@ it('signs in by SMS and resets only coach credentials, invalidating all old refr
   expect(
     (await api.post('/auth/login').send({ phone, password: newPassword, role: 'coach' })).status,
   ).toBe(200);
+  await vi.waitFor(() => {
+    const rows = mem.public.many('select * from user_operation_logs');
+    const attempts = rows.filter((row) => row.dest_path === '/auth/coach/sms-login');
+    expect(attempts).toHaveLength(2);
+    expect(attempts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          user_id: signup.body.user.id,
+          role: 'coach',
+          request_id: sms.headers['x-request-id'],
+          status_code: 200,
+        }),
+        expect.objectContaining({ user_id: null, status_code: 422 }),
+      ]),
+    );
+    for (const path of ['/auth/coach/register', '/auth/login', '/auth/coach/reset-password'])
+      expect(rows).toContainEqual(
+        expect.objectContaining({ dest_path: path, user_id: signup.body.user.id, role: 'coach' }),
+      );
+    expect(rows).toContainEqual(
+      expect.objectContaining({ dest_path: '/auth/refresh', user_id: student.body.user.id }),
+    );
+  });
 });
 
 it('binds an email-only coach once and reflects needsPhone on email login and refresh', async () => {
@@ -705,4 +732,20 @@ it('logs a migrated coach into the existing profile with its student and publish
       .where('status', '=', 'accepted')
       .execute(),
   ).toEqual([{ student_id: studentId }]);
+});
+
+it('blocks a coach nickname before consuming the registration OTP', async () => {
+  const { api, db } = setup();
+  await db.insertInto('coach_review_words').values({ word: 'bad' }).execute();
+  await api.post('/auth/coach/sms').send({ phone, purpose: 'register' });
+  const res = await api.post('/auth/coach/register').send({ ...form, displayName: 'Ｂad name' });
+  expect([res.status, res.body.error]).toEqual([422, 'CONTENT_BLOCKED']);
+  expect(await db.selectFrom('content_filter_events').selectAll().execute()).toEqual([
+    expect.objectContaining({
+      location: 'nickname',
+      user_id: null,
+      request_id: res.headers['x-request-id'],
+    }),
+  ]);
+  expect((await api.post('/auth/coach/register').send(form)).status).toBe(201);
 });

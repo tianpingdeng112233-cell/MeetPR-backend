@@ -1,3 +1,4 @@
+import type { ContentFilter } from '../services/content-filter';
 import { Router, type Response, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
@@ -57,7 +58,9 @@ const AcceptBindRequestBodySchema = z
 
 const RejectBindRequestBodySchema = z.object({}).strict();
 
-export function studentBindRequestsRouter(deps: BindRequestsRouterDeps): ExpressRouter {
+export function studentBindRequestsRouter(
+  deps: BindRequestsRouterDeps & { contentBlocked: ContentFilter },
+): ExpressRouter {
   const router = Router();
 
   router.post(
@@ -75,6 +78,10 @@ export function studentBindRequestsRouter(deps: BindRequestsRouterDeps): Express
         return;
       }
 
+      if (await deps.contentBlocked(body.data.display_name, 'nickname', req)) {
+        res.status(422).json({ error: 'CONTENT_BLOCKED' });
+        return;
+      }
       const result = await createBindRequest(deps.db, req.user.id, body.data);
       switch (result.type) {
         case 'created': {
