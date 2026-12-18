@@ -59,7 +59,7 @@ async function loadWithDeadline<T>(load: (signal: AbortSignal) => Promise<T>): P
 export function snapshotCache<T>(
   load: (signal: AbortSignal) => Promise<T>,
   ttlMs: number,
-  onFailure?: (cause: unknown) => T,
+  onFailure?: (cause: unknown, previous: T | undefined) => T,
 ) {
   let snapshot: T | undefined;
   let current: Promise<T> | undefined;
@@ -76,8 +76,8 @@ export function snapshotCache<T>(
         },
         (cause: unknown) => {
           refreshAt = Date.now() + SNAPSHOT_RETRY_SECONDS * 1000;
+          if (onFailure) return onFailure(cause, snapshot);
           if (snapshot !== undefined) return snapshot;
-          if (onFailure) return onFailure(cause);
           throw new SnapshotUnavailable('No cached snapshot available', { cause });
         },
       );

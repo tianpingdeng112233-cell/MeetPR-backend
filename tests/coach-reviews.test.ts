@@ -38,7 +38,12 @@ async function context(env: NodeJS.ProcessEnv = {}) {
     },
     true,
   );
-  for (const file of ['0001-init-users.sql', '0044-add-admin-role.sql', '0084-coach-reviews.sql'])
+  for (const file of [
+    '0001-init-users.sql',
+    '0044-add-admin-role.sql',
+    '0084-coach-reviews.sql',
+    '0107-security-assessment-hardening.sql',
+  ])
     runMigration(mem, `db/migrations/${file}`);
   mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();
@@ -71,22 +76,18 @@ afterEach(async () => {
   await Promise.all(databases.splice(0).map((db) => db.destroy()));
 });
 
-async function login(app: ReturnType<typeof createApp>, phone: string) {
-  expect((await request(app).post('/public/coach-reviews/auth/otp').send({ phone })).status).toBe(
+async function login(app: ReturnType<typeof createApp>, phone: string, client = request) {
+  expect((await client(app).post('/public/coach-reviews/auth/otp').send({ phone })).status).toBe(
     204,
   );
-  const response = await request(app)
+  const response = await client(app)
     .post('/public/coach-reviews/auth/login')
     .send({ phone, code: '000000' });
   expect(response.status).toBe(200);
   const auth = { Authorization: `Bearer ${response.body.token as string}` };
   expect(
-    (
-      await request(app)
-        .patch('/public/coach-reviews/me')
-        .set(auth)
-        .send({ nickname: '训练爱好者' })
-    ).status,
+    (await client(app).patch('/public/coach-reviews/me').set(auth).send({ nickname: '训练爱好者' }))
+      .status,
   ).toBe(200);
   return auth;
 }
@@ -768,7 +769,7 @@ describe('coach reviews HTTP', () => {
     ).toBe(404);
   });
   it('B7 deduplicates reports, keeps reported reviews visible and closes all on a decision', async () => {
-    const { app, admin } = await context();
+    const { app, admin, db } = await context();
     const id = await importCoach(app, admin);
     const author = await login(app, '13900000001'),
       reporter = await login(app, '13900000002');
@@ -848,6 +849,13 @@ describe('coach reviews HTTP', () => {
     ).toBe(0);
     queue = await request(app).get('/admin/coach-reviews/reports').set(admin);
     expect(queue.body.reports).toHaveLength(0);
+    const actions = await db
+      .selectFrom('account_action_history')
+      .selectAll()
+      .where('review_id', '=', reviewId)
+      .execute();
+    expect(actions.map((row) => row.action).sort()).toEqual(['delete', 'keep']);
+    expect(actions[0]?.actor_id).toBe('11111111-1111-4111-8111-111111111111');
     expect(
       (await request(app).get(`/public/coach-reviews/coaches/${id}`)).body.reviews,
     ).toHaveLength(0);
@@ -1141,7 +1149,7 @@ describe('coach reviews HTTP', () => {
     ).toMatchObject({ body: review.body, deleted_at: expect.any(String) });
   });
   it('validates ratings, body, nickname and word list maintenance', async () => {
-    const { app, admin } = await context();
+    const { app, admin, db } = await context();
     const id = await importCoach(app, admin),
       auth = await login(app, '13900000001');
     for (const invalid of [
@@ -1181,5 +1189,40 @@ describe('coach reviews HTTP', () => {
     expect(
       (await request(app).get('/admin/coach-reviews/words').set(admin)).body.words,
     ).toHaveLength(0);
+    await vi.waitFor(async () => {
+      const operations = await db
+        .selectFrom('user_operation_logs')
+        .select(['op_type', 'role', 'status_code'])
+        .where('dest_path', 'like', '/admin/coach-reviews/words%')
+        .orderBy('status_code')
+        .execute();
+      expect(operations).toEqual([
+        { op_type: 'POST /admin/coach-reviews/words', role: 'admin', status_code: 201 },
+        { op_type: 'DELETE /admin/coach-reviews/words/:id', role: 'admin', status_code: 204 },
+      ]);
+    });
   });
+});
+
+it('blocks a reviewer nickname change without replacing the old nickname', async () => {
+  const { app, db } = await context();
+  await db.insertInto('coach_review_words').values({ word: 'bad' }).execute();
+  const auth = await login(app, '13812345678', inMemoryRequest);
+  const res = await inMemoryRequest(app)
+    .patch('/public/coach-reviews/me')
+    .set(auth)
+    .send({ nickname: 'BAD' });
+  expect([res.status, res.body.error]).toEqual([422, 'CONTENT_BLOCKED']);
+  const account = await db
+    .selectFrom('coach_review_accounts')
+    .select(['id', 'nickname'])
+    .executeTakeFirstOrThrow();
+  expect(account.nickname).toBe('训练爱好者');
+  expect(await db.selectFrom('content_filter_events').selectAll().execute()).toEqual([
+    expect.objectContaining({
+      location: 'nickname',
+      user_id: account.id,
+      request_id: res.headers['x-request-id'],
+    }),
+  ]);
 });

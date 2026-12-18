@@ -105,6 +105,17 @@ describe('PUT /me/password (spec 011 §2)', () => {
       .post('/auth/login')
       .send({ phone, password: 'brand-new-pass' });
     expect(newLogin.status).toBe(200);
+    expect(
+      await ctx.db
+        .selectFrom('user_operation_logs')
+        .select(['user_id', 'status_code'])
+        .where('op_type', '=', 'PUT /me/password')
+        .orderBy('status_code')
+        .execute(),
+    ).toEqual([
+      { user_id: registered.body.user.id, status_code: 204 },
+      { user_id: registered.body.user.id, status_code: 403 },
+    ]);
 
     // Every refresh token from before the change is revoked.
     const refreshed = await request(ctx.app).post('/auth/refresh').send({ refreshToken });

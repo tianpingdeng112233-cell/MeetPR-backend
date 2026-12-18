@@ -131,10 +131,13 @@ export function reviewerRoute(
           .where('id', '=', session.account_id)
           .executeTakeFirst()
       : undefined;
+    // Never begin an authenticated write after the connection has closed.
+    if (res.destroyed) return;
     if (!account) {
       res.status(401).json({ error: 'COACH_REVIEW_AUTH_REQUIRED' });
       return;
     }
+    req.auditActor = { id: account.id, role: 'reviewer' };
     await handler(req, res, account);
   });
 }

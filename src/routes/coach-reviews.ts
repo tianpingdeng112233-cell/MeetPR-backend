@@ -1,3 +1,4 @@
+import type { ContentFilter } from '../services/content-filter';
 import { coachReviewSubmissionsRouter } from './coach-review-submissions';
 import { sql } from 'kysely';
 import {
@@ -23,7 +24,7 @@ import {
   type CoachReviewDeps,
 } from '../services/coach-reviews/auth';
 import { route, validationEnvelope } from './http';
-export function coachReviewsRouter(deps: CoachReviewDeps) {
+export function coachReviewsRouter(deps: CoachReviewDeps & { contentBlocked: ContentFilter }) {
   const router = Router();
   router.get('/config', (_req, res) => {
     res.json({ contact: deps.config.COACH_REVIEWS_CONTACT ?? '' });
@@ -156,6 +157,7 @@ export function coachReviewsRouter(deps: CoachReviewDeps) {
         res.status(401).json({ error: 'OTP_INVALID' });
         return;
       }
+      req.auditActor = { id: result.account.id, role: 'reviewer' };
       res.set('Cache-Control', 'no-store').json(result);
     }),
   );
@@ -179,6 +181,10 @@ export function coachReviewsRouter(deps: CoachReviewDeps) {
         .safeParse(req.body);
       if (!input.success) {
         res.status(400).json(validationEnvelope(input.error));
+        return;
+      }
+      if (await deps.contentBlocked(input.data.nickname, 'nickname', req)) {
+        res.status(422).json({ error: 'CONTENT_BLOCKED' });
         return;
       }
       const saved = await deps.db

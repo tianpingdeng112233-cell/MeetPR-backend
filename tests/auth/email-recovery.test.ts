@@ -53,6 +53,7 @@ function makeContext(configOverride: Partial<Config> = {}) {
   mem.public.none(fs.readFileSync('db/migrations/0064-global-identity.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0065-email-channel.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0066-add-user-timezone.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const db: Kysely<Database> = createDb(new Pool());
   const app = createApp({
@@ -161,6 +162,21 @@ describe('email password recovery', () => {
       newPassword: 'brand-new-password',
     });
     expect(reset.status).toBe(204);
+    await vi.waitFor(async () => {
+      expect(
+        await db
+          .selectFrom('user_operation_logs')
+          .select(['user_id', 'role', 'op_type'])
+          .where('request_id', '=', String(reset.headers['x-request-id']))
+          .execute(),
+      ).toEqual([
+        {
+          user_id: registration.body.user.id,
+          role: 'coached_student',
+          op_type: 'POST /auth/email/reset',
+        },
+      ]);
+    });
 
     const used = await db
       .selectFrom('password_reset_codes')

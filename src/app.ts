@@ -18,6 +18,7 @@ import { createRequireAuth } from './middleware/auth';
 import { createErrorHandler } from './middleware/errorHandler';
 import { notFound } from './middleware/notFound';
 import { createGlobalRateLimit } from './middleware/rateLimit';
+import { operationLog } from './middleware/operation-log';
 import { requestId } from './middleware/requestId';
 import type { RealtimeHub } from './realtime/hub';
 import { coachSignupErrorHandler, isCoachSignupRequest } from './routes/auth/coach-signup';
@@ -36,6 +37,7 @@ export interface AppDeps {
   config: Config;
   logger: Logger;
   db: Kysely<Database>;
+  auditDb?: Kysely<Database> | undefined;
   snapshotPool?: Pool | undefined;
   /** Absent when OSS env vars are not configured — /uploads/* answers 503. */
   oss?: OssService | undefined;
@@ -57,6 +59,8 @@ export function createApp(deps: AppDeps): Express {
   const app = express();
 
   app.set('trust proxy', config.TRUST_PROXY);
+  app.use(requestId);
+  app.use(operationLog({ config, logger, db: deps.auditDb ?? deps.db }));
 
   app.use(
     helmet({
@@ -129,11 +133,26 @@ export function createApp(deps: AppDeps): Express {
       res.status(426).json({ error: 'HTTPS_REQUIRED' });
     });
   }
-  app.use(requestId);
   app.use(
     pinoHttp({
       logger,
-      ...(config.COACH_SELF_SIGNUP_ENABLED && { autoLogging: { ignore: isCoachSignupRequest } }),
+      wrapSerializers: false,
+      serializers: {
+        req: (req: express.Request) => ({
+          id: req.id,
+          method: req.method,
+          url: req.path,
+          remoteAddress: req.ip,
+          remotePort: req.socket.remotePort,
+        }),
+        res: (res: express.Response) => ({ statusCode: res.statusCode }),
+      },
+      customProps: (request) => {
+        const req = request as express.Request;
+        // pino-http resolves customProps at start and again at completion.
+        const actor = req.user ?? req.auditActor;
+        return actor ? { userId: actor.id } : { reqId: req.id };
+      },
     }),
   );
   app.use(createGlobalRateLimit(config));
@@ -143,6 +162,7 @@ export function createApp(deps: AppDeps): Express {
     isSuspended,
     config,
     db: deps.db,
+    auditDb: deps.auditDb,
     snapshotPool: deps.snapshotPool,
     logger,
     hub: deps.hub,

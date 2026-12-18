@@ -806,6 +806,14 @@ it('blocks marker notes before persisting them', async () => {
     .send({ time_ms: 2, note: 'ＢＡＤ' });
   expect(blocked.status).toBe(422);
   expect(blocked.body).toEqual({ error: 'CONTENT_BLOCKED' });
+  expect(await ctx.db.selectFrom('content_filter_events').selectAll().execute()).toContainEqual(
+    expect.objectContaining({
+      user_id: ids.coach,
+      location: 'marker',
+      event_type: 'hit',
+      request_id: blocked.headers['x-request-id'],
+    }),
+  );
   expect(
     (
       await request(ctx.app)

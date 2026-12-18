@@ -107,6 +107,10 @@ export const ConfigSchema = z
     APNS_ENV: z.enum(['sandbox', 'production']).optional(),
     ANALYTICS_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(1),
     CORS_ORIGIN: z.string().default('*'),
+    CLIENT_PORT_HEADERS: z
+      .string()
+      .regex(/^[A-Za-z0-9-]+(?:\s*,\s*[A-Za-z0-9-]+)*$/)
+      .optional(),
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
     // Production is closed by default. A small invite/allowlist cohort may
     // explicitly opt in, but coach accounts must always be pre-provisioned.

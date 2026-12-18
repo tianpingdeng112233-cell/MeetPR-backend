@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import type { Database } from '../src/db/types';
 import { request } from './helpers/inMemoryRequest';
@@ -212,6 +212,21 @@ it('DELETE /me erases a coached student with a published plan, video, chat and r
   }
   const deleted = await request(ctx.app).delete('/me').set(auth(ctx.traineeToken));
   expect(deleted.status).toBe(204);
+  await vi.waitFor(async () => {
+    const rows = await db
+      .selectFrom('user_operation_logs')
+      .selectAll()
+      .where('user_id', '=', trainee)
+      .execute();
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        op_type: 'DELETE /me',
+        role: 'coached_student',
+        status_code: 204,
+        request_id: deleted.headers['x-request-id'],
+      }),
+    );
+  });
   expect(await db.selectFrom('users').select('id').where('id', '=', trainee).execute()).toEqual([]);
   expect(
     await db

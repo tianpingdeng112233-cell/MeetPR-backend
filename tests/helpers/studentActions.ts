@@ -617,6 +617,7 @@ export async function makeContext(
   );
   mem.public.none(fs.readFileSync('db/migrations/0093-report-unbind-suspend.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0100-meet-results.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {
@@ -631,7 +632,7 @@ export async function makeContext(
     const pgMemSql = (text: string) =>
       text
         // pg-mem has no MVCC/isolation support; production keeps its read snapshot.
-        .replace(/^start transaction isolation level repeatable read$/i, 'begin')
+        .replace(/^start transaction isolation level repeatable read(?: read only)?$/i, 'begin')
         .replace(/\s+skip\s+locked/gi, '')
         .replace(
           /"preferred_locale" is distinct from (\$\d+)/gi,

@@ -286,6 +286,7 @@ function makeContext(): TestContext {
   `);
 
   mem.public.none(fs.readFileSync('db/migrations/0078-exercise-adoption.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const db = createDb(new Pool());
   return {

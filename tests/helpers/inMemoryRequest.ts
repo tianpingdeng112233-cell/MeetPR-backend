@@ -60,6 +60,7 @@ function execute(
           : JSON.stringify(body);
     const socket = new MemorySocket();
     Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
+    Object.defineProperty(socket, 'remotePort', { value: 42001 });
     const request = new IncomingMessage(socket as unknown as Socket);
     // A directly-constructed IncomingMessage otherwise auto-destroys itself
     // after its body ends. Real HTTP parsers keep the socket alive while async

@@ -581,3 +581,24 @@ it('keeps the other accepted coach current when one of two coaches unbinds', asy
     .executeTakeFirstOrThrow();
   expect((await mine()).body.bind_request).toMatchObject({ id: pending.id, status: 'pending' });
 });
+
+it('blocks the student nickname before updating the bind request or profile', async () => {
+  const ctx = await makeContext();
+  const { db } = ctx;
+  const api = request(ctx.app);
+  const student = auth(ctx.freeStudentToken);
+  const code = await makeCode(ctx);
+  await db.insertInto('coach_review_words').values({ word: 'bad' }).execute();
+  const res = await api.post('/bind-requests').set(student).send({ code, display_name: 'bＡd' });
+  expect([res.status, res.body.error]).toEqual([422, 'CONTENT_BLOCKED']);
+  expect(await db.selectFrom('content_filter_events').selectAll().execute()).toEqual([
+    expect.objectContaining({
+      location: 'nickname',
+      user_id: ids.freeStudent,
+      request_id: res.headers['x-request-id'],
+    }),
+  ]);
+  expect(
+    (await api.post('/bind-requests').set(student).send({ code, display_name: '允许' })).status,
+  ).toBe(201);
+});
