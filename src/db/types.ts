@@ -974,6 +974,13 @@ export interface CoachStudentPlanViewsTable {
   seen_at: Date;
 }
 
+export interface CoachAlertStatesTable {
+  coach_id: string;
+  alert_key: string;
+  shown_at: Date | null;
+  dismissed_at: Date | null;
+}
+
 export type VipTier = 'starter' | 'growth' | 'senior' | 'custom';
 export interface CoachEntitlementsTable {
   coach_user_id: string;
@@ -1173,6 +1180,7 @@ export interface Database {
   plan_sets: PlanSetsTable;
   coach_profiles: CoachProfilesTable;
   coach_student_plan_views: CoachStudentPlanViewsTable;
+  coach_alert_states: CoachAlertStatesTable;
   student_profiles: StudentProfilesTable;
   bind_requests: BindRequestsTable;
   coach_student_aliases: CoachStudentAliasesTable;
