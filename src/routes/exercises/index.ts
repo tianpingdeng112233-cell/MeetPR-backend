@@ -1,15 +1,16 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { Router, type Router as ExpressRouter } from 'express';
-import type { Kysely, Selectable } from 'kysely';
+import type { Kysely, Transaction } from 'kysely';
 import { sql } from 'kysely';
 
-import type { Database, ExercisesTable } from '../../db/types';
+import type { Database } from '../../db/types';
 import { getCoachExerciseUsage } from '../../handlers/exercise-usage';
 import { requireRole } from '../../middleware/auth';
 import { route, validationEnvelope } from '../http';
 import { toExercise } from '../plans/serialization';
 import { ADOPTED_ATTRIBUTES, canonicalAttribute, resolveAdoptedExercise } from './adoption';
+import { mainLiftFlags, refreshPlanMainLiftFlags } from './main-lift';
 import {
   CreateExerciseBodySchema,
   ExerciseIdParamSchema,
@@ -21,8 +22,6 @@ import {
 interface ExerciseRouterDeps {
   db: Kysely<Database>;
 }
-
-type ExerciseRow = Selectable<ExercisesTable>;
 
 function textArray(values: readonly string[]) {
   return sql`ARRAY[${sql.join(values)}]::TEXT[]`;
@@ -70,12 +69,24 @@ function visibleExerciseQuery(db: Kysely<Database>, userId: string, role: string
   );
 }
 
-export async function visibleExerciseForCoach(
-  db: Kysely<Database>,
-  exerciseId: string,
+// Lock catalog rows before plan rows, in the same order as adoption batches.
+export async function lockVisibleMainLiftFlags(
+  trx: Transaction<Database>,
+  exerciseIds: string[],
   coachId: string,
-): Promise<ExerciseRow | undefined> {
-  return visibleExerciseQuery(db, coachId, 'coach').where('id', '=', exerciseId).executeTakeFirst();
+) {
+  if (!exerciseIds.length) return new Map<string, boolean>();
+  const rows = await visibleExerciseQuery(trx, coachId, 'coach')
+    .clearSelect()
+    .select('id')
+    .where('id', 'in', exerciseIds)
+    .orderBy('id')
+    .forShare()
+    .execute();
+  return mainLiftFlags(
+    trx,
+    rows.map((row) => row.id),
+  );
 }
 
 export async function visibleExercisesForCoach(
@@ -237,7 +248,7 @@ export function exercisesRouter(deps: ExerciseRouterDeps): ExpressRouter {
           .selectAll()
           .where('id', '=', params.data.id)
           .where('created_by_coach_id', '=', coachId)
-          .forUpdate()
+          .forNoKeyUpdate() // History imports can still take the exercise FK lock.
           .executeTakeFirst();
         if (!existing) {
           return { status: 404, body: { error: 'EXERCISE_NOT_FOUND' } };
@@ -312,6 +323,9 @@ export function exercisesRouter(deps: ExerciseRouterDeps): ExpressRouter {
           return { status: 404, body: { error: 'EXERCISE_NOT_FOUND' } };
         }
 
+        if (row.exercise_type !== existing.exercise_type) {
+          await refreshPlanMainLiftFlags(trx, [row.id]);
+        }
         return { status: 200, body: toExercise(row, req.locale) };
       });
       res.status(result.status).json(result.body);

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
+import { supertestApp } from './helpers/supertest';
 import {
   auth,
   createPublishedPlan,
@@ -45,6 +46,57 @@ async function fixture() {
 }
 
 describe('spec 053 admin adoption', () => {
+  it('086 follows the official type on adoption and the original type on reversal', async () => {
+    const { ctx, admin } = await fixture();
+    const api = supertestApp(ctx.app);
+    const alias = await api.post('/exercises').set(auth(ctx.coachToken)).send(custom);
+    expect(alias.status).toBe(201);
+    const id = alias.body.id as string;
+    const plan = await createPublishedPlan(ctx);
+    await ctx.db
+      .updateTable('plan_exercises')
+      .set({ exercise_id: id })
+      .where('id', '=', plan.planExerciseId)
+      .execute();
+    const flags = async () =>
+      (
+        await ctx.db
+          .selectFrom('plan_exercises')
+          .select('is_main_lift')
+          .where('exercise_id', '=', id)
+          .orderBy('sort_order')
+          .execute()
+      ).map((row) => row.is_main_lift);
+    const adopted = await api
+      .post('/admin/custom-exercises/adopt')
+      .set(admin)
+      .send({
+        exercise_ids: [id],
+        new_official: {
+          ...custom,
+          name: 'Official accessory',
+          exercise_type: 'accessory',
+          main_lift_family: null,
+        },
+      });
+    expect(adopted.status).toBe(200);
+    expect.soft(await flags()).toEqual([false]);
+    const add = (flag: boolean, order: number) =>
+      api
+        .post(`/plans/days/${plan.dayId}/exercises`)
+        .set(auth(ctx.coachToken))
+        .send({ exercise_id: id, is_main_lift: flag, sort_order: order });
+    expect((await add(true, 1)).status).toBe(201);
+    expect((await add(false, 2)).status).toBe(201);
+    expect.soft(await flags()).toEqual([false, false, false]);
+    const reversed = await api
+      .post('/admin/custom-exercises/unadopt')
+      .set(admin)
+      .send({ exercise_ids: [id] });
+    expect(reversed.status).toBe(200);
+    expect(await flags()).toEqual([true, true, true]);
+  });
+
   it('adopts into a new official and reverses links without touching historical data', async () => {
     const { ctx, admin, add } = await fixture();
     const first = await add();
