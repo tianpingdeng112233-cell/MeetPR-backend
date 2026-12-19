@@ -10,6 +10,20 @@ import { utcDate, utcDateOnly } from '../utils/date';
 import { route, validationEnvelope } from './http';
 
 const StudentIdParamsSchema = z.object({ studentId: z.string().uuid() });
+const AlertStatesSchema = z.object({
+  action: z.enum(['shown', 'dismissed']),
+  keys: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((key) => !key.includes('\0'), 'Key cannot contain NUL')
+        // Match PostgreSQL char_length for characters outside the BMP.
+        .refine((key) => Array.from(key).length <= 200, 'Key exceeds 200 characters'),
+    )
+    .min(1)
+    .max(200),
+});
 
 export function coachOverviewAlertsRouter({
   db,
@@ -19,6 +33,58 @@ export function coachOverviewAlertsRouter({
   failedOnly?: boolean;
 }): Router {
   const router = Router();
+  router.get(
+    '/alert-states',
+    requireRole('coach'),
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const cutoff = sql<Date>`now() - interval '90 days'`;
+      const states = await db
+        .selectFrom('coach_alert_states')
+        .select(['alert_key as key', 'shown_at', 'dismissed_at'])
+        .where('coach_id', '=', req.user.id)
+        .where((eb) => eb.or([eb('shown_at', '>=', cutoff), eb('dismissed_at', '>=', cutoff)]))
+        .execute();
+      res.json({ states });
+    }),
+  );
+
+  router.post(
+    '/alert-states',
+    requireRole('coach'),
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const body = AlertStatesSchema.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json(validationEnvelope(body.error));
+        return;
+      }
+      const coachId = req.user.id;
+      const { action, keys } = body.data;
+      const column = action === 'shown' ? 'shown_at' : 'dismissed_at';
+      const timestamp = { [column]: sql<Date>`now()` };
+      // Update each key once and lock overlapping batches in a consistent order.
+      const uniqueKeys = [...new Set(keys)].sort();
+      await db
+        .insertInto('coach_alert_states')
+        .values(uniqueKeys.map((alert_key) => ({ coach_id: coachId, alert_key, ...timestamp })))
+        .onConflict((oc) =>
+          oc
+            .columns(['coach_id', 'alert_key'])
+            .doUpdateSet(timestamp)
+            .where(`coach_alert_states.${column}`, 'is', null),
+        )
+        .execute();
+      res.status(204).end();
+    }),
+  );
+
   router.post(
     '/students/:studentId/plan-viewed',
     requireRole('coach'),

@@ -100,6 +100,12 @@ function registerPgMemFunctions(mem: ReturnType<typeof newDb>): void {
     implementation: (value: string) => value.length,
   });
   mem.public.registerFunction({
+    name: 'char_length',
+    args: [DataType.text],
+    returns: DataType.integer,
+    implementation: (value: string) => Array.from(value).length,
+  });
+  mem.public.registerFunction({
     name: 'trim',
     args: [DataType.text],
     returns: DataType.text,
