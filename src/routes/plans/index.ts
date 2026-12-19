@@ -59,7 +59,8 @@ import {
   utcDate,
   utcDateOnly,
 } from '../../utils/date';
-import { visibleExerciseForCoach, visibleExercisesForCoach } from '../exercises';
+import { lockVisibleMainLiftFlags } from '../exercises';
+import { mainLiftFlags } from '../exercises/main-lift';
 import { route, validationEnvelope } from '../http';
 import { isPurePlanExtension, withPlanEndDate } from './plan-extension';
 import {
@@ -1156,14 +1157,13 @@ async function planHistoryLocked(
   return (await planExercisesWithLogs(db, exerciseIds)).size > 0;
 }
 
-async function lockPlanExercise(db: Transaction<Database>, exerciseId: string): Promise<boolean> {
-  const exercise = await db
+async function lockPlanExercise(db: Transaction<Database>, exerciseId: string) {
+  return db
     .selectFrom('plan_exercises')
-    .select('id')
+    .select('exercise_id')
     .where('id', '=', exerciseId)
     .forUpdate()
     .executeTakeFirst();
-  return exercise !== undefined;
 }
 
 async function lockPlanDayTree(
@@ -2036,18 +2036,6 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           ),
         ),
       ];
-      const visibleExerciseIds = await visibleExercisesForCoach(deps.db, exerciseIds, user.id);
-      const missingExerciseIds = exerciseIds.filter(
-        (exerciseId) => !visibleExerciseIds.has(exerciseId),
-      );
-      if (missingExerciseIds.length > 0) {
-        res.status(400).json({
-          error: 'EXERCISE_NOT_FOUND_OR_HIDDEN',
-          details: { exercise_ids: missingExerciseIds },
-        });
-        return;
-      }
-
       const hasCalendarMetadataMutation =
         body.data.plan_patch?.start_date !== undefined ||
         body.data.plan_patch?.end_date !== undefined ||
@@ -2058,6 +2046,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         !!body.data.day_types?.length;
 
       const result = await deps.db.transaction().execute(async (trx) => {
+        const flags = await lockVisibleMainLiftFlags(trx, exerciseIds, user.id);
+        const missing = exerciseIds.filter((id) => !flags.has(id));
+        if (missing.length) return { type: 'exercise-hidden', ids: missing } as const;
+
         const calendar = await lockPlanCalendarChange(trx, plan.id, user.id);
         if (!calendar) return { type: 'not-found' } as const;
         let currentPlan = calendar.plan;
@@ -2385,7 +2377,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               .values({
                 plan_day_id: createdDay.id,
                 exercise_id: exercise.exercise_id,
-                is_main_lift: exercise.is_main_lift,
+                is_main_lift: flags.get(exercise.exercise_id) === true,
                 sort_order: exercise.sort_order,
                 notes: exercise.notes ?? null,
                 target: exercise.target ?? null,
@@ -2435,6 +2427,13 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         } as const;
       });
 
+      if (result.type === 'exercise-hidden') {
+        res.status(400).json({
+          error: 'EXERCISE_NOT_FOUND_OR_HIDDEN',
+          details: { exercise_ids: result.ids },
+        });
+        return;
+      }
       if (result.type === 'version-conflict') {
         res.status(409).json({
           error: 'PLAN_VERSION_CONFLICT',
@@ -2981,28 +2980,28 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
-      const exerciseVisible = await visibleExerciseForCoach(
-        deps.db,
-        body.data.exercise_id,
-        user.id,
-      );
-      if (!exerciseVisible) {
+      const planExercise = await deps.db.transaction().execute(async (trx) => {
+        const id = body.data.exercise_id;
+        const flags = await lockVisibleMainLiftFlags(trx, [id], user.id);
+        const isMainLift = flags.get(id);
+        if (isMainLift === undefined) return null;
+        return trx
+          .insertInto('plan_exercises')
+          .values({
+            plan_day_id: params.data.dayId,
+            exercise_id: id,
+            is_main_lift: isMainLift,
+            sort_order: body.data.sort_order,
+            notes: body.data.notes ?? null,
+            target: body.data.target ?? null,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      });
+      if (!planExercise) {
         res.status(400).json({ error: 'EXERCISE_NOT_FOUND_OR_HIDDEN' });
         return;
       }
-
-      const planExercise = await deps.db
-        .insertInto('plan_exercises')
-        .values({
-          plan_day_id: params.data.dayId,
-          exercise_id: body.data.exercise_id,
-          is_main_lift: body.data.is_main_lift,
-          sort_order: body.data.sort_order,
-          notes: body.data.notes ?? null,
-          target: body.data.target ?? null,
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
 
       deps.logger.info(
         { planId, action: 'exercise', op: 'create', resourceId: planExercise.id },
@@ -3035,24 +3034,22 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const result = await deps.db.transaction().execute(async (trx) => {
         const planId = await planIdForExercise(trx, params.data.exerciseId, user.id);
         if (!planId) return { type: 'not-found' } as const;
-        if (!(await lockPlanExercise(trx, params.data.exerciseId))) {
-          return { type: 'not-found' } as const;
-        }
+        const replacement = body.data.exercise_id;
+        const replacementFlags = replacement
+          ? await lockVisibleMainLiftFlags(trx, [replacement], user.id)
+          : undefined;
+        const current = await lockPlanExercise(trx, params.data.exerciseId);
+        if (!current) return { type: 'not-found' } as const;
         if (await planExerciseHasLogs(trx, params.data.exerciseId)) {
           return { type: 'history-immutable' } as const;
         }
-        if (body.data.exercise_id) {
-          const exerciseVisible = await visibleExerciseForCoach(
-            trx,
-            body.data.exercise_id,
-            user.id,
-          );
-          if (!exerciseVisible) return { type: 'exercise-hidden' } as const;
-        }
 
-        const patch: Updateable<PlanExercisesTable> = {};
-        if (body.data.exercise_id !== undefined) patch.exercise_id = body.data.exercise_id;
-        if (body.data.is_main_lift !== undefined) patch.is_main_lift = body.data.is_main_lift;
+        const id = replacement ?? current.exercise_id;
+        const flags = replacementFlags ?? (await mainLiftFlags(trx, [id]));
+        const isMainLift = flags.get(id);
+        if (isMainLift === undefined) return { type: 'exercise-hidden' } as const;
+        const patch: Updateable<PlanExercisesTable> = { is_main_lift: isMainLift };
+        if (replacement !== undefined) patch.exercise_id = replacement;
         if (body.data.sort_order !== undefined) patch.sort_order = body.data.sort_order;
         if (body.data.notes !== undefined) patch.notes = body.data.notes;
         if (body.data.target !== undefined) patch.target = body.data.target;

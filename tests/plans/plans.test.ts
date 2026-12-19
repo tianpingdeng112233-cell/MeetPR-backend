@@ -997,6 +997,57 @@ describe('coach planning CRUD', () => {
     expect(deleted.status).toBe(204);
   });
 
+  it.each([
+    ['引体向上', true, false],
+    ['高杠深蹲', false, true],
+    ['竞技深蹲', undefined, true],
+  ] as const)('086 stores the catalog flag for %s on POST', async (name, supplied, expected) => {
+    const ctx = await makeContext();
+    const day = await addDay(ctx, responseId(await createPlan(ctx)));
+    const exercise = await ctx.db
+      .selectFrom('exercises')
+      .select('id')
+      .where('name', '=', name)
+      .executeTakeFirstOrThrow();
+    const created = await request(ctx.app)
+      .post(`/plans/days/${responseId(day)}/exercises`)
+      .set(auth(ctx.coachToken))
+      .send({ exercise_id: exercise.id, is_main_lift: supplied, sort_order: 0, notes: null });
+    expect(created.status).toBe(201);
+    const stored = await ctx.db
+      .selectFrom('plan_exercises')
+      .select(['exercise_id', 'is_main_lift'])
+      .where('id', '=', responseId(created))
+      .executeTakeFirstOrThrow();
+    expect(stored).toEqual({ exercise_id: exercise.id, is_main_lift: expected });
+  });
+
+  it.each(['flag only', 'exercise only'])('086 derives the flag on PATCH with %s', async (mode) => {
+    const ctx = await makeContext();
+    const day = await addDay(ctx, responseId(await createPlan(ctx)));
+    const created = await addExercise(ctx, responseId(day));
+    const accessory = await ctx.db
+      .selectFrom('exercises')
+      .select('id')
+      .where('name', '=', '引体向上')
+      .executeTakeFirstOrThrow();
+    const flagOnly = mode === 'flag only';
+    const changed = await request(ctx.app)
+      .patch(`/plans/exercises/${responseId(created)}`)
+      .set(auth(ctx.coachToken))
+      .send(flagOnly ? { is_main_lift: false } : { exercise_id: accessory.id });
+    expect(changed.status).toBe(200);
+    const stored = await ctx.db
+      .selectFrom('plan_exercises')
+      .select(['exercise_id', 'is_main_lift'])
+      .where('id', '=', responseId(created))
+      .executeTakeFirstOrThrow();
+    expect(stored).toEqual({
+      exercise_id: flagOnly ? created.body.exercise_id : accessory.id,
+      is_main_lift: flagOnly,
+    });
+  });
+
   it('creates, patches, and deletes plan exercises', async () => {
     const ctx = await makeContext();
     const plan = await createPlan(ctx);

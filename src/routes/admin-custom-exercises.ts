@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import type { Database } from '../db/types';
 import { listCustomExercises } from '../handlers/exercise-adoption';
+import { refreshPlanMainLiftFlags } from './exercises/main-lift';
 import { CreateExerciseBodySchema } from './exercises/schemas';
 import { route, validationEnvelope } from './http';
 import { toExercise } from './plans/serialization';
@@ -43,13 +44,13 @@ export function adminCustomExercisesRouter(db: Kysely<Database>): ExpressRouter 
         new_official: newOfficial,
       } = body.data;
       const result = await db.transaction().execute(async (trx) => {
-        // Stable lock order serializes overlapping batches and coach edits/deletes.
+        // Serialize overlapping edits in ID order, allowing history imports' FK locks.
         const sources = await trx
           .selectFrom('exercises')
           .selectAll()
           .where('id', 'in', ids)
           .orderBy('id')
-          .forUpdate()
+          .forNoKeyUpdate()
           .execute();
         const byId = new Map(sources.map((row) => [row.id, row]));
         const conflicts = [...new Set(ids)].filter((id) => {
@@ -64,7 +65,7 @@ export function adminCustomExercisesRouter(db: Kysely<Database>): ExpressRouter 
                 .selectFrom('exercises')
                 .selectAll()
                 .where('id', '=', targetId)
-                .forUpdate()
+                .forShare()
                 .executeTakeFirst();
         if (
           targetId !== undefined &&
@@ -90,6 +91,7 @@ export function adminCustomExercisesRouter(db: Kysely<Database>): ExpressRouter 
           .where('id', 'in', ids)
           .returningAll()
           .execute();
+        await refreshPlanMainLiftFlags(trx, ids);
         return { type: 'adopted', official, rows } as const;
       });
       if (result.type === 'conflict') {
@@ -121,7 +123,7 @@ export function adminCustomExercisesRouter(db: Kysely<Database>): ExpressRouter 
           .selectAll()
           .where('id', 'in', body.data.exercise_ids)
           .orderBy('id')
-          .forUpdate()
+          .forNoKeyUpdate()
           .execute();
         const byId = new Map(sources.map((row) => [row.id, row]));
         const conflicts = [...new Set(body.data.exercise_ids)].filter(
@@ -134,6 +136,7 @@ export function adminCustomExercisesRouter(db: Kysely<Database>): ExpressRouter 
           .where('id', 'in', body.data.exercise_ids)
           .returningAll()
           .execute();
+        await refreshPlanMainLiftFlags(trx, body.data.exercise_ids);
         return { type: 'unadopted', rows } as const;
       });
       if (result.type === 'conflict')

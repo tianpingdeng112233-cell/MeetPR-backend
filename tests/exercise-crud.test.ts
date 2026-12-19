@@ -1,6 +1,6 @@
-import { request as warmupRequest } from './helpers/inMemoryRequest';
+import { request as inMemoryRequest } from './helpers/inMemoryRequest';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import {
   auth,
@@ -34,6 +34,57 @@ async function createCustomExercise(
 }
 
 describe('custom exercise CRUD', () => {
+  it('086 reclassifies all references including logged rows without changing logs', async () => {
+    const ctx = await makeContext();
+    const plan = await createPublishedPlan(ctx);
+    const created = await inMemoryRequest(ctx.app)
+      .post('/exercises')
+      .set(auth(ctx.coachToken))
+      .send({ ...customExerciseBody, exercise_type: 'accessory', main_lift_family: null });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const rows = await ctx.db
+      .insertInto('plan_exercises')
+      .values(
+        [1, 2].map((sort_order) => ({
+          plan_day_id: plan.dayId,
+          exercise_id: id,
+          is_main_lift: false,
+          sort_order,
+        })),
+      )
+      .returning('id')
+      .execute();
+    assert(rows[0]);
+    const log = await ctx.db
+      .insertInto('set_logs')
+      .values({
+        student_id: ids.trainee,
+        plan_exercise_id: rows[0].id,
+        exercise_id: id,
+        set_index: 0,
+        weight_kg: '100',
+        reps: 5,
+        logged_date: '2026-05-01',
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    const changed = await inMemoryRequest(ctx.app)
+      .patch(`/exercises/${id}`)
+      .set(auth(ctx.coachToken))
+      .send({ exercise_type: 'main_lift_variation', main_lift_family: 'squat' });
+    expect(changed.status).toBe(200);
+    const stored = await ctx.db
+      .selectFrom('plan_exercises')
+      .select(['id', 'is_main_lift'])
+      .where('exercise_id', '=', id)
+      .orderBy('sort_order')
+      .execute();
+    expect(stored).toEqual(rows.map((row) => ({ ...row, is_main_lift: true })));
+    expect(await ctx.db.selectFrom('set_logs').selectAll().execute()).toEqual([log]);
+    await ctx.db.destroy();
+  });
+
   it('POST /exercises stores trimmed name_en when supplied', async () => {
     const ctx = await makeContext();
 
@@ -312,7 +363,7 @@ describe('custom exercise CRUD', () => {
 
 it('SPEC 068: exercise usage counts hide warm-ups while the plan still protects deletion', async () => {
   const ctx = await makeContext();
-  const exercise = await warmupRequest(ctx.app)
+  const exercise = await inMemoryRequest(ctx.app)
     .post('/exercises')
     .set(auth(ctx.coachToken))
     .send(customExerciseBody);
@@ -337,7 +388,7 @@ it('SPEC 068: exercise usage counts hide warm-ups while the plan still protects 
       logged_date: '2026-11-17',
     })
     .execute();
-  const response = await warmupRequest(ctx.app)
+  const response = await inMemoryRequest(ctx.app)
     .delete(`/exercises/${String(exercise.body.id)}`)
     .set(auth(ctx.coachToken));
   expect(response.status).toBe(409);

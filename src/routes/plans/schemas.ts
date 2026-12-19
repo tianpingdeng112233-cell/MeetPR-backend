@@ -224,7 +224,7 @@ export const CreatePlanDayBodySchema = z.object({
 
 export const PatchPlanDayBodySchema = CreatePlanDayBodySchema.partial();
 
-export const CreatePlanExerciseBodySchema = z.object({
+const PlanExerciseSchema = z.object({
   exercise_id: UuidSchema,
   is_main_lift: z.boolean(),
   sort_order: SortOrderSchema,
@@ -236,6 +236,12 @@ export const CreatePlanExerciseBodySchema = z.object({
     .regex(/^[a-z_]{1,32}$/, 'target must be a lowercase token')
     .nullable()
     .optional(),
+});
+
+// Legacy clients still send the flag. Only the catalog determines the stored value.
+export const CreatePlanExerciseBodySchema = PlanExerciseSchema.extend({
+  exercise_id: UuidSchema.transform((id) => id.toLowerCase()),
+  is_main_lift: z.boolean().optional(),
 });
 
 export const PatchPlanExerciseBodySchema = CreatePlanExerciseBodySchema.partial();
@@ -400,7 +406,7 @@ const templateSet = PlanSetBodySchema.pick({
     target_rpe: set.target_rpe == null ? null : Number(set.target_rpe),
   }));
 
-const templateExercise = CreatePlanExerciseBodySchema.omit({ notes: true })
+const templateExercise = PlanExerciseSchema.omit({ notes: true })
   .extend({
     needs_review: z.boolean(),
     sets: z.array(templateSet).min(1).max(MAX_SETS_PER_EXERCISE),
@@ -442,16 +448,7 @@ export const ReplacePlanTemplateBodySchema = PlanTemplateBodySchema.extend({
 });
 export type PlanTemplateContent = z.infer<typeof PlanTemplateBodySchema>['content'];
 
-const BatchExerciseSchema = z.object({
-  exercise_id: UuidSchema,
-  is_main_lift: z.boolean(),
-  sort_order: SortOrderSchema,
-  notes: z.string().max(500).nullable().optional(),
-  target: z
-    .string()
-    .regex(/^[a-z_]{1,32}$/, 'target must be a lowercase token')
-    .nullable()
-    .optional(),
+const BatchExerciseSchema = CreatePlanExerciseBodySchema.extend({
   sets: z.array(CreatePlanSetBodySchema).max(MAX_SETS_PER_EXERCISE),
 });
 

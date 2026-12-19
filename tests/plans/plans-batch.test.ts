@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { request } from '../helpers/inMemoryRequest';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import { normalizeDateOnly } from '../../src/utils/date';
 import type { TestContext } from '../helpers/studentActions';
@@ -152,6 +152,74 @@ function batch(ctx: TestContext, planId: string, body: object, token = ctx.coach
 }
 
 describe('POST /plans/:id/days/batch', () => {
+  it('086 derives both flags in a batch and preserves a logged row in the plan', async () => {
+    const ctx = await makeBatchContext();
+    const plan = await createPublishedPlan(ctx);
+    await addSetLog(ctx, plan.planExerciseId);
+    const [accessory, variation] = await ctx.db
+      .insertInto('exercises')
+      .values([
+        {
+          name: 'Pull-up',
+          exercise_type: 'accessory',
+          muscle_groups: ['back'],
+          equipment: ['bodyweight'],
+        },
+        {
+          name: 'High-bar squat',
+          exercise_type: 'main_lift_variation',
+          main_lift_family: 'squat',
+          muscle_groups: ['quad'],
+          equipment: ['barbell'],
+        },
+      ])
+      .returning('id')
+      .execute();
+    assert(accessory && variation);
+    const response = await batch(ctx, plan.planId, {
+      upsert_days: [
+        {
+          ...upsertDay(1, 2),
+          exercises: [
+            { exercise_id: accessory.id, sort_order: 1, is_main_lift: true, sets: [setBody()] },
+            { exercise_id: variation.id, sort_order: 2, is_main_lift: false, sets: [setBody()] },
+          ],
+        },
+      ],
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.days[0].exercises[0]).toMatchObject({
+      id: plan.planExerciseId,
+      has_logs: true,
+      is_main_lift: true,
+    });
+    const stored = await ctx.db
+      .selectFrom('plan_exercises')
+      .select(['exercise_id', 'is_main_lift'])
+      .orderBy('sort_order')
+      .execute();
+    expect(stored).toEqual([
+      { exercise_id: ids.exercise, is_main_lift: true },
+      { exercise_id: accessory.id, is_main_lift: false },
+      { exercise_id: variation.id, is_main_lift: true },
+    ]);
+  });
+
+  it('086 accepts an omitted flag in a batch', async () => {
+    const ctx = await makeBatchContext();
+    const plan = await createDraftPlan(ctx);
+    const response = await batch(ctx, plan.id, {
+      upsert_days: [
+        {
+          ...upsertDay(1, 1),
+          exercises: [{ exercise_id: ids.exercise, sort_order: 0, sets: [setBody()] }],
+        },
+      ],
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.days[0].exercises[0].is_main_lift).toBe(true);
+  });
+
   it('enqueues plan_updated and bumps updated_at for a published plan tree change', async () => {
     const ctx = await makeBatchContext(true);
     const plan = await createPublishedPlan(ctx);
