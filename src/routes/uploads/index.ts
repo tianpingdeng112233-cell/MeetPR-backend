@@ -35,6 +35,8 @@ import {
 const PART_URL_TTL_SECONDS = 3600; // 1h invariant — do not extend (spec 004)
 const GET_URL_TTL_SECONDS = 900; // 15min invariant — do not extend (spec 004)
 const MAX_ACTIVE_UPLOADS_PER_OWNER = 10;
+// Abandoned uploads may never be aborted, so they must not consume quota indefinitely.
+const ACTIVE_UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 interface UploadsRouterDeps {
   billingEnforced?: boolean;
@@ -245,11 +247,13 @@ export function uploadsRouter(deps: UploadsRouterDeps): ExpressRouter {
         return;
       }
 
+      const windowStart = new Date(Date.now() - ACTIVE_UPLOAD_WINDOW_MS);
       const activeUploads = await db
         .selectFrom('attachments')
         .select((eb) => eb.fn.countAll<number>().as('count'))
         .where('owner_id', '=', req.user.id)
         .where('status', 'in', ['uploading', 'completing', 'aborting'])
+        .where('created_at', '>=', windowStart)
         .executeTakeFirstOrThrow();
       if (activeUploads.count >= MAX_ACTIVE_UPLOADS_PER_OWNER) {
         res.status(429).json({ error: 'UPLOAD_QUOTA_EXCEEDED' });
