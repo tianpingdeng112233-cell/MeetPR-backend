@@ -9,6 +9,7 @@
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 2026-05-15 | 初稿 `004-video-upload`(学员记组视频专用管线,PR #8 五轮 review 决议 D1=c / D2=c / D3=a 已吸收)                                                                                                                     |
 | 2026-06-11 | **扩展为通用附件管线 per V0.1b wave**(David 批准)。目录改名 `004-attachment-upload`;表 `video_attachments` → 通用 `attachments`;endpoint 改 `/uploads/*`;新增 onboarding 文档/视频消费方(iOS spec 032)。详见下文。 |
+| 2026-12-19 | `POST /uploads/initiate` 按 `created_at` 统计同一 owner 最近 24 小时内（含边界）的 `uploading`、`completing`、`aborting` 附件，满 10 条返回 `429 UPLOAD_QUOTA_EXCEEDED`。                                          |
 
 ## Goal
 

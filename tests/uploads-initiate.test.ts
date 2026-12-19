@@ -1,8 +1,9 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { AttachmentStatus } from '../src/db/types';
 import { auth, ids, signToken } from './helpers/studentActions';
-import { initiateUpload, makeUploadsContext } from './helpers/uploads';
+import { initiateUpload, makeUploadsContext, type UploadsContext } from './helpers/uploads';
 
 const MB = 1024 * 1024;
 
@@ -213,6 +214,66 @@ describe('POST /uploads/initiate', () => {
     expect(overQuota.status).toBe(429);
     expect(overQuota.body).toEqual({ error: 'UPLOAD_QUOTA_EXCEEDED' });
     expect(ctx.oss.calls.signParts).toHaveLength(10);
+  });
+
+  describe('24-hour quota window', () => {
+    const stale = new Date('2026-12-18T11:59:59.999Z');
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-19T12:00:00Z') });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function seedUploads(
+      ctx: UploadsContext,
+      count: number,
+      status: AttachmentStatus,
+      createdAt: Date,
+    ) {
+      await ctx.db
+        .insertInto('attachments')
+        .values(
+          Array.from({ length: count }, (_, index) => ({
+            owner_id: ids.trainee,
+            kind: 'set_video' as const,
+            oss_key: `${createdAt.toISOString()}/${String(index)}.mp4`,
+            content_type: 'video/mp4',
+            size_bytes: MB,
+            part_count: 1,
+            status,
+            created_at: createdAt,
+          })),
+        )
+        .execute();
+    }
+
+    it('ignores 10 uploading rows older than 24 hours', async () => {
+      const ctx = await makeUploadsContext();
+      await seedUploads(ctx, 10, 'uploading', stale);
+
+      const response = await initiateUpload(ctx, ctx.traineeToken);
+
+      expect(response.status).toBe(201);
+    });
+
+    it.each(['uploading', 'completing', 'aborting'] as const)(
+      'counts 9 %s rows exactly 24 hours old and ignores 5 older rows',
+      async (status) => {
+        const ctx = await makeUploadsContext();
+        await seedUploads(ctx, 5, status, stale);
+        await seedUploads(ctx, 9, status, new Date('2026-12-18T12:00:00Z'));
+
+        const tenth = await initiateUpload(ctx, ctx.traineeToken);
+        expect(tenth.status).toBe(201);
+
+        const overQuota = await initiateUpload(ctx, ctx.traineeToken);
+        expect(overQuota.status).toBe(429);
+        expect(overQuota.body).toEqual({ error: 'UPLOAD_QUOTA_EXCEEDED' });
+      },
+    );
   });
 
   it('rejects camelCase request fields (snake_case wire shape)', async () => {
