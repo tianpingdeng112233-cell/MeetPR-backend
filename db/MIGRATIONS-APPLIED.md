@@ -788,3 +788,5 @@ Claude 经 David 批准，手工执行 0101 的 `CREATE TABLE IF NOT EXISTS coac
   - 53 处浏览器原生 confirm、alert 换成自建确认框。
 
   不碰后端接口与 `/coach/alert-states`。构建带 `VITE_API_BASE=''` 与两条国内安装链接（计数 2，`'/api'` 计数 0），入口 `assets/index-DwkyBq77.js`。回退：重部署镜像 `sha-c48f36f6…`。Global 未改。
+
+- **2026-12-20（spec 053 换装已上线，无迁移）** [#581](https://github.com/tianpingdeng112233-cell/MeetPR-backend/pull/581) 合入 staging `5d2ed4e1`，[国内 SAE 部署](https://github.com/tianpingdeng112233-cell/MeetPR-backend/actions/runs/50592613168) 成功，镜像 `sha-5d2ed4e1537457357b5629c1500be12f5a7940b4`；`/health` 连续三次 200，线上入口 `assets/index-DwkyBq77.js` sha256 与本地构建一致，旧入口 404，老地址同样换装。未验：线上真实教练号登录走查。
