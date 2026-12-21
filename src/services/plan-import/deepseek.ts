@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import { OutlineSchema, SourceCellSchema, type PlanImportModel, type UsageObserver } from './model';
-import { OUTLINE_PROMPT, WEEK_PROMPT } from './prompts';
+import { OUTLINE_PROMPT, PARTIAL_WEEK_PROMPT, WEEK_PROMPT } from './prompts';
 import { PlanImportModelError, runModelCall } from './retry';
 import { prepareCycleOutline } from './day-cycles';
 import { parseWeekSkeleton } from './week-skeleton';
@@ -149,22 +149,29 @@ export function createDeepSeekPlanImportModel(options: {
         },
         onUsage,
       ),
-    parseWeek: (input, onUsage) =>
-      complete(
+    parseWeek: (input, onUsage) => {
+      const prompt = input.partial_weekdays ? PARTIAL_WEEK_PROMPT : WEEK_PROMPT;
+      return complete(
         'week',
         input.correction_cells
-          ? `${WEEK_PROMPT}\n上一次输出把这些格子合并成了一个动作：${JSON.stringify(SourceCellSchema.array().parse(input.correction_cells))}；名字为空只有组次的行、以及各组处方不同的行，都要作为同名的另一个动作返回。`
-          : WEEK_PROMPT,
+          ? `${prompt}\n上一次输出把这些格子合并成了一个动作：${JSON.stringify(SourceCellSchema.array().parse(input.correction_cells))}；名字为空只有组次的行、以及各组处方不同的行，都要作为同名的另一个动作返回。`
+          : prompt,
         { index: input.index, cells: input.cells, header_cells: input.header_cells },
         (value) => {
           if (z.object({ region_suspect: z.literal(true) }).safeParse(value).success)
             throw new PlanImportModelError('REGION_SUSPECT');
-          const result = parseWeekSkeleton(value, input.cells, input.header_cells);
+          const { week: result } = parseWeekSkeleton(
+            value,
+            input.cells,
+            input.header_cells,
+            input.partial_weekdays,
+          );
           if (result.index !== input.index) throw new Error('MODEL_UNKNOWN_WEEK');
           return result;
         },
         onUsage,
         input.correction_cells === undefined,
-      ),
+      );
+    },
   };
 }

@@ -230,6 +230,7 @@ export function planImportsRouter(deps: {
         body.data.weeks.map((week) => ({
           index: week.index,
           cells: week.cells,
+          ...(body.data.partial_weekdays ? { partial_weekdays: true } : {}),
           header_cells:
             (week.sheet &&
             body.data.header_cells_by_sheet &&

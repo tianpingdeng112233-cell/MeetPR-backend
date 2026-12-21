@@ -97,6 +97,50 @@ afterEach(async () => {
 });
 
 describe('coach plan imports', () => {
+  it('forwards partial_weekdays, keeps labels out of logs and rejects unknown fields', async () => {
+    const logs: string[] = [];
+    const logger = pino({ level: 'info' }, { write: (line) => logs.push(line) });
+    const days = [0, 0, null].map((weekday, i) => ({
+      ...weekResult(0).days[0],
+      day_index: i + 1,
+      weekday,
+      label_cell: [i + 1, 1],
+    }));
+    const parseWeek = vi.fn().mockResolvedValue({ index: 0, start_date: null, days });
+    const ctx = await enabledContext(
+      { outline: vi.fn().mockResolvedValue(outline), parseWeek },
+      logger,
+    );
+    const created = await request(ctx.app)
+      .post('/coach/plan-imports')
+      .set(auth(ctx.coachToken))
+      .send(input);
+    const post = (body: unknown) =>
+      request(ctx.app)
+        .post(`/coach/plan-imports/${String(created.body.import_id)}/weeks`)
+        .set(auth(ctx.coachToken))
+        .send(body);
+    const cells = [
+      [1, 1, 'PRIVATE_DAY1 周一'],
+      [2, 1, 'PRIVATE_DAY2 周一'],
+      [3, 1, 'PRIVATE_DAY3 周末'],
+    ];
+    const body = { partial_weekdays: true, header_cells: [], weeks: [{ index: 0, cells }] };
+    const response = await post(body);
+    expect(response.status).toBe(200);
+    expect(parseWeek.mock.calls[0]?.[0]).toMatchObject({ partial_weekdays: true });
+    expect(response.body.weeks[0].days).toMatchObject([
+      { weekday: 0, label: { text: 'PRIVATE_DAY1 周一' } },
+      { weekday: null, weekday_conflict: 1, label: { text: 'PRIVATE_DAY2 周一' } },
+      { weekday: null, label: { text: 'PRIVATE_DAY3 周末' } },
+    ]);
+    expect((await post({ ...body, unknown: true })).status).toBe(400);
+    expect((await post({ ...body, partial_weekdays: 'true' })).status).toBe(400);
+    expect(parseWeek).toHaveBeenCalledTimes(1);
+    expect(logs.join('')).toContain('plan_import');
+    expect(logs.join('')).not.toContain('PRIVATE_DAY');
+  });
+
   it.each([
     {
       label: 'empty reps with unparsed reps',
@@ -1508,15 +1552,75 @@ async function groundingResponse(
     .post('/coach/plan-imports')
     .set(auth(ctx.coachToken))
     .send(input);
-  const response = await request(ctx.app)
-    .post(`/coach/plan-imports/${String(created.body.import_id)}/weeks`)
-    .set(auth(ctx.coachToken))
-    .send({ header_cells: [], weeks: [{ index: 0, cells }] });
-  expect(response.status).toBe(200);
-  return response.body.weeks[0] as WeekResult;
+  return compareGroundingResponses(ctx, String(created.body.import_id), cells);
+}
+
+async function compareGroundingResponses(
+  ctx: TestContext,
+  importId: string,
+  cells: WeekInput['cells'],
+  header_cells: WeekInput['header_cells'] = [],
+) {
+  const send = async (options: { partial_weekdays?: true }) => {
+    const response = await request(ctx.app)
+      .post(`/coach/plan-imports/${importId}/weeks`)
+      .set(auth(ctx.coachToken))
+      .send({ ...options, header_cells, weeks: [{ index: 0, cells }] });
+    expect(response.status).toBe(200);
+    return response.body.weeks[0] as WeekResult;
+  };
+  const legacy = await send({});
+  const partial = await send({ partial_weekdays: true });
+  const comparable = structuredClone(partial);
+  if ('days' in comparable) {
+    for (const day of comparable.days) delete day.label;
+  }
+  expect(comparable, 'partial_weekdays=true must preserve legacy grounding').toEqual(legacy);
+  return partial;
 }
 
 describe('sheet grounding', () => {
+  it.each([false, true])(
+    'keeps labels with recovered header blocks (calendar=%s)',
+    async (calendar) => {
+      const { headings, body, days } = regroupFixture(calendar);
+      const reply = days.map((day, i) => ({
+        ...day,
+        label_cell: i < 4 ? [0] : headings[i - 4]?.slice(0, 2),
+      }));
+      const week = await groundingResponse(reply, [...headings, ...body]);
+      expect(week.days.map((day) => day.label)).toEqual(
+        headings.map(([row, col, text]) => ({ cell: [row, col], text })),
+      );
+    },
+  );
+
+  it('adds the original label without changing legacy cross-row diagnostics', async () => {
+    const source: [number, number][] = [
+      [1, 1],
+      [2, 1],
+      [2, 2],
+    ];
+    const week = await groundingResponse(
+      [
+        {
+          weekday: 0,
+          day_index: 1,
+          rest: false,
+          label_cell: [1, 1],
+          exercises: [groundingExercise(source)],
+        },
+      ],
+      [
+        [1, 1, '合成日标签'],
+        [2, 1, '合成动作甲'],
+        [2, 2, '2×11'],
+      ],
+    );
+    expect(week.days[0]?.label).toEqual({ cell: [1, 1], text: '合成日标签' });
+    expect(week.unreadable).toMatchObject([{ reason: 'OTHER', source_cells: source }]);
+  });
+
   it('grounding case 1 normalizes serial dates only at model inputs', async () => {
     const cells: [number, number, string][] = [
       [1, 1, '36526'],
@@ -1533,17 +1637,17 @@ describe('sheet grounding', () => {
       .set(auth(ctx.coachToken))
       .send({ ...input, sheets: [{ name: '2026', cells }] });
     expect(created.status).toBe(200);
-    await request(ctx.app)
-      .post(`/coach/plan-imports/${String(created.body.import_id)}/weeks`)
-      .set(auth(ctx.coachToken))
-      .send({ header_cells: [[9, 9, '73050']], weeks: [{ index: 0, cells }] });
+    await compareGroundingResponses(ctx, String(created.body.import_id), cells, [[9, 9, '73050']]);
     expect(model.outline.mock.calls[0]?.[0]).toMatchObject({
       sheets: [{ cells: [[1, 1, '2000-01-01'], ...cells.slice(1)] }],
     });
-    expect(model.parseWeek.mock.calls[0]?.[0]).toMatchObject({
-      cells: [[1, 1, '2000-01-01'], ...cells.slice(1)],
-      header_cells: [[9, 9, '2099-12-31']],
-    });
+    expect(model.parseWeek).toHaveBeenCalledTimes(2);
+    for (const [week] of model.parseWeek.mock.calls) {
+      expect(week).toMatchObject({
+        cells: [[1, 1, '2000-01-01'], ...cells.slice(1)],
+        header_cells: [[9, 9, '2099-12-31']],
+      });
+    }
     expect(cells[0]?.[2]).toBe('36526');
   });
   it('grounding case 2 anchors weekdays across an empty horizontal column block', async () => {
