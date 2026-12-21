@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
-import request from 'supertest';
+import { supertestApp as request } from '../helpers/supertest';
 import { describe, expect, it } from 'vitest';
 
 import type { TestContext } from '../helpers/studentActions';
@@ -8,6 +9,7 @@ import { auth, createPublishedPlan, ids, makeContext } from '../helpers/studentA
 const newFieldDefaults = {
   load_mode: null,
   pct_anchor: null,
+  top_set_drop_kg: null,
   target_pct: null,
   target_rpe: null,
   rir_target: null,
@@ -27,11 +29,16 @@ function baseSet(setNumber: number) {
   };
 }
 
+async function migrateDrops(ctx: TestContext) {
+  await sql.raw(readFileSync('db/migrations/0109-top-set-drop.sql', 'utf8')).execute(ctx.db);
+}
+
 async function makePlanContext() {
   const ctx = await makeContext();
   await sql`ALTER TABLE plan_sets ALTER COLUMN target_value TYPE TEXT`.execute(ctx.db);
   await sql`ALTER TABLE plan_sets ALTER COLUMN intensity_mode DROP NOT NULL`.execute(ctx.db);
   await sql`ALTER TABLE plan_sets ALTER COLUMN target_value DROP NOT NULL`.execute(ctx.db);
+  await migrateDrops(ctx);
   const plan = await createPublishedPlan(ctx);
   return { ctx, plan };
 }
@@ -909,4 +916,425 @@ describe('D1 canonical legacy roundtrip', () => {
       expect(after).toEqual([{ ...before[0], target_reps: 8 }, before[1]]);
     },
   );
+});
+
+describe('spec 088 top-set drops', () => {
+  const drop = { ...baseSet(2), load_mode: 'free_weight', top_set_drop_kg: 10 };
+  const legacyProjection = { intensity_mode: 'rpe', target_value: '10.00' };
+
+  it.each(['free_weight', 'legacy', 'explicit null'])(
+    'rewrites a projected drop via batch with %s',
+    async (shape) => {
+      const { ctx } = await makePlanContext();
+      const draft = await createDraftPlan(ctx);
+      const url = '/plans/' + draft.id;
+      const batch = (set: object, delete_day_ids: string[] = []) =>
+        request(ctx.app)
+          .post(url + '/days/batch')
+          .set(auth(ctx.coachToken))
+          .send({ ...batchBody(set), delete_day_ids })
+          .expect(200);
+      const initial = await batch({ ...drop, coach_note: '慢下放' });
+      const day = initial.body.days[0];
+      const projected = day.exercises[0].sets[0];
+      expect(projected).toMatchObject({
+        ...legacyProjection,
+        load_mode: 'free_weight',
+        top_set_drop_kg: '10.0',
+        coach_note: '慢下放\n顶组 -10 kg',
+      });
+      const input =
+        shape === 'legacy'
+          ? { ...baseSet(2), ...legacyProjection, coach_note: projected.coach_note }
+          : { ...projected, top_set_drop_kg: shape === 'explicit null' ? null : undefined };
+      const rewritten = await batch(input, [day.id]);
+      const saved = rewritten.body.days[0].exercises[0].sets[0];
+      expect(saved).toMatchObject({
+        ...legacyProjection,
+        load_mode: 'free_weight',
+        top_set_drop_kg: shape === 'explicit null' ? null : '10.0',
+        coach_note: shape === 'explicit null' ? '慢下放' : '慢下放\n顶组 -10 kg',
+      });
+      const read = await request(ctx.app).get(url).set(auth(ctx.coachToken)).expect(200);
+      expect(read.body.days[0].exercises[0].sets).toStrictEqual([saved]);
+      expect(
+        await ctx.db
+          .selectFrom('plan_sets')
+          .select('coach_note')
+          .where('id', '=', saved.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ coach_note: '慢下放' });
+      if (shape === 'explicit null') {
+        const replay = await batch({ ...saved, top_set_drop_kg: undefined }, [
+          rewritten.body.days[0].id,
+        ]);
+        expect(replay.body.days[0].exercises[0].sets[0]).toMatchObject({
+          top_set_drop_kg: null,
+          coach_note: '慢下放',
+        });
+      }
+    },
+  );
+
+  it.each([{ load_mode: 'free_weight' }, legacyProjection])(
+    'recovers a hint-only drop on create with %j',
+    async (fields) => {
+      const { ctx, plan } = await makePlanContext();
+      const created = await createSet(ctx, plan.planExerciseId, {
+        ...baseSet(2),
+        ...fields,
+        coach_note: '顶组 -7.5 kg',
+      }).expect(201);
+      expect(created.body).toMatchObject({
+        ...legacyProjection,
+        load_mode: 'free_weight',
+        top_set_drop_kg: '7.5',
+        coach_note: '顶组 -7.5 kg',
+      });
+      expect(
+        await ctx.db
+          .selectFrom('plan_sets')
+          .select('coach_note')
+          .where('id', '=', responseId(created))
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ coach_note: null });
+    },
+  );
+
+  it.each([
+    { fields: { load_mode: 'free_weight' }, hint: '顶组 -500 kg' },
+    { fields: legacyProjection, hint: '顶组 -3.2 kg' },
+    { fields: { load_mode: 'rpe', target_rpe: 8 }, hint: '顶组 -10 kg' },
+    { fields: { load_mode: 'free_weight', target_rpe: 8 }, hint: '顶组 -10 kg' },
+    { fields: { load_mode: 'free_weight', target_pct: 90 }, hint: '顶组 -10 kg' },
+    { fields: { load_mode: 'free_weight', rir_target: 0 }, hint: '顶组 -10 kg' },
+  ])('keeps literal notes on create with %j', async ({ fields, hint }) => {
+    const { ctx, plan } = await makePlanContext();
+    const coach_note = '慢下放\n' + hint;
+    const created = await createSet(ctx, plan.planExerciseId, {
+      ...baseSet(2),
+      ...fields,
+      coach_note,
+    }).expect(201);
+    expect(created.body).toMatchObject({ top_set_drop_kg: null, coach_note });
+  });
+
+  it('round-trips the legacy projection and stores only the original coach note', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const created = await createSet(ctx, plan.planExerciseId, { ...drop, coach_note: '慢下放' });
+    expect(created.status).toBe(201);
+    const id = responseId(created);
+    const expected = {
+      ...newFieldDefaults,
+      ...drop,
+      id,
+      plan_exercise_id: plan.planExerciseId,
+      top_set_drop_kg: '10.0',
+      intensity_mode: 'rpe',
+      target_value: '10.00',
+      coach_note: '慢下放\n顶组 -10 kg',
+      rest_seconds: null,
+      created_at: created.body.created_at,
+    };
+    expect(created.body).toStrictEqual(expected);
+    const patch = (body: object) =>
+      request(ctx.app)
+        .patch('/plans/sets/' + id)
+        .set(auth(ctx.coachToken))
+        .send(body);
+    const legacy = {
+      intensity_mode: 'rpe',
+      target_value: '10.00',
+      coach_note: expected.coach_note,
+    };
+    for (const payload of [created.body, legacy, { ...legacy, load_mode: null }]) {
+      const saved = await patch(payload);
+      expect(saved.status).toBe(200);
+      expect(saved.body).toStrictEqual(expected);
+      expect(
+        await ctx.db
+          .selectFrom('plan_sets')
+          .select('coach_note')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ coach_note: '慢下放' });
+    }
+    const edited = await patch({ top_set_drop_kg: '7.50', coach_note: expected.coach_note });
+    expect(edited.body).toStrictEqual({
+      ...expected,
+      top_set_drop_kg: '7.5',
+      coach_note: '慢下放\n顶组 -7.5 kg',
+    });
+    const read = await request(ctx.app)
+      .get('/plans/' + plan.planId)
+      .set(auth(ctx.traineeToken));
+    expect(read.body.days[0].exercises[0].sets[1]).toStrictEqual(edited.body);
+    expect((await patch({ target_rpe: 8 })).status).toBe(422);
+    const switched = await patch({
+      load_mode: 'rpe',
+      target_rpe: 8,
+      coach_note: edited.body.coach_note,
+    });
+    expect(switched.body).toMatchObject({
+      load_mode: 'rpe',
+      top_set_drop_kg: null,
+      coach_note: '慢下放',
+    });
+  });
+
+  it('accepts both bounds, strips only the final hint and allows a full-length note to round-trip', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const note = '顶组 -10 kg\n'.padEnd(500, '慢');
+    const created = await createSet(ctx, plan.planExerciseId, {
+      ...drop,
+      top_set_drop_kg: 0.5,
+      coach_note: note,
+    });
+    expect(created.body.coach_note).toBe(note + '\n顶组 -0.5 kg');
+    const patch = (body: object) =>
+      request(ctx.app)
+        .patch('/plans/sets/' + responseId(created))
+        .set(auth(ctx.coachToken))
+        .send(body);
+    expect((await patch(created.body)).body).toStrictEqual(created.body);
+    const edited = await patch({ top_set_drop_kg: 200, coach_note: null });
+    expect(edited.body).toMatchObject({ top_set_drop_kg: '200.0', coach_note: '顶组 -200 kg' });
+    const cleared = await patch({ top_set_drop_kg: null, coach_note: edited.body.coach_note });
+    expect(cleared.body).toMatchObject({ top_set_drop_kg: null, coach_note: null });
+  });
+
+  it.each([
+    { load_mode: 'bodyweight' },
+    { load_mode: 'pct', target_pct: 90 },
+    { target_rpe: 8 },
+    { target_pct: 90 },
+    { rir_target: 0 },
+    { top_set_drop_kg: 0 },
+    { top_set_drop_kg: 200.5 },
+    { top_set_drop_kg: '7.25' },
+  ])('rejects %j on create, patch and batch', async (fields) => {
+    const { ctx, plan } = await makePlanContext();
+    const draft = await createDraftPlan(ctx);
+    const id = await firstSetId(ctx, plan.planExerciseId);
+    const body = { ...drop, ...fields };
+    const patch = await request(ctx.app)
+      .patch('/plans/sets/' + id)
+      .set(auth(ctx.coachToken))
+      .send(body);
+    const create = await createSet(ctx, plan.planExerciseId, body);
+    const batch = await request(ctx.app)
+      .post('/plans/' + draft.id + '/days/batch')
+      .set(auth(ctx.coachToken))
+      .send(batchBody(body));
+    expect([create.status, patch.status, batch.status]).toEqual([422, 422, 422]);
+  });
+
+  it('keeps mixed reps, modes and individual drops in one batch exercise', async () => {
+    const { ctx } = await makePlanContext();
+    const draft = await createDraftPlan(ctx);
+    const sets = [
+      { ...baseSet(1), target_reps: 3, load_mode: 'rpe', target_rpe: 8 },
+      { ...drop, coach_note: '顶组 -10 kg' },
+      { ...drop, set_number: 3, top_set_drop_kg: 15 },
+      { ...drop, set_number: 4, top_set_drop_kg: 20 },
+    ];
+    const url = '/plans/' + draft.id;
+    const batch = await request(ctx.app)
+      .post(url + '/days/batch')
+      .set(auth(ctx.coachToken))
+      .send(batchBody(sets));
+    expect(batch.status).toBe(200);
+    const saved = batch.body.days[0].exercises[0].sets;
+    expect(saved).toMatchObject([
+      { ...sets[0], target_rpe: '8.0', top_set_drop_kg: null },
+      { ...sets[1], top_set_drop_kg: '10.0' },
+      { ...sets[2], top_set_drop_kg: '15.0', coach_note: '顶组 -15 kg' },
+      { ...sets[3], top_set_drop_kg: '20.0', coach_note: '顶组 -20 kg' },
+    ]);
+    const read = await request(ctx.app).get(url).set(auth(ctx.coachToken));
+    expect(read.body.days[0].exercises[0].sets).toStrictEqual(saved);
+    expect(
+      await ctx.db
+        .selectFrom('plan_sets')
+        .select('coach_note')
+        .where('id', '=', saved[1].id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ coach_note: null });
+  });
+
+  it('projects pending revisions once and keeps the hint out of saved content', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const url = '/plans/' + plan.planId + '/pending-revision';
+    const content = { sets: [{ ...drop, coach_note: '慢下放' }, baseSet(1)] };
+    const save = (data: object) =>
+      request(ctx.app)
+        .put(url)
+        .set(auth(ctx.coachToken))
+        .send({ version: 1, content_hash: 'hash', content: data });
+    expect((await save(content)).status).toBe(200);
+    const read = () => request(ctx.app).get(url).set(auth(ctx.coachToken));
+    const projected = (await read()).body.content;
+    expect(projected.sets[0]).toMatchObject({
+      top_set_drop_kg: '10.0',
+      coach_note: '慢下放\n顶组 -10 kg',
+      intensity_mode: 'rpe',
+      target_value: '10.00',
+    });
+    expect(projected.sets[1].top_set_drop_kg).toBeNull();
+    expect((await save(projected)).status).toBe(200);
+    expect((await read()).body.content).toStrictEqual(projected);
+    const stored = await ctx.db
+      .selectFrom('plan_pending_revisions')
+      .select('content')
+      .where('plan_id', '=', plan.planId)
+      .executeTakeFirstOrThrow();
+    expect(JSON.stringify(stored.content)).not.toContain('顶组 -10 kg');
+  });
+
+  it('leaves metadata and unfinished editor inputs untouched in pending revisions', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const url = '/plans/' + plan.planId + '/pending-revision';
+    const content = {
+      metadata: { ...drop, coach_note: '顶组 -10 kg', original: baseSet(2) },
+      sets: [{ ...drop, top_set_drop_kg: '' }],
+    };
+    await request(ctx.app)
+      .put(url)
+      .set(auth(ctx.coachToken))
+      .send({ version: 1, content_hash: 'hash', content })
+      .expect(200);
+    const read = await request(ctx.app).get(url).set(auth(ctx.coachToken));
+    expect(read.body.content).toStrictEqual(content);
+  });
+
+  it('does not double a matching legacy note when adding a drop without editing the note', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const created = await createSet(ctx, plan.planExerciseId, {
+      ...baseSet(2),
+      load_mode: 'free_weight',
+      target_rpe: 8,
+      coach_note: '慢下放\n顶组 -10 kg',
+    });
+    expect(created.body).toMatchObject({
+      top_set_drop_kg: null,
+      coach_note: '慢下放\n顶组 -10 kg',
+    });
+    const saved = await request(ctx.app)
+      .patch('/plans/sets/' + responseId(created))
+      .set(auth(ctx.coachToken))
+      .send({ target_rpe: null, top_set_drop_kg: 10 });
+    expect(saved.body.coach_note).toBe('慢下放\n顶组 -10 kg');
+  });
+
+  it('keeps the 500-character validation error for literal notes on ordinary sets', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const coach_note = '慢'.repeat(500) + '\n顶组 -10 kg';
+    const created = await createSet(ctx, plan.planExerciseId, {
+      ...baseSet(2),
+      load_mode: 'free_weight',
+      target_rpe: 8,
+      coach_note,
+    });
+    const id = await firstSetId(ctx, plan.planExerciseId);
+    const patched = await request(ctx.app)
+      .patch('/plans/sets/' + id)
+      .set(auth(ctx.coachToken))
+      .send({ coach_note });
+    expect([created.status, patched.status]).toEqual([422, 400]);
+    for (const response of [created, patched]) {
+      expect(response.body.issues).toEqual([
+        { path: ['coach_note'], message: 'String must contain at most 500 character(s)' },
+      ]);
+    }
+  });
+
+  it('preserves a logged published two-exercise top-set percentage through migration', async () => {
+    const ctx = await makeContext();
+    await sql`ALTER TABLE plan_sets ALTER COLUMN target_value TYPE TEXT`.execute(ctx.db);
+    const plan = await createPublishedPlan(ctx);
+    const second = await ctx.db
+      .insertInto('plan_exercises')
+      .values({
+        plan_day_id: plan.dayId,
+        exercise_id: ids.exercise,
+        is_main_lift: true,
+        sort_order: 1,
+        notes: null,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await ctx.db
+      .insertInto('plan_sets')
+      .values({
+        plan_exercise_id: second.id,
+        set_number: 1,
+        target_reps: 5,
+        set_type: 'working',
+        load_mode: 'pct',
+        pct_anchor: 'top_set',
+        target_pct: '90.0',
+        intensity_mode: 'rpe',
+        target_value: '9.00',
+        coach_note: '顶组 -10 kg',
+      })
+      .execute();
+    await ctx.db
+      .insertInto('set_logs')
+      .values({
+        student_id: ids.trainee,
+        plan_exercise_id: plan.planExerciseId,
+        exercise_id: ids.exercise,
+        set_index: 0,
+        weight_kg: '100.00',
+        reps: 5,
+        completed: true,
+        failed: false,
+        assumed: false,
+        adhoc: false,
+        logged_date: '2026-05-01',
+      })
+      .execute();
+    const read = () =>
+      request(ctx.app)
+        .get('/plans/' + plan.planId)
+        .set(auth(ctx.traineeToken));
+    const before = await read();
+    expect(before.body.days[0].exercises).toMatchObject([
+      { has_logs: true },
+      { sets: [{ pct_anchor: 'top_set', target_pct: '90.0', coach_note: '顶组 -10 kg' }] },
+    ]);
+    await migrateDrops(ctx);
+    const after = await read();
+    const legacy = {
+      ...newFieldDefaults,
+      ...baseSet(1),
+      id: expect.any(String),
+      created_at: expect.any(String),
+      rest_seconds: null,
+      coach_note: null,
+    };
+    const [top, backoff] = after.body.days[0].exercises;
+    expect(top.sets).toStrictEqual([
+      {
+        ...legacy,
+        plan_exercise_id: plan.planExerciseId,
+        intensity_mode: 'weight',
+        target_value: '100.00',
+        target_weight: '100.00',
+      },
+    ]);
+    expect(backoff.sets).toStrictEqual([
+      {
+        ...legacy,
+        plan_exercise_id: second.id,
+        intensity_mode: 'rpe',
+        target_value: '9.00',
+        load_mode: 'pct',
+        pct_anchor: 'top_set',
+        target_pct: '90.0',
+        coach_note: '顶组 -10 kg',
+      },
+    ]);
+    expect(after.body).toStrictEqual(before.body);
+  });
 });

@@ -96,6 +96,7 @@ describe('plan intensity domain', () => {
     ).toEqual({
       load_mode: 'weight_range',
       pct_anchor: null,
+      top_set_drop_kg: null,
       target_pct: null,
       target_rpe: null,
       rir_target: null,

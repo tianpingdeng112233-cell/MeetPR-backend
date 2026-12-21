@@ -13,6 +13,8 @@ import {
 import { isIsoCalendarDate, utcDate, utcDateOnly } from '../../utils/date';
 import {
   intensityState,
+  parseDropHint,
+  stripDropHint,
   usesLegacyIntensityShape,
   usesNewIntensityShape,
   validateIntensityState,
@@ -253,6 +255,7 @@ interface SetBodyValidationShape {
   target_value?: string | undefined;
   load_mode?: (typeof LOAD_MODES)[number] | null | undefined;
   pct_anchor?: (typeof PCT_ANCHORS)[number] | null | undefined;
+  top_set_drop_kg?: string | null | undefined;
   target_pct?: string | null | undefined;
   target_rpe?: string | null | undefined;
   rir_target?: string | null | undefined;
@@ -321,6 +324,7 @@ const PlanSetBodySchema = z.object({
   target_value: TargetValueSchema.optional(),
   load_mode: z.enum(LOAD_MODES).nullable().optional(),
   pct_anchor: z.enum(PCT_ANCHORS).nullable().optional(),
+  top_set_drop_kg: TargetValueSchema.nullable().optional(),
   target_pct: TargetValueSchema.nullable().optional(),
   target_rpe: TargetValueSchema.nullable().optional(),
   rir_target: TargetValueSchema.nullable().optional(),
@@ -332,11 +336,39 @@ const PlanSetBodySchema = z.object({
   set_type: z.enum(SET_TYPES),
   rest_seconds: z.number().int().min(0).max(3600).nullable().optional(),
   // Student-visible cue carried alongside the structured target (spec 043 §G).
-  coach_note: z.string().max(500).nullable().optional(),
+  coach_note: z.string().nullable().optional(),
 });
 
-export const CreatePlanSetBodySchema = PlanSetBodySchema.superRefine((data, ctx) => {
+export const CoachNoteSchema = z.string().max(500).nullable().optional();
+
+function validateCoachNote(note: string | null | undefined, ctx: z.RefinementCtx): void {
+  const result = CoachNoteSchema.safeParse(note, { path: ['coach_note'] });
+  if (!result.success) {
+    for (const issue of result.error.issues) ctx.addIssue(issue);
+  }
+}
+
+export const CreatePlanSetBodySchema = PlanSetBodySchema.transform((set) => {
+  if (set.coach_note == null) return set;
+  if (set.top_set_drop_kg != null) {
+    return { ...set, coach_note: stripDropHint(set.coach_note) };
+  }
+
+  // Batch and create have no previous row. Only recover a valid, unambiguous projection.
+  const legacy =
+    usesLegacyIntensityShape(set) &&
+    set.intensity_mode === 'rpe' &&
+    Number(set.target_value) === 10;
+  if (set.load_mode !== 'free_weight' && !legacy) return set;
+  const hint = parseDropHint(set.coach_note);
+  if (!hint) return set;
+  const recovered = { ...set, ...hint, load_mode: 'free_weight' as const };
+  if (validateIntensityState(intensityState(recovered)).length) return set;
+  // Remove a cleared hint too, so the next legacy write cannot revive the drop.
+  return set.top_set_drop_kg === null ? { ...set, coach_note: hint.coach_note } : recovered;
+}).superRefine((data, ctx) => {
   validateSetCommon(data, ctx);
+  validateCoachNote(data.coach_note, ctx);
   if (usesNewIntensityShape(data) && !usesLegacyIntensityShape(data)) {
     if (data.load_mode === undefined) {
       ctx.addIssue({
@@ -369,6 +401,8 @@ export const CreatePlanSetBodySchema = PlanSetBodySchema.superRefine((data, ctx)
 
 export const PatchPlanSetBodySchema = PlanSetBodySchema.partial().superRefine((data, ctx) => {
   validateSetCommon(data, ctx);
+  // The existing row determines whether the suffix is protocol or literal text.
+  validateCoachNote(data.coach_note == null ? null : stripDropHint(data.coach_note), ctx);
   if (usesNewIntensityShape(data) && !usesLegacyIntensityShape(data)) {
     addIntensityIssues(validateIntensityValues(intensityState(data)), ctx);
   } else {
@@ -389,18 +423,30 @@ const templateSet = PlanSetBodySchema.pick({
   target_pct: true,
   target_rpe: true,
 })
-  .extend({ load_mode: z.enum(['pct', 'rpe', 'free_weight', 'bodyweight']).nullable() })
+  .extend({
+    load_mode: z.enum(['pct', 'rpe', 'free_weight', 'bodyweight']).nullable(),
+    pct_anchor: z.literal('top_set').optional(),
+    top_set_drop_kg: TargetValueSchema.optional(),
+  })
   .strict()
   .superRefine((set, ctx) => {
     validateSetCommon(set, ctx);
-    if (set.load_mode === 'pct' || set.load_mode === 'rpe') {
+    if (set.load_mode != null) {
       addIntensityIssues(validateIntensityState(intensityState(set)), ctx);
-    } else if (set.target_pct != null || set.target_rpe != null) {
+    } else if (set.pct_anchor != null || set.top_set_drop_kg != null) {
+      ctx.addIssue({ code: 'custom', message: 'A top-set reference requires a load mode' });
+    }
+    if (
+      set.load_mode !== 'pct' &&
+      set.load_mode !== 'rpe' &&
+      (set.target_pct != null || set.target_rpe != null)
+    ) {
       ctx.addIssue({ code: 'custom', message: 'Only pct and rpe template sets can have a target' });
     }
   })
   .transform((set) => ({
     ...set,
+    ...(set.top_set_drop_kg === undefined ? {} : { top_set_drop_kg: Number(set.top_set_drop_kg) }),
     target_reps_max: set.target_reps_max ?? null,
     target_pct: set.target_pct == null ? null : Number(set.target_pct),
     target_rpe: set.target_rpe == null ? null : Number(set.target_rpe),
