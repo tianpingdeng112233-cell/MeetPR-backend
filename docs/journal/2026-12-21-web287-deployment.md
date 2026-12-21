@@ -20,3 +20,10 @@ David 在可交互稿上定稿并要求直接上线。[网页 #287](https://gith
 - 从合并提交按 build-push-staging.yml 的同源基址和国内两条安装链接生成 24 份文件，与 `web/` 逐文件比对一致。入口 `index-BHvu8NHs.js`，SHA-256 `db6a37241e54a7b8720421323588d35683afb0e92cf2876c205f602aa269089e`。同源标记和两条安装链接已核对。
 - 相对线上镜像 `8077400`，staging 只多文档提交（#589–#592）和本次静态包，无新迁移。
 - 没验到：本机后端没配识别密钥，导入走到生成草稿这一步只有单元测试覆盖，上线后用真账号补验。
+
+## 上线验收
+
+- [#593](https://github.com/tianpingdeng112233-cell/MeetPR-backend/pull/593/files) 在 [CI](https://github.com/tianpingdeng112233-cell/MeetPR-backend/actions/runs/50793780845) 通过后合入 staging `72b5842`。合并提交的 [CI](https://github.com/tianpingdeng112233-cell/MeetPR-backend/actions/runs/50794525219) 与 [镜像检查和 ACR 推送](https://github.com/tianpingdeng112233-cell/MeetPR-backend/actions/runs/50794525178) 均通过。相对前一已部署镜像 `8077400` 只有网页和文档变化，无新迁移。
+- 指定镜像 `sha-72b58420253d4285791cb9dc4010e49e586076b9` [部署国内 SAE](https://github.com/tianpingdeng112233-cell/MeetPR-backend/actions/runs/50795393667) 一次成功。部署前两入口 /coach 均为上一版 `index-B7gMbEcE.js`；部署后国内域名和旧 HTTP 入口各查三次，/health 均返回 200，/coach 的入口脚本均为 `index-BHvu8NHs.js`。国内站下载 24/24 份文件与构建逐字节相同。
+- 没验到：线上没有用真实教练账号登录走查；导入走到生成草稿这一步没有在线上复验。两项留给 David 用真账号看。
+- 回退：重新部署前一镜像 `sha-807740005ee4b12c0ef452f296f198f2882c35ac`。前版及本次部署镜像见[台账](../../db/MIGRATIONS-APPLIED.md)。
