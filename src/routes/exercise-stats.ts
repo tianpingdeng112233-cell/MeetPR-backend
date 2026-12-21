@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { hasCoachReadAccess } from '../db/bonds';
 import type { Database } from '../db/types';
+import { supportsTargets } from './plans/target-compatibility';
 import { fetchExerciseStatsDetail, fetchExerciseStatsOverview } from '../handlers/exercise-stats';
 import { requireRole } from '../middleware/auth';
 import { route, validationEnvelope } from './http';
@@ -58,9 +59,10 @@ export function coachExerciseStatsRouter(deps: ExerciseStatsRouterDeps): Express
               ? { sets: query.data.sets, reps: query.data.reps }
               : undefined,
             req.headers['x-meetpr-caps'],
+            supportsTargets(req),
           )
         : await fetchExerciseStatsOverview(deps.db, req.user.id, params.data.id, req.locale);
-      res.status(200).json(response);
+      res.vary('X-MeetPR-Targets').status(200).json(response);
     }),
   );
   return router;

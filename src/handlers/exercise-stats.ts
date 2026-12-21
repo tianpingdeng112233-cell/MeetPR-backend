@@ -718,7 +718,11 @@ interface PlanExercisePlan {
 }
 
 /** Current plan_sets of each plan exercise, serialized exactly like the plan read endpoint. */
-async function planExercisePlans(db: Kysely<Database>, planExerciseIds: string[]) {
+async function planExercisePlans(
+  db: Kysely<Database>,
+  planExerciseIds: string[],
+  targetsV2: boolean,
+) {
   const plans = new Map<string, PlanExercisePlan>();
   if (planExerciseIds.length === 0) return plans;
   const [exerciseRows, setRows] = await Promise.all([
@@ -758,7 +762,7 @@ async function planExercisePlans(db: Kysely<Database>, planExerciseIds: string[]
   for (const set of setRows) {
     const plan = plans.get(set.plan_exercise_id);
     if (!plan) continue;
-    plan.planned_sets.push(toPlanSet(set));
+    plan.planned_sets.push(toPlanSet(set, targetsV2));
     if (plan.prescribed) {
       plan.prescribed.sets += 1;
       if (plan.prescribed.reps !== set.target_reps) plan.prescribed.reps = null;
@@ -855,6 +859,7 @@ export async function fetchExerciseStatsDetail(
   exerciseId: string,
   filter?: ExerciseHistoryFilter,
   caps?: string | string[],
+  targetsV2 = false,
 ) {
   const [logs, onboarding, exercise] = await Promise.all([
     fetchScopedLogs(db, coachId, studentId, exerciseId),
@@ -896,7 +901,11 @@ export async function fetchExerciseStatsDetail(
       videoIds.set(row.set_log_id, row.id);
     }
   }
-  const plans = await planExercisePlans(db, [...new Set(logs.map((log) => log.plan_exercise_id))]);
+  const plans = await planExercisePlans(
+    db,
+    [...new Set(logs.map((log) => log.plan_exercise_id))],
+    targetsV2,
+  );
   const sessions = groupedSessions(logs);
   const recentSessions = sessions.slice(0, EXERCISE_STATS_LIMITS.recentSessions).map((session) => ({
     date: session.date,

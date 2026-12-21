@@ -7,7 +7,7 @@ function targetRpe(set: Selectable<PlanSetsTable>): number | null {
   if (set.target_weight !== null || set.weight_low !== null || set.weight_high !== null)
     return null;
   const value =
-    set.load_mode === 'rpe' || set.load_mode === 'free_weight' || set.load_mode === 'bodyweight'
+    set.load_mode === 'rpe' || set.load_mode === 'free_weight'
       ? set.target_rpe
       : set.load_mode === null && set.intensity_mode === 'rpe'
         ? set.target_value

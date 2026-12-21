@@ -559,3 +559,29 @@ it('returns the single-student meet prompt until the coach dismisses it', async 
   ).toBe(200);
   expect((await get(ctx)).body.meet_prompts).toEqual([]);
 });
+
+it('uses the specified RPE or upper bound alongside bodyweight and weight ranges', async () => {
+  const ctx = await context();
+  const plan = await seed(ctx);
+  for (const fields of [
+    { load_mode: 'bodyweight', target_rpe: '8' },
+    {
+      load_mode: 'weight_range',
+      weight_low: '80',
+      weight_high: '90',
+      rpe_low: '7',
+      rpe_high: '8',
+      target_rpe: null,
+    },
+  ] as const) {
+    await ctx.db
+      .updateTable('plan_sets')
+      .set(fields)
+      .where('plan_exercise_id', '=', plan.planExerciseId)
+      .where('set_number', '=', 1)
+      .execute();
+    expect((await get(ctx)).body.training[0].items).toContainEqual(
+      expect.objectContaining({ type: 'rpe_over', target_rpe: '8.0', actual_rpe: '9.0' }),
+    );
+  }
+});
