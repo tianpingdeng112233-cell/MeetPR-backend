@@ -5,6 +5,7 @@ import type { LoadMode, PctAnchor, PlanSetsTable } from '../../db/types';
 export const NEW_INTENSITY_FIELDS = [
   'load_mode',
   'pct_anchor',
+  'top_set_drop_kg',
   'target_pct',
   'target_rpe',
   'rir_target',
@@ -30,6 +31,7 @@ type DecimalInput = string | number | null | undefined;
 export interface IntensityInput {
   load_mode?: LoadMode | null | undefined;
   pct_anchor?: PctAnchor | null | undefined;
+  top_set_drop_kg?: DecimalInput;
   target_pct?: DecimalInput;
   target_rpe?: DecimalInput;
   rir_target?: DecimalInput;
@@ -49,6 +51,18 @@ interface BodyweightWriteInput extends IntensityInput {
 // Keep this token boundary/removal identical to migrations 0080/0081. Only the first
 // standalone marker is protocol; whitespace and free-text mentions are data.
 const BODYWEIGHT_MARKER = /(^|\s)(自重|bodyweight)(\s|$)/i;
+
+const DROP_HINT = /(?:^|\r?\n)顶组 -(\d+(?:\.5)?) kg$/;
+
+export function stripDropHint(note: string): string | null {
+  return note.replace(DROP_HINT, '') || null;
+}
+
+export function parseDropHint(note: string) {
+  const match = DROP_HINT.exec(note);
+  if (!match?.[1]) return null;
+  return { top_set_drop_kg: match[1], coach_note: note.slice(0, match.index) || null };
+}
 
 export function bodyweightCoachNote(note: string | null): string {
   if (BODYWEIGHT_MARKER.test(note ?? '')) return note ?? '自重';
@@ -159,6 +173,7 @@ export function legacyIntensityPatch(
 export interface IntensityState {
   load_mode: LoadMode | null;
   pct_anchor: PctAnchor | null;
+  top_set_drop_kg: string | null;
   target_pct: string | null;
   target_rpe: string | null;
   rir_target: number | null;
@@ -218,6 +233,7 @@ export function intensityState(input: IntensityInput): IntensityState {
   return {
     load_mode: input.load_mode ?? null,
     pct_anchor: input.pct_anchor ?? null,
+    top_set_drop_kg: decimal(input.top_set_drop_kg),
     target_pct: decimal(input.target_pct),
     target_rpe: decimal(input.target_rpe),
     rir_target: integer(input.rir_target),
@@ -235,7 +251,7 @@ function issue(path: string, message: string): IntensityValidationIssue {
 
 function validateHalfStep(
   state: IntensityState,
-  field: 'target_pct' | 'target_rpe' | 'rpe_low' | 'rpe_high',
+  field: 'top_set_drop_kg' | 'target_pct' | 'target_rpe' | 'rpe_low' | 'rpe_high',
   minimum: number,
   maximum: number,
   issues: IntensityValidationIssue[],
@@ -300,6 +316,7 @@ function rejectOtherModeFields(
 
 export function validateIntensityValues(state: IntensityState): IntensityValidationIssue[] {
   const issues: IntensityValidationIssue[] = [];
+  validateHalfStep(state, 'top_set_drop_kg', 0.5, 200, issues);
   validateHalfStep(state, 'target_pct', 20, 110, issues);
   validateHalfStep(state, 'target_rpe', 1, 10, issues);
   validateHalfStep(state, 'rpe_low', 1, 10, issues);
@@ -335,6 +352,9 @@ export function validateIntensityValues(state: IntensityState): IntensityValidat
 export function validateIntensityState(state: IntensityState): IntensityValidationIssue[] {
   const issues = validateIntensityValues(state);
 
+  if (state.top_set_drop_kg !== null && state.load_mode !== 'free_weight') {
+    issues.push(issue('top_set_drop_kg', 'top_set_drop_kg requires free_weight'));
+  }
   if (state.pct_anchor !== null && state.load_mode !== 'pct') {
     issues.push(issue('pct_anchor', 'pct_anchor must be null unless load_mode is pct'));
   }
@@ -344,6 +364,9 @@ export function validateIntensityState(state: IntensityState): IntensityValidati
     case 'bodyweight': {
       const allowed = new Set(['target_pct', 'target_rpe', 'rir_target']);
       rejectOtherModeFields(state, allowed, issues);
+      if (state.top_set_drop_kg !== null && state.target_pct !== null) {
+        issues.push(issue('target_pct', 'target_pct cannot be combined with top_set_drop_kg'));
+      }
       if (
         [state.target_pct, state.target_rpe, state.rir_target].filter((value) => value !== null)
           .length > 1
@@ -466,6 +489,7 @@ export function mergedIntensityState(existing: PlanSetRow, patch: IntensityInput
   const state = intensityState({
     load_mode: existing.load_mode,
     pct_anchor: existing.pct_anchor,
+    top_set_drop_kg: existing.top_set_drop_kg,
     target_pct: existing.target_pct,
     target_rpe: existing.target_rpe,
     rir_target: existing.rir_target,
@@ -484,6 +508,7 @@ export function mergedIntensityState(existing: PlanSetRow, patch: IntensityInput
   if (switchesMode) {
     for (const field of MODE_VALUE_FIELDS) state[field] = null;
     state.pct_anchor = null;
+    state.top_set_drop_kg = null;
     if (
       patch.load_mode === 'weight_range' ||
       patch.load_mode === 'free_weight' ||
@@ -494,7 +519,7 @@ export function mergedIntensityState(existing: PlanSetRow, patch: IntensityInput
 
   if (patch.load_mode !== undefined) state.load_mode = patch.load_mode;
   if (patch.pct_anchor !== undefined) state.pct_anchor = patch.pct_anchor;
-  for (const field of [...MODE_VALUE_FIELDS, 'target_weight'] as const) {
+  for (const field of [...MODE_VALUE_FIELDS, 'top_set_drop_kg', 'target_weight'] as const) {
     if (patch[field] === undefined) continue;
     if (field === 'rir_target') state.rir_target = integer(patch.rir_target);
     else state[field] = decimal(patch[field]);

@@ -460,6 +460,7 @@ export interface PlanSetsTable {
   intra_set_rest: NullableColumn<number>;
   load_mode: NullableColumn<LoadMode>;
   pct_anchor: NullableColumn<PctAnchor>;
+  top_set_drop_kg: NullableNumericColumn;
   target_pct: NullableNumericColumn;
   weight_low: NullableNumericColumn;
   weight_high: NullableNumericColumn;
