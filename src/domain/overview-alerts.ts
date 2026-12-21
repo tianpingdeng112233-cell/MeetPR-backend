@@ -165,11 +165,13 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
               set_index: setIndex,
             };
             const target =
-              set.load_mode === 'rpe'
-                ? set.target_rpe
-                : set.load_mode === 'rpe_range'
-                  ? set.rpe_high
-                  : null;
+              set.load_mode === 'weight_range' || set.load_mode === 'bodyweight'
+                ? (set.rpe_high ?? set.target_rpe)
+                : set.load_mode === 'rpe'
+                  ? set.target_rpe
+                  : set.load_mode === 'rpe_range'
+                    ? set.rpe_high
+                    : null;
             if (log && log.filled_by == null) {
               const date = normalizeDateOnly(log.logged_date);
               const actual = log.coach_rpe ?? log.rpe;

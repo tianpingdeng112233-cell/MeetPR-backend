@@ -33,8 +33,8 @@ async function migrateDrops(ctx: TestContext) {
   await sql.raw(readFileSync('db/migrations/0109-top-set-drop.sql', 'utf8')).execute(ctx.db);
 }
 
-async function makePlanContext() {
-  const ctx = await makeContext();
+async function makePlanContext(afterQuery?: (query: string) => Promise<void>) {
+  const ctx = await makeContext(undefined, afterQuery ? { afterQuery } : {});
   await sql`ALTER TABLE plan_sets ALTER COLUMN target_value TYPE TEXT`.execute(ctx.db);
   await sql`ALTER TABLE plan_sets ALTER COLUMN intensity_mode DROP NOT NULL`.execute(ctx.db);
   await sql`ALTER TABLE plan_sets ALTER COLUMN target_value DROP NOT NULL`.execute(ctx.db);
@@ -283,7 +283,10 @@ describe('spec 056 load types API', () => {
           .get(`/plans/${plan.planId}`)
           .set(auth(ctx.traineeToken));
         expect(tree.status).toBe(200);
-        expect(tree.body.days[0].exercises[0].sets).toContainEqual(patched.body);
+        const note = ['自重', '自重 · RPE 8.5', '自重 · RIR 2', '自重 · 72.5%1RM'][index];
+        expect(tree.body.days[0].exercises[0].sets).toContainEqual(
+          load_mode === 'bodyweight' ? { ...patched.body, coach_note: note } : patched.body,
+        );
       }
       const batch = await request(ctx.app)
         .post(`/plans/${draft.id}/days/batch`)
@@ -916,6 +919,325 @@ describe('D1 canonical legacy roundtrip', () => {
       expect(after).toEqual([{ ...before[0], target_reps: 8 }, before[1]]);
     },
   );
+});
+
+describe('spec 128 independent intensity and weight', () => {
+  const range = { load_mode: 'weight_range', weight_low: 190, weight_high: 195 };
+  const v2 = { 'X-MeetPR-Targets': '2' };
+  it('round-trips weight ranges with one intensity, independently patching either row', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const created = await createSet(ctx, plan.planExerciseId, {
+      ...baseSet(2),
+      ...range,
+      target_rpe: 9,
+      coach_note: '慢下放',
+    }).set(v2);
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({
+      load_mode: 'weight_range',
+      weight_low: '190.00',
+      weight_high: '195.00',
+      target_rpe: '9.0',
+      intensity_mode: 'weight',
+      target_value: '190.00',
+      target_weight: null,
+    });
+    const patch = (fields: object) =>
+      request(ctx.app)
+        .patch('/plans/sets/' + responseId(created))
+        .set(auth(ctx.coachToken))
+        .set(v2)
+        .send(fields);
+    for (const fields of [
+      { target_pct: 80 },
+      { rir_target: 0 },
+      { rpe_low: 7, rpe_high: 8 },
+      { target_weight: 193 },
+      { pct_anchor: 'one_rm' },
+      { target_rpe: null, rpe_low: 7 },
+      { target_rpe: null, rpe_low: 8, rpe_high: 8 },
+    ]) {
+      expect((await patch(fields)).status).toBe(422);
+    }
+    expect(
+      (await patch({ target_rpe: null, target_pct: 80, pct_anchor: 'e1rm' })).body,
+    ).toMatchObject({ weight_low: '190.00', target_pct: '80.0', pct_anchor: 'e1rm' });
+    expect((await patch({ weight_low: 185 })).body).toMatchObject({
+      weight_low: '185.00',
+      target_pct: '80.0',
+      pct_anchor: 'e1rm',
+    });
+    expect((await patch({ target_pct: null, rir_target: 0 })).body).toMatchObject({
+      weight_low: '185.00',
+      target_pct: null,
+      pct_anchor: null,
+      rir_target: 0,
+    });
+  });
+
+  it('preserves per-set pairs, anchored percentages and canonical bodyweight in batch and GET', async () => {
+    const { ctx } = await makePlanContext();
+    const draft = await createDraftPlan(ctx);
+    const body = batchBody([
+      { ...baseSet(1), ...range, weight_low: 180, weight_high: 185, rpe_low: 6.5, rpe_high: 7.5 },
+      { ...baseSet(2), ...range, weight_low: 185, weight_high: 190, rpe_low: 7.5, rpe_high: 8 },
+      { ...baseSet(3), ...range, rpe_low: 8, rpe_high: 9 },
+      { ...baseSet(4), ...range, target_pct: 80, pct_anchor: 'one_rm' },
+      {
+        ...baseSet(5),
+        load_mode: 'bodyweight',
+        target_pct: 80,
+        pct_anchor: 'top_set',
+        coach_note: ' 控制 ',
+      },
+      { ...baseSet(6), load_mode: 'bodyweight', rpe_low: 7, rpe_high: 9 },
+    ]);
+    const saved = await request(ctx.app)
+      .post('/plans/' + draft.id + '/days/batch')
+      .set(auth(ctx.coachToken))
+      .set(v2)
+      .send(body);
+    expect(saved.status).toBe(200);
+    const read = await request(ctx.app)
+      .get('/plans/' + draft.id)
+      .set(auth(ctx.coachToken))
+      .set(v2);
+    expect(read.body.days[0].exercises[0].sets).toEqual(saved.body.days[0].exercises[0].sets);
+    expect(read.body.days[0].exercises[0].sets).toMatchObject([
+      { weight_low: '180.00', weight_high: '185.00', rpe_low: '6.5', rpe_high: '7.5' },
+      { weight_low: '185.00', weight_high: '190.00', rpe_low: '7.5', rpe_high: '8.0' },
+      { weight_low: '190.00', weight_high: '195.00', rpe_low: '8.0', rpe_high: '9.0' },
+      { weight_low: '190.00', weight_high: '195.00', target_pct: '80.0', pct_anchor: 'one_rm' },
+      { load_mode: 'bodyweight', target_pct: '80.0', pct_anchor: 'top_set', coach_note: ' 控制 ' },
+      { load_mode: 'bodyweight', rpe_low: '7.0', rpe_high: '9.0' },
+    ]);
+  });
+
+  it('adds readable hints only for legacy trainees and never changes a coach note in storage', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const create = (n: number, fields: object) =>
+      createSet(ctx, plan.planExerciseId, { ...baseSet(n), ...fields }).set(v2);
+    await create(2, { ...range, target_pct: 80, pct_anchor: 'top_set', coach_note: '慢下放' });
+    await create(3, { load_mode: 'bodyweight', rpe_low: 7.5, rpe_high: 8.5, coach_note: '慢下放' });
+    await create(4, { load_mode: 'rpe', target_rpe: 10, coach_note: '自重' });
+    const get = async (token: string, modern: boolean) => {
+      const result = await request(ctx.app)
+        .get('/plans/' + plan.planId)
+        .set(auth(token))
+        .set(modern ? v2 : {});
+      return (result.body.days[0].exercises[0].sets as unknown[]).slice(1);
+    };
+    expect(await get(ctx.traineeToken, false)).toMatchObject([
+      { coach_note: '慢下放 · 80%顶组', weight_low: '190.00' },
+      {
+        coach_note: '自重 慢下放 · RPE 7.5–8.5',
+        load_mode: null,
+        target_value: '10.00',
+        rpe_low: null,
+      },
+      { coach_note: '自重', load_mode: 'rpe' },
+    ]);
+    expect(await get(ctx.coachToken, false)).toMatchObject([
+      { coach_note: '慢下放' },
+      { coach_note: '自重 慢下放' },
+      {},
+    ]);
+    for (const token of [ctx.traineeToken, ctx.coachToken]) {
+      expect(await get(token, true)).toMatchObject([
+        { coach_note: '慢下放', target_pct: '80.0', pct_anchor: 'top_set' },
+        { coach_note: '慢下放', load_mode: 'bodyweight', rpe_low: '7.5', rpe_high: '8.5' },
+        { coach_note: '自重', load_mode: 'rpe', target_rpe: '10.0' },
+      ]);
+    }
+  });
+  it.each(
+    [
+      [{ ...baseSet(1), ...range, target_rpe: 9 }],
+      [{ ...baseSet(1), load_mode: 'bodyweight', rir_target: 0 }],
+      [
+        { ...baseSet(1), ...range },
+        { ...baseSet(2), ...range, weight_low: 185 },
+      ],
+      [
+        { ...baseSet(1), load_mode: 'rpe_range', rpe_low: 7, rpe_high: 8 },
+        { ...baseSet(2), load_mode: 'rpe_range', rpe_low: 8, rpe_high: 9 },
+      ],
+    ].map((sets) => ({ sets })),
+  )(
+    'protects new combinations and independent pairs from lossy old clients $sets',
+    async ({ sets }) => {
+      const { ctx } = await makePlanContext();
+      const draft = await createDraftPlan(ctx);
+      const url = '/plans/' + draft.id + '/days/batch';
+      const post = (body: object, modern = false) =>
+        request(ctx.app)
+          .post(url)
+          .set(auth(ctx.coachToken))
+          .set(modern ? v2 : {})
+          .send(body);
+      const created = await post(batchBody(sets), true);
+      expect(created.status).toBe(200);
+      const day = created.body.days[0] as {
+        id: string;
+        exercises: [{ id: string; sets: [{ id: string }] }];
+      };
+      const exercise = day.exercises[0];
+      const set = exercise.sets[0];
+      const patch = (body: object) =>
+        request(ctx.app)
+          .patch('/plans/sets/' + set.id)
+          .set(auth(ctx.coachToken))
+          .send(body);
+      expect((await patch({ target_reps: 6 })).status).toBe(200);
+      expect((await patch({ load_mode: 'rpe', target_rpe: 7 })).status).toBe(409);
+      for (const path of ['sets/' + set.id, 'exercises/' + exercise.id, 'days/' + day.id]) {
+        expect(
+          (
+            await request(ctx.app)
+              .delete('/plans/' + path)
+              .set(auth(ctx.coachToken))
+          ).status,
+        ).toBe(409);
+      }
+      const replace = { ...batchBody({ ...baseSet(1), ...range }), delete_day_ids: [day.id] };
+      const refused = await post(replace);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toBe('PLAN_TARGETS_REQUIRE_UPDATE');
+      expect((await post(replace, true)).status).toBe(200);
+    },
+  );
+  it('protects a pending editor revision with split ranges until an updated client saves', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const url = '/plans/' + plan.planId + '/pending-revision';
+    const save = (rows: object[], modern = false) =>
+      request(ctx.app)
+        .put(url)
+        .set(auth(ctx.coachToken))
+        .set(modern ? v2 : {})
+        .send({
+          version: 3,
+          content_hash: 'fixture-hash',
+          content: { weeks: [{ days: [{ rows }] }] },
+        });
+    const rows = [
+      {
+        mode: 'kg',
+        weightRange: { value: '190', high: '195' },
+        intensity: { mode: 'rpe', value: '9' },
+      },
+    ];
+    expect((await save(rows, true)).status).toBe(200);
+    expect((await save([])).status).toBe(409);
+    expect((await request(ctx.app).delete(url).set(auth(ctx.coachToken))).status).toBe(409);
+    expect(
+      (await request(ctx.app).get(url).set(auth(ctx.coachToken)).set(v2)).body.content.weeks[0]
+        .days[0].rows,
+    ).toEqual(rows);
+    const mixed = [
+      {
+        mode: 'bodyweight',
+        mixedEfforts: [
+          { mode: 'rpe', value: '8' },
+          { mode: 'rir', value: '2' },
+        ],
+      },
+    ];
+    expect((await save(mixed, true)).status).toBe(200);
+    expect((await save([])).status).toBe(409);
+    expect((await save([{ mode: 'bodyweight', bodyweightIntensity: true }], true)).status).toBe(
+      200,
+    );
+    expect((await save([])).status).toBe(200);
+  });
+
+  it('preserves intensity on v2 weight-only mode switches and clears it only on request', async () => {
+    const { ctx, plan } = await makePlanContext();
+    const set = await createSet(ctx, plan.planExerciseId, {
+      ...baseSet(2),
+      load_mode: 'pct',
+      target_pct: 80,
+      pct_anchor: 'top_set',
+      target_weight: 190,
+    }).set(v2);
+    const patch = (fields: object) =>
+      request(ctx.app)
+        .patch('/plans/sets/' + responseId(set))
+        .set(auth(ctx.coachToken))
+        .set(v2)
+        .send(fields);
+    expect((await patch(range)).body).toMatchObject({
+      target_weight: null,
+      weight_low: '190.00',
+      target_pct: '80.0',
+      pct_anchor: 'top_set',
+    });
+    expect((await patch({ load_mode: 'bodyweight' })).body).toMatchObject({
+      load_mode: 'bodyweight',
+      weight_low: null,
+      weight_high: null,
+      target_pct: '80.0',
+      pct_anchor: 'top_set',
+    });
+    expect((await patch({ load_mode: 'pct' })).body).toMatchObject({
+      load_mode: 'pct',
+      target_weight: null,
+      target_pct: '80.0',
+      pct_anchor: 'top_set',
+    });
+    expect((await patch({ ...range, target_pct: null })).body).toMatchObject({
+      weight_low: '190.00',
+      target_pct: null,
+      pct_anchor: null,
+    });
+  });
+
+  it('merges a weight patch with the intensity committed while waiting for the exercise lock', async () => {
+    let waiting = false;
+    const { ctx, plan } = await makePlanContext(async (query) => {
+      if (!waiting || !query.includes('from "plan_exercises"') || !query.includes('for update'))
+        return;
+      waiting = false;
+      await ctx.db
+        .updateTable('plan_sets')
+        .set({ target_rpe: '9.0' })
+        .where('plan_exercise_id', '=', plan.planExerciseId)
+        .execute();
+    });
+    const created = await createSet(ctx, plan.planExerciseId, {
+      ...baseSet(2),
+      ...range,
+      target_rpe: 8,
+    }).set(v2);
+    waiting = true;
+    const edited = await request(ctx.app)
+      .patch('/plans/sets/' + responseId(created))
+      .set(auth(ctx.coachToken))
+      .set(v2)
+      .send({ weight_low: 185 });
+    expect(waiting).toBe(false);
+    expect(edited.body).toMatchObject({ weight_low: '185.00', target_rpe: '9.0' });
+  });
+
+  it('does not reinterpret explicit v2 RPE 10 and a standalone bodyweight word', async () => {
+    const { ctx } = await makePlanContext();
+    const draft = await createDraftPlan(ctx);
+    const saved = await request(ctx.app)
+      .post('/plans/' + draft.id + '/days/batch')
+      .set(auth(ctx.coachToken))
+      .set(v2)
+      .send(batchBody({ ...baseSet(1), load_mode: 'rpe', target_rpe: 10, coach_note: '自重' }));
+    const target = saved.body.days[0].exercises[0].sets[0] as { id: string };
+    const edited = await request(ctx.app)
+      .patch('/plans/sets/' + target.id)
+      .set(auth(ctx.coachToken))
+      .send({ target_reps: 6 });
+    expect(edited.body).toMatchObject({ target_reps: 6, load_mode: 'rpe', coach_note: '自重' });
+    expect(target).toMatchObject({
+      load_mode: 'rpe',
+      target_rpe: '10.0',
+      coach_note: '自重',
+    });
+  });
 });
 
 describe('spec 088 top-set drops', () => {

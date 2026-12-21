@@ -369,7 +369,31 @@ export function normalizePlanSnapshot(value: unknown): unknown {
   return mapSnapshot(value, true);
 }
 
-export function toPlanSet(row: PlanSetRow): PlanSetResponse {
+function legacyIntensityHint(set: PlanSetResponse): string | null {
+  if (set.load_mode !== 'bodyweight' && set.load_mode !== 'weight_range') return null;
+  // Do not guess an intensity for malformed historical records.
+  if (
+    [set.target_rpe, set.target_pct, set.rir_target, set.rpe_low].filter((value) => value !== null)
+      .length !== 1
+  )
+    return null;
+  if (set.target_rpe !== null) return `RPE ${String(Number(set.target_rpe))}`;
+  if (set.rir_target !== null) return `RIR ${String(set.rir_target)}`;
+  if (set.target_pct !== null) {
+    const anchor =
+      set.pct_anchor === 'top_set' ? '顶组' : set.pct_anchor === 'e1rm' ? 'e1RM' : '1RM';
+    return `${String(Number(set.target_pct))}%${anchor}`;
+  }
+  return set.rpe_low !== null && set.rpe_high !== null
+    ? `RPE ${String(Number(set.rpe_low))}–${String(Number(set.rpe_high))}`
+    : null;
+}
+
+export function toPlanSet(
+  row: PlanSetRow,
+  targetsV2 = false,
+  studentView = false,
+): PlanSetResponse {
   const noLoad = row.load_mode === 'bodyweight' || row.load_mode === 'free_weight';
   const intensityMode = noLoad ? 'rpe' : row.intensity_mode;
   const targetValue = noLoad ? '10.00' : row.target_value;
@@ -377,7 +401,7 @@ export function toPlanSet(row: PlanSetRow): PlanSetResponse {
   if (intensityMode === null || targetValue === null) {
     throw new Error('legacy plan set is missing its intensity target');
   }
-  return projectBodyweight({
+  const set: PlanSetResponse = {
     id: row.id,
     plan_exercise_id: row.plan_exercise_id,
     set_number: row.set_number,
@@ -406,7 +430,13 @@ export function toPlanSet(row: PlanSetRow): PlanSetResponse {
         ? row.coach_note
         : dropCoachNote(row.top_set_drop_kg, row.coach_note),
     created_at: timestamp(row.created_at),
-  });
+  };
+  if (targetsV2) return set;
+  const projected = projectBodyweight(set);
+  const hint = studentView && legacyIntensityHint(set);
+  return hint
+    ? { ...projected, coach_note: [projected.coach_note, hint].filter(Boolean).join(' · ') }
+    : projected;
 }
 
 export function toImportedHistory(

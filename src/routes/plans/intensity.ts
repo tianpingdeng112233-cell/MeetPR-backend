@@ -355,21 +355,40 @@ export function validateIntensityState(state: IntensityState): IntensityValidati
   if (state.top_set_drop_kg !== null && state.load_mode !== 'free_weight') {
     issues.push(issue('top_set_drop_kg', 'top_set_drop_kg requires free_weight'));
   }
-  if (state.pct_anchor !== null && state.load_mode !== 'pct') {
-    issues.push(issue('pct_anchor', 'pct_anchor must be null unless load_mode is pct'));
+  const independentWeight = state.load_mode === 'weight_range' || state.load_mode === 'bodyweight';
+  if (
+    state.pct_anchor !== null &&
+    state.load_mode !== 'pct' &&
+    !(independentWeight && state.target_pct !== null)
+  ) {
+    issues.push(issue('pct_anchor', 'pct_anchor requires a percentage target'));
   }
 
   switch (state.load_mode) {
     case 'free_weight':
-    case 'bodyweight': {
+    case 'bodyweight':
+    case 'weight_range': {
       const allowed = new Set(['target_pct', 'target_rpe', 'rir_target']);
+      if (state.load_mode === 'weight_range') {
+        for (const field of ['weight_low', 'weight_high'] as const) {
+          allowed.add(field);
+          requireField(state, field, issues);
+        }
+      }
+      if (independentWeight && (state.rpe_low !== null || state.rpe_high !== null)) {
+        for (const field of ['rpe_low', 'rpe_high'] as const) {
+          allowed.add(field);
+          requireField(state, field, issues);
+        }
+      }
       rejectOtherModeFields(state, allowed, issues);
       if (state.top_set_drop_kg !== null && state.target_pct !== null) {
         issues.push(issue('target_pct', 'target_pct cannot be combined with top_set_drop_kg'));
       }
       if (
-        [state.target_pct, state.target_rpe, state.rir_target].filter((value) => value !== null)
-          .length > 1
+        [state.target_pct, state.target_rpe, state.rir_target, state.rpe_low].filter(
+          (value) => value !== null,
+        ).length > 1
       ) {
         issues.push(issue('load_mode', 'at most one intensity target is allowed'));
       }
@@ -398,14 +417,6 @@ export function validateIntensityState(state: IntensityState): IntensityValidati
       requireField(state, 'rpe_low', issues);
       requireField(state, 'rpe_high', issues);
       rejectOtherModeFields(state, new Set(['rpe_low', 'rpe_high']), issues);
-      break;
-    case 'weight_range':
-      requireField(state, 'weight_low', issues);
-      requireField(state, 'weight_high', issues);
-      rejectOtherModeFields(state, new Set(['weight_low', 'weight_high']), issues);
-      if (state.target_weight !== null) {
-        issues.push(issue('target_weight', 'target_weight must be null for weight_range'));
-      }
       break;
     case 'fixed_weight':
       requireField(state, 'target_weight', issues);
@@ -485,7 +496,11 @@ export function intensityWrite(state: IntensityState): Updateable<PlanSetsTable>
   };
 }
 
-export function mergedIntensityState(existing: PlanSetRow, patch: IntensityInput): IntensityState {
+export function mergedIntensityState(
+  existing: PlanSetRow,
+  patch: IntensityInput,
+  targetsV2 = false,
+): IntensityState {
   const state = intensityState({
     load_mode: existing.load_mode,
     pct_anchor: existing.pct_anchor,
@@ -506,8 +521,29 @@ export function mergedIntensityState(existing: PlanSetRow, patch: IntensityInput
 
   const switchesMode = patch.load_mode !== undefined && patch.load_mode !== state.load_mode;
   if (switchesMode) {
-    for (const field of MODE_VALUE_FIELDS) state[field] = null;
-    state.pct_anchor = null;
+    // A v2 patch may change just the weight selector. Keep compatible
+    // intensity columns unless the caller supplied a replacement intensity.
+    const intensitySpecified = [
+      patch.target_pct,
+      patch.target_rpe,
+      patch.rir_target,
+      patch.rpe_low,
+      patch.rpe_high,
+    ].some((value) => value !== undefined);
+    const keepIntensity =
+      targetsV2 &&
+      !intensitySpecified &&
+      (patch.load_mode === 'weight_range' ||
+        patch.load_mode === 'bodyweight' ||
+        (patch.load_mode === 'pct' && state.target_pct !== null) ||
+        (patch.load_mode === 'rpe' && state.target_rpe !== null) ||
+        (patch.load_mode === 'rir' && state.rir_target !== null) ||
+        (patch.load_mode === 'rpe_range' && state.rpe_low !== null));
+    state.weight_low = state.weight_high = null;
+    if (!keepIntensity) {
+      for (const field of MODE_VALUE_FIELDS) state[field] = null;
+      state.pct_anchor = null;
+    }
     state.top_set_drop_kg = null;
     if (
       patch.load_mode === 'weight_range' ||
@@ -519,6 +555,7 @@ export function mergedIntensityState(existing: PlanSetRow, patch: IntensityInput
 
   if (patch.load_mode !== undefined) state.load_mode = patch.load_mode;
   if (patch.pct_anchor !== undefined) state.pct_anchor = patch.pct_anchor;
+  else if (patch.target_pct === null && state.load_mode !== 'pct') state.pct_anchor = null;
   for (const field of [...MODE_VALUE_FIELDS, 'top_set_drop_kg', 'target_weight'] as const) {
     if (patch[field] === undefined) continue;
     if (field === 'rir_target') state.rir_target = integer(patch.rir_target);

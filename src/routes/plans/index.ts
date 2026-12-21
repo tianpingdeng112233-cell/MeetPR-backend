@@ -62,6 +62,12 @@ import {
 import { lockVisibleMainLiftFlags } from '../exercises';
 import { mainLiftFlags } from '../exercises/main-lift';
 import { route, validationEnvelope } from '../http';
+import {
+  assertEditableTargets,
+  lockEditableRevision,
+  supportsTargets,
+  targetsErrorHandler,
+} from './target-compatibility';
 import { isPurePlanExtension, withPlanEndDate } from './plan-extension';
 import {
   ExerciseIdParamSchema,
@@ -224,6 +230,7 @@ export async function getPlanWithChildren(
   plan: PlanRow,
   includeRestDays = false,
   studentView = false,
+  targetsV2 = false,
 ): Promise<PlanWithChildrenResponse> {
   const dayRows = await db
     .selectFrom('plan_days as pd')
@@ -289,7 +296,7 @@ export async function getPlanWithChildren(
   const setsByExercise = new Map<string, PlanSetResponse[]>();
   for (const set of setRows) {
     const sets = setsByExercise.get(set.plan_exercise_id) ?? [];
-    const response = toPlanSet(set);
+    const response = toPlanSet(set, targetsV2, studentView);
     const filledBy = origins.get(slotKey(set.plan_exercise_id, sets.length));
     if (filledBy) response.filled_by = filledBy;
     sets.push(response);
@@ -1257,6 +1264,11 @@ function mergedSetValidation(
 export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
   const router = Router();
 
+  router.use((_req, res, next) => {
+    res.vary('X-MeetPR-Targets');
+    next();
+  });
+
   // Every nested plan mutation passes through one of these public identifiers.
   // Keep ownership-based 404s; an ended relationship gets a write-only 403.
   for (const name of ['id', 'dayId', 'exerciseId', 'setId']) {
@@ -1387,26 +1399,29 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
-      const revision = await deps.db
-        .insertInto('plan_pending_revisions')
-        .values({
-          plan_id: plan.id,
-          coach_id: user.id,
-          version: body.data.version,
-          content_hash: body.data.content_hash,
-          content,
-        })
-        .onConflict((conflict) =>
-          conflict.column('plan_id').doUpdateSet({
+      const revision = await deps.db.transaction().execute(async (trx) => {
+        await lockEditableRevision(trx, req, plan.id);
+        return trx
+          .insertInto('plan_pending_revisions')
+          .values({
+            plan_id: plan.id,
             coach_id: user.id,
             version: body.data.version,
             content_hash: body.data.content_hash,
             content,
-            saved_at: sql<Date>`now()`,
-          }),
-        )
-        .returning(['plan_id', 'version', 'content_hash', 'saved_at'])
-        .executeTakeFirstOrThrow();
+          })
+          .onConflict((conflict) =>
+            conflict.column('plan_id').doUpdateSet({
+              coach_id: user.id,
+              version: body.data.version,
+              content_hash: body.data.content_hash,
+              content,
+              saved_at: sql<Date>`now()`,
+            }),
+          )
+          .returning(['plan_id', 'version', 'content_hash', 'saved_at'])
+          .executeTakeFirstOrThrow();
+      });
 
       res.status(200).json({
         plan_id: revision.plan_id,
@@ -1453,7 +1468,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         plan_id: revision.plan_id,
         version: revision.version,
         content_hash: revision.content_hash,
-        content: projectPlanSnapshot(parsedJson(revision.content)),
+        content: supportsTargets(req)
+          ? parsedJson(revision.content)
+          : projectPlanSnapshot(parsedJson(revision.content)),
         saved_at: timestamp(revision.saved_at),
       });
     }),
@@ -1481,7 +1498,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
-      await deps.db.deleteFrom('plan_pending_revisions').where('plan_id', '=', plan.id).execute();
+      await deps.db.transaction().execute(async (trx) => {
+        await lockEditableRevision(trx, req, plan.id);
+        await trx.deleteFrom('plan_pending_revisions').where('plan_id', '=', plan.id).execute();
+      });
       res.status(204).send();
     }),
   );
@@ -1532,6 +1552,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         plan,
         includeRestDays,
         user.role !== 'coach',
+        supportsTargets(req),
       );
       res.status(200).json(
         user.role === 'coach'
@@ -2205,8 +2226,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
                 .orderBy('id', 'asc')
                 .execute();
         const immutableDayIds: string[] = [];
+        const replacedExerciseIds: string[] = [];
         for (const deleteDay of ownedDeleteDays) {
           const lockedDay = await lockPlanDayTree(trx, deleteDay.id);
+          if (lockedDay) replacedExerciseIds.push(...lockedDay.exerciseIds);
           const completed =
             (includesRestDays || allowEmptyDays) &&
             (await trx
@@ -2232,6 +2255,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (immutableDayIds.length > 0) {
           return { type: 'day-history-immutable', dayIds: immutableDayIds } as const;
         }
+
+        await assertEditableTargets(trx, req, replacedExerciseIds);
 
         // Filling a retained placeholder keeps its row, so the calendar identity and any
         // shift stay attached. Clients express the fill as delete + upsert of the same slot.
@@ -2405,7 +2430,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
                   })),
                 )
                 .execute();
-              await normalizeLegacyBodyweightExercise(trx, createdExercise.id, exercise.sets);
+              if (!supportsTargets(req))
+                await normalizeLegacyBodyweightExercise(trx, createdExercise.id, exercise.sets);
               setsCreated += exercise.sets.length;
             }
           }
@@ -2500,6 +2526,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           deps.db,
           result.plan,
           includesRestDays || req.query.include_rest_days === 'true',
+          false,
+          supportsTargets(req),
         )),
         ...(includesRestDays || req.query.include_rest_days === 'true'
           ? {
@@ -2664,6 +2692,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'history-immutable', exerciseIds: loggedExerciseIds } as const;
         }
 
+        await assertEditableTargets(trx, req, locked.exerciseIds);
         await trx.deleteFrom('plan_days').where('id', '=', params.data.dayId).execute();
         return { type: 'deleted', planId } as const;
       });
@@ -3117,6 +3146,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'history-immutable' } as const;
         }
 
+        await assertEditableTargets(trx, req, [params.data.exerciseId]);
         await trx.deleteFrom('plan_exercises').where('id', '=', params.data.exerciseId).execute();
         return { type: 'deleted', planId } as const;
       });
@@ -3188,7 +3218,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           })
           .returningAll()
           .executeTakeFirstOrThrow();
-        await normalizeLegacyBodyweightExercise(trx, params.data.exerciseId, [body.data]);
+        if (!supportsTargets(req))
+          await normalizeLegacyBodyweightExercise(trx, params.data.exerciseId, [body.data]);
         const saved = await trx
           .selectFrom('plan_sets')
           .selectAll()
@@ -3210,7 +3241,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         { planId: result.planId, action: 'set', op: 'create', resourceId: result.set.id },
         'plan_tree_mutated',
       );
-      res.status(201).json(toPlanSet(result.set));
+      res.status(201).json(toPlanSet(result.set, supportsTargets(req)));
     }),
   );
 
@@ -3239,15 +3270,22 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const planId = await planIdForSet(trx, params.data.setId, user.id);
         if (!planId) return { type: 'not-found' } as const;
 
+        const parent = await trx
+          .selectFrom('plan_sets')
+          .select('plan_exercise_id')
+          .where('id', '=', params.data.setId)
+          .executeTakeFirst();
+        if (!parent || !(await lockPlanExercise(trx, parent.plan_exercise_id))) {
+          return { type: 'not-found' } as const;
+        }
+        // Merge against the latest committed values after acquiring the parent lock.
         const existing = await trx
           .selectFrom('plan_sets')
           .selectAll()
           .where('id', '=', params.data.setId)
+          .where('plan_exercise_id', '=', parent.plan_exercise_id)
           .executeTakeFirst();
         if (!existing) return { type: 'not-found' } as const;
-        if (!(await lockPlanExercise(trx, existing.plan_exercise_id))) {
-          return { type: 'not-found' } as const;
-        }
         if (await planExerciseHasLogs(trx, existing.plan_exercise_id)) {
           return {
             type: 'history-immutable',
@@ -3278,7 +3316,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (legacyPatch !== null) {
           Object.assign(patch, legacyPatch);
         } else if (usesNewIntensityShape(body.data)) {
-          const intensity = mergedIntensityState(existing, body.data);
+          const intensity = mergedIntensityState(existing, body.data, supportsTargets(req));
           const issues = validateIntensityState(intensity);
           if (issues.length > 0) {
             return {
@@ -3297,6 +3335,21 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         }
         if (body.data.set_type !== undefined) patch.set_type = body.data.set_type;
         if (body.data.rest_seconds !== undefined) patch.rest_seconds = body.data.rest_seconds;
+        // Preserve 056's explicit legacy mode exit for its pre-existing
+        // single-value bodyweight rows. A projected save keeps the canonical row.
+        const oldModeExit =
+          legacyPatch !== null &&
+          existing.load_mode === 'bodyweight' &&
+          existing.rpe_low === null &&
+          existing.pct_anchor === null;
+        if (
+          !oldModeExit &&
+          (usesNewIntensityShape(patch) ||
+            patch.intensity_mode !== undefined ||
+            patch.target_value !== undefined)
+        ) {
+          await assertEditableTargets(trx, req, [existing.plan_exercise_id]);
+        }
         const validation = mergedSetValidation(existing, patch);
         if (validation) return { type: 'validation', validation } as const;
 
@@ -3306,7 +3359,15 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', params.data.setId)
           .returningAll()
           .executeTakeFirstOrThrow();
-        await normalizeLegacyBodyweightExercise(trx, existing.plan_exercise_id, [body.data]);
+        // A metadata edit cannot opt a formal RPE set into legacy normalization.
+        if (
+          !supportsTargets(req) &&
+          (existing.load_mode === null ||
+            body.data.target_rpe !== undefined ||
+            body.data.target_value !== undefined)
+        ) {
+          await normalizeLegacyBodyweightExercise(trx, existing.plan_exercise_id, [body.data]);
+        }
         const saved = await trx
           .selectFrom('plan_sets')
           .selectAll()
@@ -3332,7 +3393,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         { planId: result.planId, action: 'set', op: 'update', resourceId: result.set.id },
         'plan_tree_mutated',
       );
-      res.status(200).json(toPlanSet(result.set));
+      res.status(200).json(toPlanSet(result.set, supportsTargets(req)));
     }),
   );
 
@@ -3368,6 +3429,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'history-immutable', exerciseId: set.plan_exercise_id } as const;
         }
 
+        await assertEditableTargets(trx, req, [set.plan_exercise_id]);
         await trx.deleteFrom('plan_sets').where('id', '=', params.data.setId).execute();
         return { type: 'deleted', planId } as const;
       });
@@ -3389,6 +3451,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
     }),
   );
 
+  router.use(targetsErrorHandler);
   router.use(planDatesErrorHandler);
   return router;
 }

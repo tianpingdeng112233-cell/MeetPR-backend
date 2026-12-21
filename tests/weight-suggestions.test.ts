@@ -171,15 +171,21 @@ it('uses the student gym-day and canonical RPE instead of legacy projections or 
     .where('plan_exercise_id', '=', target.planExerciseId)
     .execute();
   expect((await get()).body).toEqual({ suggestions: [] });
-  for (const load_mode of ['free_weight', 'bodyweight'] as const) {
+  for (const load_mode of ['free_weight', 'bodyweight', 'weight_range'] as const) {
     await ctx.db
       .updateTable('plan_sets')
-      .set({ load_mode, target_rpe: '8.5' })
+      .set({
+        load_mode,
+        target_rpe: '8.5',
+        ...(load_mode === 'weight_range' && { weight_low: '90', weight_high: '95' }),
+      })
       .where('plan_exercise_id', '=', target.planExerciseId)
       .execute();
-    expect((await get()).body.suggestions).toEqual([
-      expect.objectContaining({ source_set_log_id: log.id, weight_kg: '105.00' }),
-    ]);
+    expect((await get()).body.suggestions).toEqual(
+      load_mode === 'free_weight'
+        ? [expect.objectContaining({ source_set_log_id: log.id, weight_kg: '105.00' })]
+        : [],
+    );
   }
 });
 
