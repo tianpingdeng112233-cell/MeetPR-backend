@@ -11,7 +11,11 @@ export interface Receipt {
   paidAt: Date;
 }
 export interface Channel {
-  create(order: Checkout): Promise<{ wechatCodeUrl?: string; alipayPayUrl?: string }>;
+  create(order: Checkout): Promise<{
+    wechatCodeUrl?: string;
+    alipayPayUrl?: string;
+    alipayQrUrl?: string;
+  }>;
   query(no: string): Promise<Receipt | 'unpaid' | 'closed' | 'missing'>;
   close(no: string): Promise<void>;
 }

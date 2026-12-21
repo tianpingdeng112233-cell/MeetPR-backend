@@ -50,7 +50,10 @@ const stub: Channel = {
 const stubAlipay: Channel = {
   ...stub,
   create(o) {
-    return Promise.resolve({ alipayPayUrl: 'https://stub.invalid/' + o.no });
+    return Promise.resolve({
+      alipayPayUrl: 'https://stub.invalid/' + o.no,
+      alipayQrUrl: 'https://stub.invalid/qr/' + o.no,
+    });
   },
 };
 const nullableDay = (day: string | null) => (day === null ? null : normalizeDateOnly(day));
@@ -374,7 +377,7 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
         const pending = await own(trx, coach, checkout.orderId);
         if (pending.status !== 'pending' || pending.expires_at.getTime() <= Date.now())
           throw new VipError('ORDER_CLOSED', 409);
-        const url = await callChannel(pending, 'create', (client) =>
+        const urls = await callChannel(pending, 'create', (client) =>
           client.create({
             no: pending.out_trade_no,
             cents: pending.payable_cents,
@@ -385,7 +388,7 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
           ...checkout,
           payableCents: pending.payable_cents,
           expiresAt: pending.expires_at,
-          ...url,
+          ...urls,
         };
       });
     },

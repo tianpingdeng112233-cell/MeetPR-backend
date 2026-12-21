@@ -87,7 +87,8 @@
   - `vip_coupon_redemptions`：`coupon_id`、`coach_user_id`、`order_id`，`UNIQUE(coupon_id, coach_user_id)`，只在付款成功时写。
   - `coach_entitlement_events.kind` 增加 `payment`、`refund`。
 - **报价**：`POST /coach/vip/quote` `{kind, tier, coupon?}` → `{listCents, creditCents, creditDays, discountCents, payableCents, until, couponValid}`；`kind` 与 `tier` 不合法（如续费选了低于现有学员数的档、资深版再升档）返回 422 并带原因。前端每次改档位或优惠码都重新报价，不自己算。
-- **下单**：`POST /coach/vip/orders` `{kind, tier, channel, coupon?}` → 服务端重新报价、建 `pending` 订单、向渠道下单，返回 `{orderId, payableCents, expiresAt, wechatCodeUrl?|alipayPayUrl?}`。同一教练有未过期的 `pending` 订单时先关掉旧的再建新的。`payableCents` 为 0 的单不允许（优惠码最多 99 折扣）。
+- **下单**：`POST /coach/vip/orders` `{kind, tier, channel, coupon?}` → 服务端重新报价、建 `pending` 订单、向渠道下单，返回 `{orderId, payableCents, expiresAt, wechatCodeUrl?, alipayPayUrl?, alipayQrUrl?}`。同一教练有未过期的 `pending` 订单时先关掉旧的再建新的。`payableCents` 为 0 的单不允许（优惠码最多 99 折扣）。
+  - **支付宝内嵌码（2026-12-21，InProgress）** 每次下单（含刷新重下）都为本次新订单返回两个链接，`alipayQrUrl` 用于弹窗 iframe（`qr_pay_mode: '4'`、`qrcode_width: 200`），原有的 `alipayPayUrl` 保留给「用电脑登录支付宝付款」和旧网页。
 - **查单**：`GET /coach/vip/orders/:id` → `{status, ...}`，前端在付款页每 2 秒轮询，最多到 `expiresAt`；「已完成付款」按钮触发一次服务端向渠道主动查单。
 - **渠道**：
   - 微信支付 APIv3 Native 下单（`code_url`，前端画二维码）、回调通知验签并解密、主动查单、关单。

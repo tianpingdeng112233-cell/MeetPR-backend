@@ -50,25 +50,43 @@ it('signs Native requests and authenticates the code URL response', async () => 
     }),
   ).toEqual({ wechatCodeUrl: 'weixin://wxpay/test' });
 });
-it('signs Alipay checkout and rejects altered notifications and merchants', async () => {
-  const ali = createAlipay(config, vi.fn());
-  const response = await ali.create({
+it('signs Alipay checkout and inline QR URLs for the same order', async () => {
+  const { alipayPayUrl, alipayQrUrl } = await createAlipay(config, vi.fn()).create({
     no: 'ali1',
     cents: 24900,
-    expiresAt: new Date(Date.now() + 900000),
+    expiresAt: new Date('2026-12-21T00:15:00Z'),
   });
-  const p = new URL(response.alipayPayUrl).searchParams;
-  const sig = p.get('sign') ?? '';
-  p.delete('sign');
-  p.sort();
-  expect(
-    verify(
-      'sha256',
-      Buffer.from([...p].map(([k, v]) => k + '=' + v).join('&')),
-      merchant.publicKey,
-      Buffer.from(sig, 'base64'),
-    ),
-  ).toBe(true);
+  function verifiedBiz(url: string) {
+    expect(url).toMatch(/^https:\/\/openapi\.alipay\.com\/gateway\.do\?/);
+    const p = new URL(url).searchParams;
+    expect(p.get('method')).toBe('alipay.trade.page.pay');
+    expect(p.get('sign_type')).toBe('RSA2');
+    expect(p.get('notify_url')).toBe('https://app.meetpr.cn/payments/alipay/notify');
+    const sig = p.get('sign') ?? '';
+    p.delete('sign');
+    p.sort();
+    expect(
+      verify(
+        'sha256',
+        Buffer.from([...p].map(([k, v]) => k + '=' + v).join('&')),
+        merchant.publicKey,
+        Buffer.from(sig, 'base64'),
+      ),
+    ).toBe(true);
+    return JSON.parse(String(p.get('biz_content'))) as Record<string, unknown>;
+  }
+  const pay = verifiedBiz(alipayPayUrl);
+  expect(pay).toEqual({
+    out_trade_no: 'ali1',
+    product_code: 'FAST_INSTANT_TRADE_PAY',
+    subject: 'MeetPR 教练 VIP',
+    total_amount: '249.00',
+    time_expire: '2026-12-21 08:15:00',
+  });
+  expect(verifiedBiz(alipayQrUrl)).toEqual({ ...pay, qr_pay_mode: '4', qrcode_width: 200 });
+});
+it('rejects altered Alipay notifications and merchants', () => {
+  const ali = createAlipay(config, vi.fn());
   const params = {
     app_id: 'test-ali-app',
     seller_id: 'test-seller',

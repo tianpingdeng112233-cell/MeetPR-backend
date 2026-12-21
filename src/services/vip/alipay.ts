@@ -111,18 +111,19 @@ export function createAlipay(config: Config, fetchImpl: typeof fetch) {
   }
   return {
     create(o: Checkout) {
-      const form = params(
-        'alipay.trade.page.pay',
-        {
-          out_trade_no: o.no,
-          product_code: 'FAST_INSTANT_TRADE_PAY',
-          subject: 'MeetPR 教练 VIP',
-          total_amount: (o.cents / 100).toFixed(2),
-          time_expire: shanghaiTime(o.expiresAt),
-        },
-        true,
-      );
-      return Promise.resolve({ alipayPayUrl: base + '?' + form.toString() });
+      const biz = {
+        out_trade_no: o.no,
+        product_code: 'FAST_INSTANT_TRADE_PAY',
+        subject: 'MeetPR 教练 VIP',
+        total_amount: (o.cents / 100).toFixed(2),
+        time_expire: shanghaiTime(o.expiresAt),
+      };
+      const pagePayUrl = (content: object) =>
+        base + '?' + params('alipay.trade.page.pay', content, true).toString();
+      return Promise.resolve({
+        alipayPayUrl: pagePayUrl(biz),
+        alipayQrUrl: pagePayUrl({ ...biz, qr_pay_mode: '4', qrcode_width: 200 }),
+      });
     },
     async query(no: string) {
       const data = await call('alipay.trade.query', no);
