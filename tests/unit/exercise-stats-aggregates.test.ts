@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildE1RMSeries,
   buildTrackingAggregates,
+  buildTrackingDaily,
   buildWeeklyVolume,
   classifyE1RMTrend,
   type E1RMSeries,
@@ -39,6 +40,113 @@ function series(squatPoints: { date: string; value: string }[] = []): E1RMSeries
     deadlift: { points: [], trend: 'new' },
   };
 }
+
+describe('buildTrackingDaily', () => {
+  it.each(['hold', 'silent', null] as const)(
+    'counts a backfill with filled_by=%s without real RPE',
+    (filled_by) => {
+      const daily = buildTrackingDaily(
+        [log({ assumed: true, filled_by })],
+        ONBOARDING,
+        '2026-06-29',
+      );
+
+      expect(daily.squat).toEqual([
+        {
+          date: '2026-06-29',
+          e1rm: { value: '100.00', backfilled: true },
+          volume_real_kg: '0.00',
+          volume_backfilled_kg: '100.00',
+          rpe_sum_real: '0.00',
+          rpe_count_real: 0,
+          top_real: null,
+          top_backfilled: { weight_kg: '100.00', reps: 1, intensity: '100.0' },
+          intensity_buckets: { lt70: 0, b70_80: 0, b80_90: 0, gte90: 1 },
+          rep_buckets: [1, 0, 0, 0, 0, 0, 0, 0],
+        },
+      ]);
+    },
+  );
+
+  it('prefers the best eligible real e1RM and separates top sets, volume and effective RPE', () => {
+    const daily = buildTrackingDaily(
+      [
+        log({ assumed: true, weight_kg: '150.25', reps: 2 }),
+        log({ weight_kg: '95.50', coach_rpe: '9.0' }),
+        log({ weight_kg: '75.05', reps: 3, rpe: '8.5' }),
+        log({ weight_kg: '97.25', competition_stance: 'high_bar', rpe: null }),
+        log({ assumed: true, weight_kg: '70.01' }),
+      ],
+      ONBOARDING,
+      '2026-06-29',
+    );
+
+    expect(daily.squat).toEqual([
+      {
+        date: '2026-06-29',
+        e1rm: { value: '100.00', backfilled: false },
+        volume_real_kg: '417.90',
+        volume_backfilled_kg: '370.51',
+        rpe_sum_real: '17.50',
+        rpe_count_real: 2,
+        top_real: { weight_kg: '97.25', reps: 1, intensity: '97.3' },
+        top_backfilled: { weight_kg: '150.25', reps: 2, intensity: '150.3' },
+        intensity_buckets: { lt70: 0, b70_80: 2, b80_90: 0, gte90: 3 },
+        rep_buckets: [3, 1, 1, 0, 0, 0, 0, 0],
+      },
+    ]);
+  });
+
+  it('keeps history beyond 90 days and carries the latest eligible backfill forward only', () => {
+    const daily = buildTrackingDaily(
+      [
+        log({ assumed: true, weight_kg: '80.00', reps: 12 }),
+        log({ logged_date: '2024-01-01', failed: true }),
+        log({ logged_date: '2025-03-01', assumed: true }),
+        log({ logged_date: '2025-03-01', assumed: true, weight_kg: '90.00' }),
+        log({ logged_date: '2025-03-01', e1rm_confidence: 'low', weight_kg: '130.00' }),
+        log({ logged_date: '2024-02-01', weight_kg: '120.00' }),
+      ],
+      ONBOARDING,
+      '2026-06-29',
+    );
+
+    expect(daily.squat.map((day) => day.date)).toEqual([
+      '2024-01-01',
+      '2024-02-01',
+      '2025-03-01',
+      '2026-06-29',
+    ]);
+    expect(daily.squat[0]).toMatchObject({
+      e1rm: null,
+      top_real: { intensity: null },
+      intensity_buckets: { lt70: 0, b70_80: 0, b80_90: 0, gte90: 0 },
+    });
+    expect(daily.squat[2]?.e1rm).toEqual({ value: '100.00', backfilled: true });
+    expect(daily.squat[3]).toMatchObject({
+      e1rm: null,
+      top_backfilled: { intensity: '80.0' },
+      intensity_buckets: { lt70: 0, b70_80: 0, b80_90: 1, gte90: 0 },
+      rep_buckets: [0, 0, 0, 0, 0, 0, 0, 1],
+    });
+  });
+
+  it('omits warm-ups, incomplete, weightless, unclassified and future sets', () => {
+    expect(
+      buildTrackingDaily(
+        [
+          log({ is_warmup: true }),
+          log({ completed: false }),
+          log({ weight_kg: null }),
+          log({ main_lift_family: null }),
+          log({ logged_date: '2026-06-30', assumed: true }),
+        ],
+        ONBOARDING,
+        '2026-06-29',
+      ),
+    ).toEqual({ squat: [], bench: [], deadlift: [] });
+  });
+});
 
 describe('exercise stats overview aggregates', () => {
   it('uses the shared e1RM qualification gates, student stance, and same-day maximum', () => {

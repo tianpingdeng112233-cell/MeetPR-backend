@@ -78,6 +78,27 @@ export interface RepDistributionBucket {
 
 export type RepDistribution = Record<LiftFamily, RepDistributionBucket[]>;
 
+interface TopSet {
+  weight_kg: string;
+  reps: number;
+  intensity: string | null;
+}
+
+export interface TrackingDay {
+  date: string;
+  e1rm: { value: string; backfilled: boolean } | null;
+  volume_real_kg: string;
+  volume_backfilled_kg: string;
+  rpe_sum_real: string;
+  rpe_count_real: number;
+  top_real: TopSet | null;
+  top_backfilled: TopSet | null;
+  intensity_buckets: IntensityDistributionBucket;
+  rep_buckets: number[];
+}
+
+type TrackingDaily = Record<LiftFamily, TrackingDay[]>;
+
 export interface ExerciseStatsTrackingAggregates {
   weekly_family_metrics: WeeklyFamilyMetrics;
   intensity_distribution: IntensityDistribution;
@@ -104,6 +125,7 @@ export interface ExerciseStatsOverviewResponse {
   weekly_family_metrics: WeeklyFamilyMetrics;
   intensity_distribution: IntensityDistribution;
   rep_distribution: RepDistribution;
+  tracking_daily: TrackingDaily;
 }
 
 export interface ExerciseStatsAggregationLog {
@@ -117,6 +139,8 @@ export interface ExerciseStatsAggregationLog {
   completed: boolean;
   failed: boolean;
   assumed: boolean;
+  filled_by?: ScopedLog['filled_by'];
+  is_warmup?: boolean;
   e1rm_confidence: 'normal' | 'low' | null;
   logged_date: string | Date;
 }
@@ -501,6 +525,123 @@ export function buildTrackingAggregates(
   };
 }
 
+function dailyE1rm(
+  logs: ExerciseStatsAggregationLog[],
+  onboarding: ExerciseStatsCompetitionProfile,
+): TrackingDay['e1rm'] {
+  let real = 0;
+  let backfilled = 0;
+  for (const log of logs) {
+    const value = calculateEligibleE1RM({
+      family: resolveCompetitionFamily(log, onboarding),
+      weightKg: Number(log.weight_kg),
+      reps: log.reps,
+      rpe: effectiveRpe(log),
+      completed: log.completed,
+      failed: log.failed,
+      confidence: log.e1rm_confidence,
+    });
+    if (value === null) continue;
+    if (log.assumed) backfilled = Math.max(backfilled, value);
+    else real = Math.max(real, value);
+  }
+  if (real > 0) return { value: real.toFixed(2), backfilled: false };
+  if (backfilled > 0) return { value: backfilled.toFixed(2), backfilled: true };
+  return null;
+}
+
+function trackingDay(
+  date: string,
+  logs: ExerciseStatsAggregationLog[],
+  e1rm: TrackingDay['e1rm'],
+  denominator: number | null,
+): TrackingDay {
+  let realVolume = 0;
+  let backfilledVolume = 0;
+  let rpeSum = 0;
+  let rpeCount = 0;
+  let topReal: TopSet | null = null;
+  let topBackfilled: TopSet | null = null;
+  const intensityBuckets = { lt70: 0, b70_80: 0, b80_90: 0, gte90: 0 };
+  const repBuckets = Array<number>(8).fill(0);
+
+  for (const log of logs) {
+    const weightKg = Number(log.weight_kg);
+    const volume = Math.round(weightKg * 100) * log.reps;
+    const intensity = denominator === null ? null : (weightKg / denominator) * 100;
+    if (intensity !== null) addIntensityBucket(intensityBuckets, intensity);
+    const index = Math.max(1, Math.min(8, log.reps)) - 1;
+    repBuckets[index] = (repBuckets[index] ?? 0) + 1;
+
+    if (log.assumed) {
+      backfilledVolume += volume;
+    } else {
+      realVolume += volume;
+      const rpe = effectiveRpe(log);
+      if (rpe !== null) {
+        rpeSum += rpe;
+        rpeCount += 1;
+      }
+    }
+    const top = log.assumed ? topBackfilled : topReal;
+    if (top === null || weightKg > Number(top.weight_kg)) {
+      const set = {
+        weight_kg: weightKg.toFixed(2),
+        reps: log.reps,
+        intensity: intensity?.toFixed(1) ?? null,
+      };
+      if (log.assumed) topBackfilled = set;
+      else topReal = set;
+    }
+  }
+  return {
+    date,
+    e1rm,
+    volume_real_kg: volumeString(realVolume),
+    volume_backfilled_kg: volumeString(backfilledVolume),
+    rpe_sum_real: rpeSum.toFixed(2),
+    rpe_count_real: rpeCount,
+    top_real: topReal,
+    top_backfilled: topBackfilled,
+    intensity_buckets: intensityBuckets,
+    rep_buckets: repBuckets,
+  };
+}
+
+export function buildTrackingDaily(
+  logs: ExerciseStatsAggregationLog[],
+  onboarding: ExerciseStatsCompetitionProfile,
+  endDate: string,
+): TrackingDaily {
+  const byFamily: Record<LiftFamily, Map<string, ExerciseStatsAggregationLog[]>> = {
+    squat: new Map(),
+    bench: new Map(),
+    deadlift: new Map(),
+  };
+  for (const log of logs) {
+    const family = log.main_lift_family;
+    if (family === null || !log.completed || log.is_warmup || log.weight_kg === null) continue;
+    const date = dateOnly(log.logged_date);
+    if (date > endDate) continue;
+    const day = byFamily[family].get(date) ?? [];
+    day.push(log);
+    byFamily[family].set(date, day);
+  }
+
+  const result: TrackingDaily = { squat: [], bench: [], deadlift: [] };
+  for (const family of LIFT_FAMILIES) {
+    // Carry forward the latest point for intensity only, never for the day's e1RM.
+    let denominator: number | null = null;
+    const days = [...byFamily[family]].sort(([a], [b]) => a.localeCompare(b));
+    for (const [date, sets] of days) {
+      const e1rm = dailyE1rm(sets, onboarding);
+      if (e1rm !== null) denominator = Number(e1rm.value);
+      result[family].push(trackingDay(date, sets, e1rm, denominator));
+    }
+  }
+  return result;
+}
+
 function plannedDate(startDate: string | Date, weekNumber: number, dayOfWeek: number): string {
   const date = utcDate(startDate);
   date.setUTCDate(date.getUTCDate() + (weekNumber - 1) * 7 + (dayOfWeek - 1));
@@ -608,6 +749,7 @@ export async function fetchExerciseStatsOverview(
     e1rm_series: e1rmSeries,
     weekly_volume: buildWeeklyVolume(logs, end),
     ...trackingAggregates,
+    tracking_daily: buildTrackingDaily(logs, onboarding, end),
   };
 }
 
