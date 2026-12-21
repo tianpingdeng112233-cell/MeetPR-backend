@@ -162,7 +162,9 @@ it('opens from trial, replaces checkout and records payment only once across thr
     .set(coach)
     .send({ ...open, channel: 'alipay' });
   expect(fresh.status).toBe(201);
-  expect(fresh.body.alipayPayUrl).toBeTruthy();
+  expect(fresh.body.alipayPayUrl).toMatch(/^https:\/\//);
+  expect(fresh.body.alipayQrUrl).toMatch(/^https:\/\//);
+  expect(fresh.body.alipayQrUrl).not.toBe(fresh.body.alipayPayUrl);
   const closed = await api.get(base + '/orders/' + String(old.body.orderId)).set(coach);
   expect(closed.body.status, closed.text).toBe('closed');
   for (let i = 0; i < 3; i++)
@@ -396,6 +398,9 @@ it('records a verified superseded Alipay charge first in the refund queue withou
     .set(coach)
     .send(body);
   expect(fresh.status, fresh.text).toBe(201);
+  expect(old.body.alipayQrUrl).toMatch(/^https:\/\//);
+  expect(fresh.body.alipayQrUrl).toMatch(/^https:\/\//);
+  expect(fresh.body.alipayQrUrl).not.toBe(old.body.alipayQrUrl);
   const notify = (fields: Record<string, string>) =>
     api
       .post('/payments/alipay/notify')
