@@ -25,6 +25,7 @@
 | Q9 A | 导入把「顶组 −10kg」「90% 顶组」两类写法都识别成顶组段 + 退让段 |
 | Q10 A | 选了「顶组 −kg」或「%顶组」但前面没有顶组：计入「待核对行」，不拦发布 |
 | Q11 A | 一步到位，分段和「顶组 −kg」一起上，不先发两块写法 |
+| 屏幕稿定稿（12/21） | 按钮叫「＋ 退让组」，新加的一行强度默认「%顶组」、重量默认「不设重量」；「顶组 −kg」放在重量下拉里，可同时带 RPE / RIR 目标；「%顶组」与「顶组 −kg」不能同时选；动作行变高时备注框跟着拉高；学员端动作卡沿用现有三栏摘要，一段一行。稿：`~/scratch/2026-12-21-top-set-backoff/screens-v4.html`（转写进网页与两端 spec） |
 
 **取代清单**（本文与旧决定相反的地方）：
 
@@ -47,7 +48,7 @@
 
 - `PlanSetBodySchema` / patch / batch 增 `top_set_drop_kg`（可空；数值口径同 `target_weight` 的传法，0.5 步进，范围 0.5–200）。
 - 非空且 `load_mode ≠ 'free_weight'` → 422。
-- 非空时不得同时带 `target_pct` / `target_rpe` / `rir_target`（本期一个退让组只有减量这一个目标）→ 422。
+- 非空时可以同时带一个 `target_rpe` 或 `rir_target`（「顶组 −10kg，RPE 不超过 7」；12/21 屏幕稿定稿时 David 同意，「顶组 −kg」在编辑器里归重量排，强度排仍可填 RPE / RIR）。不得同时带 `target_pct`（两者都在定重量）→ 422。`free_weight` 原有的「至多一个强度目标」规则不变。
 - patch 合并态换出 `free_weight` → 服务端清掉 `top_set_drop_kg`（同 `pct_anchor` 的「不 422 刁难」原则）。
 - **旧形状回写不丢**：旧客户端把投影（`rpe` / `10.00`，不带新字段）原样写回时，已有的 `top_set_drop_kg` 保留，口径同 spec 056 对 `free_weight` 的 legacy roundtrip 保护。
 - 所有在服务端复制或克隆 `plan_sets` 的路径（逐列列举的 insert / select）带上新列。开工先全仓找出这些路径，列进 JOURNAL。
@@ -60,7 +61,7 @@
   - 老版本学员看到的是：「自选重量」+ 备注「顶组 -10 kg」，自己减。
   - 新版本客户端读 `top_set_drop_kg`，显示前把这一行从备注里去掉（各端 spec 写明，正则以本文为准：末行匹配 `^顶组 -\d+(\.5)? kg$`）。
   - **写入归一**：客户端把带提示行的 `coach_note` 原样写回时，服务端写入前去掉末尾的提示行，保证库里不落提示行、投影不重复追加（幂等）。
-  - **从提示行恢复减量**（12/21 收货时补）：batch 与 create 是按请求整组重建的，不看库里原有的组。不认识新字段的客户端（旧网页标签页、旧形状写入）原样回写时请求里没有 `top_set_drop_kg`，减量会丢，提示行还会当成普通备注存进库。所以：请求里 `top_set_drop_kg` 字段**缺省**（undefined，不是显式 null）、`coach_note` 末行是提示行、且这一组是 `free_weight`（不带其他强度目标）或旧形状的 `rpe` / `10.00` 投影时，服务端按提示行里的数字恢复 `top_set_drop_kg`、存成 `free_weight`，并去掉提示行。数字不合法（越界、非 0.5 步进）不恢复，备注原样保留。显式传 null 表示清除，不恢复。做法同 spec 056 对自重标记的写入归一。
+  - **从提示行恢复减量**（12/21 收货时补）：batch 与 create 是按请求整组重建的，不看库里原有的组。不认识新字段的客户端（旧网页标签页、旧形状写入）原样回写时请求里没有 `top_set_drop_kg`，减量会丢，提示行还会当成普通备注存进库。所以：请求里 `top_set_drop_kg` 字段**缺省**（undefined，不是显式 null）、`coach_note` 末行是提示行、且这一组是 `free_weight`（不带 `target_pct`；已带的 `target_rpe` / `rir_target` 保留）或旧形状的 `rpe` / `10.00` 投影时，服务端按提示行里的数字恢复 `top_set_drop_kg`、存成 `free_weight`，并去掉提示行。数字不合法（越界、非 0.5 步进）不恢复，备注原样保留。显式传 null 表示清除，不恢复。做法同 spec 056 对自重标记的写入归一。
 - pending-revision 快照的投影路径（`projectPlanSnapshot`）按同一规则处理，或在 JOURNAL 里说明为什么不需要。
 
 ### 2.4 计划模板（spec 083 增补）
@@ -92,7 +93,7 @@
 
 - [ ] `npm run lint`、`npm run typecheck`、`npm test`、`npm run build` 四条绿（命令名以 `package.json` 为准）。
 - [ ] `top_set_drop_kg` 随 `load_mode='free_weight'` 在 create / patch / batch 三条路径写入、回读一致；逐组不同的减量（10 / 15 / 20）逐组一致。
-- [ ] 非 `free_weight` 带减量 → 422；减量与 `target_rpe` 等同时出现 → 422；越界、非 0.5 步进 → 422；patch 换出 `free_weight` → 减量被清。
+- [ ] 非 `free_weight` 带减量 → 422；减量与 `target_pct` 同时出现、或同时带 RPE 与 RIR → 422；减量 + RPE、减量 + RIR 可写可读；越界、非 0.5 步进 → 422；patch 换出 `free_weight` → 减量被清。
 - [ ] 响应投影：带减量的组 `coach_note` 末尾有提示行；原有备注保留在前；库里的 `coach_note` 不含提示行；把响应原样写回再读，提示行只出现一次。
 - [ ] 旧形状（不带新字段的 `rpe` / `10.00`）原样写回，已有减量不丢。
 - [ ] 存量行与不带新字段的旧请求零感知：除多出一个值为 null 的字段，响应逐字段与今天一致（快照）。
@@ -121,7 +122,6 @@
 ## Out of Scope
 
 - 「顶组 +kg」、按 RPE 超标自动多减、跨动作引用顶组（如竞技深蹲的顶组带暂停深蹲的退让组）。
-- 退让组同时带 RPE / RIR 目标（「顶组 −10kg @7」）。
 - 后端替学员换算建议重量（仍由两端本地算）。
 - `set_type='backoff'` 枚举的启用（继续只存不用）。
 - 去掉老版本提示行与 `rpe` / `10.00` 投影（等最低版本提高后另卡）。

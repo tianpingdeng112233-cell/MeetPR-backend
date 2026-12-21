@@ -921,10 +921,60 @@ describe('D1 canonical legacy roundtrip', () => {
 describe('spec 088 top-set drops', () => {
   const drop = { ...baseSet(2), load_mode: 'free_weight', top_set_drop_kg: 10 };
   const legacyProjection = { intensity_mode: 'rpe', target_value: '10.00' };
+  const targets = [
+    { input: { target_rpe: 7 }, output: { target_rpe: '7.0', rir_target: null } },
+    { input: { rir_target: 0 }, output: { target_rpe: null, rir_target: 0 } },
+  ];
 
-  it.each(['free_weight', 'legacy', 'explicit null'])(
-    'rewrites a projected drop via batch with %s',
-    async (shape) => {
+  it.each(targets)(
+    'round-trips a drop with $input on create, patch and batch',
+    async ({ input, output }) => {
+      const { ctx, plan } = await makePlanContext();
+      const draft = await createDraftPlan(ctx);
+      const id = await firstSetId(ctx, plan.planExerciseId);
+      const body = { ...drop, ...input };
+      const created = await createSet(ctx, plan.planExerciseId, body);
+      const patched = await request(ctx.app)
+        .patch('/plans/sets/' + id)
+        .set(auth(ctx.coachToken))
+        .send({ ...body, set_number: 1 });
+      const batch = await request(ctx.app)
+        .post('/plans/' + draft.id + '/days/batch')
+        .set(auth(ctx.coachToken))
+        .send(batchBody(body));
+      expect([created.status, patched.status, batch.status]).toEqual([201, 200, 200]);
+      const expected = {
+        ...legacyProjection,
+        ...output,
+        load_mode: 'free_weight',
+        top_set_drop_kg: '10.0',
+        coach_note: '顶组 -10 kg',
+      };
+      expect(created.body).toMatchObject(expected);
+      expect(patched.body).toMatchObject(expected);
+      const read = await request(ctx.app)
+        .get('/plans/' + plan.planId)
+        .set(auth(ctx.traineeToken))
+        .expect(200);
+      expect(read.body.days[0].exercises[0].sets).toStrictEqual([patched.body, created.body]);
+      const saved = batch.body.days[0].exercises[0].sets;
+      expect(saved).toMatchObject([expected]);
+      const draftRead = await request(ctx.app)
+        .get('/plans/' + draft.id)
+        .set(auth(ctx.coachToken))
+        .expect(200);
+      expect(draftRead.body.days[0].exercises[0].sets).toStrictEqual(saved);
+    },
+  );
+
+  it.each([
+    { shape: 'free_weight', input: {}, output: {} },
+    { shape: 'legacy', input: {}, output: {} },
+    { shape: 'explicit null', input: {}, output: {} },
+    ...targets.map((target) => ({ shape: 'free_weight', ...target })),
+  ])(
+    'rewrites a projected drop via batch with $shape and $input',
+    async ({ shape, input, output }) => {
       const { ctx } = await makePlanContext();
       const draft = await createDraftPlan(ctx);
       const url = '/plans/' + draft.id;
@@ -943,14 +993,19 @@ describe('spec 088 top-set drops', () => {
         top_set_drop_kg: '10.0',
         coach_note: '慢下放\n顶组 -10 kg',
       });
-      const input =
+      const replayBody =
         shape === 'legacy'
           ? { ...baseSet(2), ...legacyProjection, coach_note: projected.coach_note }
-          : { ...projected, top_set_drop_kg: shape === 'explicit null' ? null : undefined };
-      const rewritten = await batch(input, [day.id]);
+          : {
+              ...projected,
+              ...input,
+              top_set_drop_kg: shape === 'explicit null' ? null : undefined,
+            };
+      const rewritten = await batch(replayBody, [day.id]);
       const saved = rewritten.body.days[0].exercises[0].sets[0];
       expect(saved).toMatchObject({
         ...legacyProjection,
+        ...output,
         load_mode: 'free_weight',
         top_set_drop_kg: shape === 'explicit null' ? null : '10.0',
         coach_note: shape === 'explicit null' ? '慢下放' : '慢下放\n顶组 -10 kg',
@@ -976,38 +1031,41 @@ describe('spec 088 top-set drops', () => {
     },
   );
 
-  it.each([{ load_mode: 'free_weight' }, legacyProjection])(
-    'recovers a hint-only drop on create with %j',
-    async (fields) => {
-      const { ctx, plan } = await makePlanContext();
-      const created = await createSet(ctx, plan.planExerciseId, {
-        ...baseSet(2),
-        ...fields,
-        coach_note: '顶组 -7.5 kg',
-      }).expect(201);
-      expect(created.body).toMatchObject({
-        ...legacyProjection,
-        load_mode: 'free_weight',
-        top_set_drop_kg: '7.5',
-        coach_note: '顶组 -7.5 kg',
-      });
-      expect(
-        await ctx.db
-          .selectFrom('plan_sets')
-          .select('coach_note')
-          .where('id', '=', responseId(created))
-          .executeTakeFirstOrThrow(),
-      ).toEqual({ coach_note: null });
-    },
-  );
+  it.each([
+    { fields: { load_mode: 'free_weight' }, output: {} },
+    { fields: legacyProjection, output: {} },
+    ...targets.map(({ input, output }) => ({
+      fields: { load_mode: 'free_weight', ...input },
+      output,
+    })),
+  ])('recovers a hint-only drop on create with %j', async ({ fields, output }) => {
+    const { ctx, plan } = await makePlanContext();
+    const created = await createSet(ctx, plan.planExerciseId, {
+      ...baseSet(2),
+      ...fields,
+      coach_note: '顶组 -7.5 kg',
+    }).expect(201);
+    expect(created.body).toMatchObject({
+      ...legacyProjection,
+      ...output,
+      load_mode: 'free_weight',
+      top_set_drop_kg: '7.5',
+      coach_note: '顶组 -7.5 kg',
+    });
+    expect(
+      await ctx.db
+        .selectFrom('plan_sets')
+        .select('coach_note')
+        .where('id', '=', responseId(created))
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ coach_note: null });
+  });
 
   it.each([
     { fields: { load_mode: 'free_weight' }, hint: '顶组 -500 kg' },
     { fields: legacyProjection, hint: '顶组 -3.2 kg' },
     { fields: { load_mode: 'rpe', target_rpe: 8 }, hint: '顶组 -10 kg' },
-    { fields: { load_mode: 'free_weight', target_rpe: 8 }, hint: '顶组 -10 kg' },
     { fields: { load_mode: 'free_weight', target_pct: 90 }, hint: '顶组 -10 kg' },
-    { fields: { load_mode: 'free_weight', rir_target: 0 }, hint: '顶组 -10 kg' },
   ])('keeps literal notes on create with %j', async ({ fields, hint }) => {
     const { ctx, plan } = await makePlanContext();
     const coach_note = '慢下放\n' + hint;
@@ -1069,7 +1127,10 @@ describe('spec 088 top-set drops', () => {
       .get('/plans/' + plan.planId)
       .set(auth(ctx.traineeToken));
     expect(read.body.days[0].exercises[0].sets[1]).toStrictEqual(edited.body);
-    expect((await patch({ target_rpe: 8 })).status).toBe(422);
+    const withRpe = await patch({ target_rpe: 8 });
+    expect(withRpe.status).toBe(200);
+    expect(withRpe.body).toStrictEqual({ ...edited.body, target_rpe: '8.0' });
+    expect((await patch({ rir_target: 0 })).status).toBe(422);
     const switched = await patch({
       load_mode: 'rpe',
       target_rpe: 8,
@@ -1106,9 +1167,8 @@ describe('spec 088 top-set drops', () => {
   it.each([
     { load_mode: 'bodyweight' },
     { load_mode: 'pct', target_pct: 90 },
-    { target_rpe: 8 },
+    { target_rpe: 8, rir_target: 0 },
     { target_pct: 90 },
-    { rir_target: 0 },
     { top_set_drop_kg: 0 },
     { top_set_drop_kg: 200.5 },
     { top_set_drop_kg: '7.25' },
@@ -1212,7 +1272,7 @@ describe('spec 088 top-set drops', () => {
     const created = await createSet(ctx, plan.planExerciseId, {
       ...baseSet(2),
       load_mode: 'free_weight',
-      target_rpe: 8,
+      target_pct: 90,
       coach_note: '慢下放\n顶组 -10 kg',
     });
     expect(created.body).toMatchObject({
@@ -1222,7 +1282,7 @@ describe('spec 088 top-set drops', () => {
     const saved = await request(ctx.app)
       .patch('/plans/sets/' + responseId(created))
       .set(auth(ctx.coachToken))
-      .send({ target_rpe: null, top_set_drop_kg: 10 });
+      .send({ target_pct: null, top_set_drop_kg: 10 });
     expect(saved.body.coach_note).toBe('慢下放\n顶组 -10 kg');
   });
 
@@ -1232,7 +1292,7 @@ describe('spec 088 top-set drops', () => {
     const created = await createSet(ctx, plan.planExerciseId, {
       ...baseSet(2),
       load_mode: 'free_weight',
-      target_rpe: 8,
+      target_pct: 90,
       coach_note,
     });
     const id = await firstSetId(ctx, plan.planExerciseId);

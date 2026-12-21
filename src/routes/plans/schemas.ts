@@ -436,12 +436,13 @@ const templateSet = PlanSetBodySchema.pick({
     } else if (set.pct_anchor != null || set.top_set_drop_kg != null) {
       ctx.addIssue({ code: 'custom', message: 'A top-set reference requires a load mode' });
     }
+    const allowsDropRpe = set.load_mode === 'free_weight' && set.top_set_drop_kg != null;
     if (
       set.load_mode !== 'pct' &&
       set.load_mode !== 'rpe' &&
-      (set.target_pct != null || set.target_rpe != null)
+      (set.target_pct != null || (set.target_rpe != null && !allowsDropRpe))
     ) {
-      ctx.addIssue({ code: 'custom', message: 'Only pct and rpe template sets can have a target' });
+      ctx.addIssue({ code: 'custom', message: 'Unsupported target for this template set' });
     }
   })
   .transform((set) => ({

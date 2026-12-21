@@ -364,10 +364,12 @@ export function validateIntensityState(state: IntensityState): IntensityValidati
     case 'bodyweight': {
       const allowed = new Set(['target_pct', 'target_rpe', 'rir_target']);
       rejectOtherModeFields(state, allowed, issues);
+      if (state.top_set_drop_kg !== null && state.target_pct !== null) {
+        issues.push(issue('target_pct', 'target_pct cannot be combined with top_set_drop_kg'));
+      }
       if (
-        [state.target_pct, state.target_rpe, state.rir_target, state.top_set_drop_kg].filter(
-          (value) => value !== null,
-        ).length > 1
+        [state.target_pct, state.target_rpe, state.rir_target].filter((value) => value !== null)
+          .length > 1
       ) {
         issues.push(issue('load_mode', 'at most one intensity target is allowed'));
       }
