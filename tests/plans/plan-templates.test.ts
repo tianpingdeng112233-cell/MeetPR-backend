@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
-import request from 'supertest';
+import { supertestApp as request } from '../helpers/supertest';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { auth, ids, makeContext, type TestContext } from '../helpers/studentActions';
 
@@ -90,6 +90,15 @@ it('rejects invalid template content without saving a partial template', async (
       { coach_note: '' },
       { rest_seconds: 60 },
       { pct_anchor: 'one_rm' },
+      { pct_anchor: 'e1rm' },
+      { load_mode: 'free_weight', target_pct: null, pct_anchor: 'top_set' },
+      { top_set_drop_kg: 10 },
+      { load_mode: 'bodyweight', target_pct: null, top_set_drop_kg: 10 },
+      { load_mode: 'free_weight', target_pct: 80, top_set_drop_kg: 10 },
+      { load_mode: 'free_weight', target_pct: null, top_set_drop_kg: 10, rir_target: 2 },
+      { load_mode: 'free_weight', target_pct: null, top_set_drop_kg: 0 },
+      { load_mode: 'free_weight', target_pct: null, top_set_drop_kg: 200.5 },
+      { load_mode: 'free_weight', target_pct: null, top_set_drop_kg: 7.25 },
       { load_mode: 'rir' },
       { load_mode: 'free_weight', target_pct: 80 },
       { load_mode: 'free_weight', target_pct: null, target_rpe: 8 },
@@ -259,4 +268,34 @@ it('returns null for unspecified set targets on a prescription awaiting review',
   expect(response.body.content.weeks[0].days[0].exercises[0].sets).toEqual([
     { ...minimal, target_reps_max: null, target_pct: null, target_rpe: null },
   ]);
+});
+
+it('keeps top-set percentages and drops with or without RPE on template create, replace and read', async () => {
+  const drop = {
+    ...pct,
+    set_number: 2,
+    load_mode: 'free_weight',
+    target_pct: null,
+    top_set_drop_kg: 7.5,
+  };
+  const sets = [{ ...pct, pct_anchor: 'top_set' }, drop, { ...drop, set_number: 3, target_rpe: 7 }];
+  const prescription = withExercises([{ ...exercise, sets }]);
+  const created = await post({ ...body, content: prescription });
+  expect(created.status).toBe(201);
+  expect(created.body.content).toStrictEqual(prescription);
+  const url = path + '/' + String(created.body.id);
+  const replaced = await request(ctx.app)
+    .put(url)
+    .set(auth(ctx.coachToken))
+    .send({
+      ...body,
+      content: withExercises([
+        { ...exercise, sets: [sets[0], { ...drop, top_set_drop_kg: '7.50' }, sets[2]] },
+      ]),
+    });
+  expect(replaced.status).toBe(200);
+  expect(replaced.body.content).toStrictEqual(prescription);
+  const read = await request(ctx.app).get(url).set(auth(ctx.coachToken));
+  expect(read.status).toBe(200);
+  expect(read.body.content).toStrictEqual(prescription);
 });

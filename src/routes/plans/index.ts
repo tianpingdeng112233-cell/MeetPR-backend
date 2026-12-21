@@ -73,6 +73,7 @@ import {
   ExerciseIdParamSchema,
   BatchDaysBodySchema,
   CoachPlanShiftBodySchema,
+  CoachNoteSchema,
   CompletePlanDayBodySchema,
   CreatePlanBodySchema,
   CreatePlanDayBodySchema,
@@ -98,12 +99,14 @@ import {
   legacyIntensityPatch,
   mergedIntensityState,
   normalizeLegacyBodyweightSets,
+  stripDropHint,
   usesLegacyIntensityShape,
   usesNewIntensityShape,
   validateIntensityState,
 } from './intensity';
 import {
   projectPlanSnapshot,
+  normalizePlanSnapshot,
   type PlanExerciseResponse,
   type PlanShiftSummaryResponse,
   type PlanSetResponse,
@@ -1380,7 +1383,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
-      const content = JSON.stringify(body.data.content);
+      const content = JSON.stringify(normalizePlanSnapshot(body.data.content));
       if (Buffer.byteLength(content, 'utf8') > 1024 * 1024) {
         res.status(413).json({ error: 'PAYLOAD_TOO_LARGE' });
         return;
@@ -3296,8 +3299,20 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (body.data.target_reps_max !== undefined) {
           patch.target_reps_max = body.data.target_reps_max;
         }
-        if (body.data.coach_note !== undefined) patch.coach_note = body.data.coach_note;
-        const legacyPatch = legacyIntensityPatch(existing, body.data);
+        const note = body.data.coach_note;
+        const hasDrop = existing.top_set_drop_kg != null || body.data.top_set_drop_kg != null;
+        const coachNote = CoachNoteSchema.safeParse(
+          note != null && hasDrop ? stripDropHint(note) : note,
+          { path: ['coach_note'] },
+        );
+        if (!coachNote.success) {
+          return { type: 'validation', validation: validationEnvelope(coachNote.error) } as const;
+        }
+        if (coachNote.data !== undefined) patch.coach_note = coachNote.data;
+        const legacyPatch = legacyIntensityPatch(existing, {
+          ...body.data,
+          coach_note: coachNote.data,
+        });
         if (legacyPatch !== null) {
           Object.assign(patch, legacyPatch);
         } else if (usesNewIntensityShape(body.data)) {

@@ -1,4 +1,9 @@
-import { bodyweightCoachNote } from './intensity';
+import {
+  bodyweightCoachNote,
+  intensityState,
+  stripDropHint,
+  validateIntensityValues,
+} from './intensity';
 import { catalogName } from '../../i18n/copy';
 import type { PreferredLocale } from '../../i18n/locale';
 import type { Selectable } from 'kysely';
@@ -80,6 +85,7 @@ export interface PlanSetResponse {
   target_value: string;
   load_mode: PlanSetRow['load_mode'];
   pct_anchor: PlanSetRow['pct_anchor'];
+  top_set_drop_kg: string | null;
   target_pct: string | null;
   target_rpe: string | null;
   rir_target: number | null;
@@ -315,14 +321,52 @@ function projectBodyweight<T extends { load_mode?: unknown; coach_note?: unknown
   };
 }
 
-export function projectPlanSnapshot(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(projectPlanSnapshot);
+function dropCoachNote(drop: string | number, note: string | null) {
+  const hint = `顶组 -${String(Number(drop))} kg`;
+  const original = note && stripDropHint(note);
+  return original ? `${original}\n${hint}` : hint;
+}
+
+// Revisions also carry opaque editor metadata. Only sets in a prescription array
+// have the drop protocol, and unfinished inputs must survive an autosave.
+function snapshotSet(set: Record<string, unknown>, writing: boolean) {
+  const drop = set.top_set_drop_kg;
+  if (set.load_mode === 'free_weight' && (typeof drop === 'string' || typeof drop === 'number')) {
+    if (validateIntensityValues(intensityState({ top_set_drop_kg: drop })).length) return set;
+    const note = typeof set.coach_note === 'string' ? set.coach_note : null;
+    if (writing) return note == null ? set : { ...set, coach_note: stripDropHint(note) };
+    return {
+      ...set,
+      top_set_drop_kg: nullableOneDecimal(drop),
+      intensity_mode: 'rpe',
+      target_value: '10.00',
+      coach_note: dropCoachNote(drop, note),
+    };
+  }
+  if (writing) return set;
+  if ('set_number' in set && 'target_reps' in set && drop === undefined) set.top_set_drop_kg = null;
+  return projectBodyweight(set);
+}
+
+function mapSnapshot(value: unknown, writing: boolean, isSet = false): unknown {
+  if (Array.isArray(value)) return value.map((child) => mapSnapshot(child, writing, isSet));
   if (value === null || typeof value !== 'object') return value;
-  return projectBodyweight(
-    Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [key, projectPlanSnapshot(child)]),
-    ),
+  const mapped = Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [
+      key,
+      mapSnapshot(child, writing, key === 'sets' && Array.isArray(child)),
+    ]),
   );
+  if (isSet) return snapshotSet(mapped, writing);
+  return writing ? mapped : projectBodyweight(mapped);
+}
+
+export function projectPlanSnapshot(value: unknown): unknown {
+  return mapSnapshot(value, false);
+}
+
+export function normalizePlanSnapshot(value: unknown): unknown {
+  return mapSnapshot(value, true);
 }
 
 function legacyIntensityHint(set: PlanSetResponse): string | null {
@@ -367,6 +411,7 @@ export function toPlanSet(
     target_value: targetValue,
     load_mode: row.load_mode,
     pct_anchor: row.pct_anchor,
+    top_set_drop_kg: nullableOneDecimal(row.top_set_drop_kg),
     target_pct: nullableOneDecimal(row.target_pct),
     target_rpe: nullableOneDecimal(row.target_rpe),
     rir_target: row.rir_target,
@@ -380,7 +425,10 @@ export function toPlanSet(
     ),
     set_type: row.set_type,
     rest_seconds: row.rest_seconds,
-    coach_note: row.coach_note,
+    coach_note:
+      row.top_set_drop_kg == null
+        ? row.coach_note
+        : dropCoachNote(row.top_set_drop_kg, row.coach_note),
     created_at: timestamp(row.created_at),
   };
   if (targetsV2) return set;

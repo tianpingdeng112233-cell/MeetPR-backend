@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
-import request from 'supertest';
+import { supertestApp as request } from '../helpers/supertest';
 import { describe, expect, it } from 'vitest';
 
 import type { TestContext } from '../helpers/studentActions';
@@ -30,6 +31,7 @@ function baseSet(setNumber: number) {
 async function makePlanContext() {
   const ctx = await makeContext();
   await sql`ALTER TABLE plan_sets ALTER COLUMN target_value TYPE TEXT`.execute(ctx.db);
+  await sql.raw(readFileSync('db/migrations/0109-top-set-drop.sql', 'utf8')).execute(ctx.db);
   const plan = await createPublishedPlan(ctx);
   return { ctx, plan };
 }
@@ -519,8 +521,7 @@ describe('spec 034 plan intensity API', () => {
   });
 
   it('writes and reads the new fields through batch', async () => {
-    const ctx = await makeContext();
-    await sql`ALTER TABLE plan_sets ALTER COLUMN target_value TYPE TEXT`.execute(ctx.db);
+    const { ctx } = await makePlanContext();
     const draft = await createDraftPlan(ctx);
     const response = await request(ctx.app)
       .post(`/plans/${draft.id}/days/batch`)

@@ -114,6 +114,7 @@ describe('spec 056 socket-free load contract', () => {
         "target_rpe": null,
         "target_value": "10.00",
         "target_weight": null,
+        "top_set_drop_kg": null,
         "weight_high": null,
         "weight_low": null,
       }
