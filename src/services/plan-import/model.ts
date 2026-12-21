@@ -56,6 +56,7 @@ export interface WeekInput {
   index: number;
   cells: Cell[];
   header_cells: Cell[];
+  partial_weekdays?: boolean;
   correction_cells?: [number, number][];
 }
 export interface TokenUsage {
@@ -135,25 +136,38 @@ export const ExerciseSchema = z
   });
 
 // Recovery may relax only day count and weekday uniqueness, never day structure.
-const DaySkeletonSchema = z
-  .object({
-    weekday: z.number().int().min(0).max(6).nullable(),
-    day_index: z.number().int().positive(),
-    rest: z.boolean(),
-    exercises: z.array(z.unknown()),
-  })
-  .refine((day) => !day.rest || day.exercises.length === 0);
+const DayFields = z.object({
+  weekday: z.number().int().min(0).max(6).nullable(),
+  day_index: z.number().int().positive(),
+  rest: z.boolean(),
+  exercises: z.array(z.unknown()),
+});
+
+function validRestDay(day: z.infer<typeof DayFields>) {
+  return !day.rest || day.exercises.length === 0;
+}
+
+function increasingDays(days: { day_index: number }[]) {
+  return days.every((day, index) => day.day_index > (days[index - 1]?.day_index ?? 0));
+}
 
 export const RegroupableWeekSkeletonSchema = z.object({
   index: z.number().int().nonnegative(),
   start_date: DateSchema,
   days: z
-    .array(DaySkeletonSchema)
+    .array(DayFields.refine(validRestDay))
     .refine(
       (days) =>
         (days.every((day) => day.weekday === null) || days.every((day) => day.weekday !== null)) &&
-        days.every((day, index) => day.day_index > (days[index - 1]?.day_index ?? 0)),
+        increasingDays(days),
     ),
+});
+
+const DayLabel = z.object({ label_cell: SourceCellSchema.nullish().catch(undefined) });
+export const WeekLabelsSchema = z.object({ days: z.array(DayLabel) });
+
+export const PartialWeekSkeletonSchema = RegroupableWeekSkeletonSchema.extend({
+  days: z.array(DayFields.merge(DayLabel).refine(validRestDay)).max(7).refine(increasingDays),
 });
 
 // The model boundary validates structure only; exercise failures are handled separately.
@@ -164,7 +178,7 @@ export const WeekSkeletonSchema = RegroupableWeekSkeletonSchema.refine(
     week.days.every((day) => day.weekday === null) ||
     new Set(week.days.map((day) => day.weekday)).size === week.days.length,
 );
-export type WeekSkeleton = z.infer<typeof WeekSkeletonSchema>;
+export type WeekSkeleton = z.infer<typeof PartialWeekSkeletonSchema>;
 export type Exercise = z.infer<typeof ExerciseSchema>;
 export type UnreadableExercise = {
   day_index: number;
@@ -182,7 +196,11 @@ export type UnreadableExercise = {
   | { reason: 'MISSING_NAME' | 'MISSING_SETS' | 'OTHER'; detail: null }
 );
 export type WeekResult = Omit<WeekSkeleton, 'days'> & {
-  days: (Omit<WeekSkeleton['days'][number], 'exercises'> & { exercises: Exercise[] })[];
+  days: (Omit<WeekSkeleton['days'][number], 'exercises' | 'label_cell'> & {
+    exercises: Exercise[];
+    label?: { cell: [number, number]; text: string };
+    weekday_conflict?: number;
+  })[];
   unreadable: UnreadableExercise[];
 };
 

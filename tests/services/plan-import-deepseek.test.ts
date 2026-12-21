@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { loadConfig } from '../../src/config';
 import { createDeepSeekPlanImportModel } from '../../src/services/plan-import/deepseek';
+import type { WeekInput } from '../../src/services/plan-import/model';
 
 const input = {
   sheets: [{ name: '2026', cells: [[1, 1, '深蹲 4×8 112.5'] as [number, number, string]] }],
@@ -23,6 +25,84 @@ afterEach(() => {
 });
 
 describe('DeepSeek plan import adapter', () => {
+  it('keeps the legacy week and correction request bodies byte-for-byte identical', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [{ message: { content: '{"index":0,"start_date":null,"days":[]}' } }],
+        }),
+      ),
+    );
+    const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+    const week: WeekInput = {
+      index: 0,
+      cells: [
+        [2, 1, '周一'],
+        [3, 1, '深蹲'],
+      ],
+      header_cells: [[1, 1, '动作']],
+    };
+    for (const options of [{}, { partial_weekdays: false }]) {
+      fetch.mockClear();
+      await model.parseWeek({ ...week, ...options });
+      await model.parseWeek({ ...week, ...options, correction_cells: [[3, 1]] });
+      // SHA-256 of the exact UTF-8 fetch bodies captured at 542abdc.
+      expect(
+        fetch.mock.calls.map(([, init]) =>
+          createHash('sha256')
+            .update(init?.body as string)
+            .digest('hex'),
+        ),
+      ).toEqual([
+        '73702bf13711f6ebe8fdb9d164524cd41e350d95d317f09f8e76974c0863647b',
+        '469c7760150e5ff7e65f188c8edecfdfbd6c133b89304e953b583e94596b1f9e',
+      ]);
+    }
+  });
+
+  it('appends the partial weekday instructions and accepts mixed replies on both calls', async () => {
+    const reply = {
+      index: 0,
+      start_date: null,
+      days: [
+        { day_index: 1, weekday: 0, label_cell: [1, 1], rest: false, exercises: [] },
+        { day_index: 2, weekday: null, label_cell: [2, 1], rest: false, exercises: [] },
+      ],
+    };
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(() =>
+        Promise.resolve(
+          Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] }),
+        ),
+      );
+    const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+    const week: WeekInput = {
+      index: 0,
+      cells: [
+        [1, 1, '周一'],
+        [2, 1, '周末'],
+      ],
+      header_cells: [],
+      partial_weekdays: true,
+    };
+    await expect(model.parseWeek(week)).resolves.toEqual(reply);
+    await expect(model.parseWeek({ ...week, correction_cells: [[2, 1]] })).resolves.toEqual(reply);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetch.mock.calls) {
+      const { messages } = JSON.parse(init?.body as string);
+      const prompt = String(messages[0].content);
+      expect(prompt).not.toContain('同一周要么所有 weekday 非 null');
+      expect(prompt).toMatch(/每一天.*label_cell.*\[行,列\].*null/);
+      expect(prompt).toMatch(/周末.*机动.*待定.*weekday.*null.*不要猜/);
+      expect(JSON.parse(messages[1].content)).toEqual({
+        index: 0,
+        cells: week.cells,
+        header_cells: [],
+      });
+    }
+  });
+
   it.each(['valid', 'invalid-json', 'invalid-schema', 'http-error'])(
     'keeps unparsed cell text out of week debug dumps for %s responses',
     async (kind) => {
@@ -728,6 +808,14 @@ it('1028f adapter recovers duplicate weekdays before rejecting the model respons
   expect(result.days.map((day) => day.weekday)).toEqual([0, 3]);
   expect(result.days.flatMap((day) => day.exercises)).toEqual(days.flatMap((day) => day.exercises));
   expect(fetch).toHaveBeenCalledTimes(1);
+  const partial = await model.parseWeek({
+    index: 0,
+    cells,
+    header_cells: [],
+    partial_weekdays: true,
+  });
+  expect(partial).toEqual(result);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('1029 asks only for the supplied sheet weeks and delegates block grouping to the server', async () => {

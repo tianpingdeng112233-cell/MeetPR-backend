@@ -15,7 +15,10 @@ region 的 r1/c1 是左上角，r2/c2 是右下角，范围包含边界。周 in
 只返回如下 JSON 结构；识别不出周时 weeks 返回空数组：
 {"sheet":"2026","header_region":{"r1":1,"c1":1,"r2":2,"c2":36},"weeks":[{"index":0,"label":"第1周","start_date":null,"training_days":4,"region":{"r1":3,"c1":1,"r2":10,"c2":36}}]}`;
 
-export const WEEK_PROMPT = `${CONTEXT}
+const WEEKDAY_RULE = '同一周要么所有 weekday 非 null 且不重复，要么全部为 null。';
+
+function weekPrompt(partial: boolean) {
+  return `${CONTEXT}
 本阶段只解析输入这一周，index 原样返回。header_cells 仅解释列的含义，不能当作这一周的处方。
 每个动作必须带 source_cells: [[row, col], ...]，标出该动作取自哪些单元格，坐标从 1 开始；只能引用这一周 cells 范围内的格子，不能引用 header_cells 或其他周，不要在 source_cells 中返回单元格文本。
 只有 Day1–DayN、D1 或第1天而没有周结构的完整训练日块也算完整一周，不能仅因没有周标签、日期或星期而返回 region_suspect。超过七天的循环已按 Day 编号分段；输入可能从 Day8、Day15 等开始，这是完整的一段，不要补回其他段。此时 start_date=null、weekday 全部为 null，day_index 在本段按顺序从 1 编号。
@@ -40,6 +43,12 @@ intensity_values 与 weight_values 都是逐组规范化数字字符串，不带
 每个动作带 unparsed 数组，无未解析内容时为 []。次数、强度、重量栏的单元格（或合并写法中对应次数、强度、重量的部分）有无法变成数字的文本时，必须同时在 unparsed 中报告原本所属栏：field 只能是 reps、intensity、weight；text 取该栏或对应部分的原文，仅 trim，不改写，非空且最多 40 字符。仍按上面的规则同时保留在 note 并加 note_fallback。
 例如次数栏「力竭」→ {"field":"reps","text":"力竭"}，reps 留空串；强度栏「60%top」→ {"field":"intensity","text":"60%top"}；重量栏「周二减7.5」→ {"field":"weight","text":"周二减7.5"}。只有备注中的文本不要猜成某个数字栏。
 name 一律输出简体中文并 trim，繁体动作名按常用写法转换：槓鈴深蹲 → 杠铃深蹲、相撲硬舉 → 相扑硬拉。仅当原文包含额外信息时保留在 note，不因繁简转换重复动作名；note 保留原文。family_guess 只能是 squat、bench、deadlift 或 null，不要强行匹配。
-day_index 是表中训练日顺序，从 1 起，按此顺序返回 days，必须唯一且递增。weekday 为 0=周一至 6=周日，仅当表里写了星期或日期时填写；没写时必须为 null，不能把 Day1/D1/第1天推断为周一。同一周要么所有 weekday 非 null 且不重复，要么全部为 null。flags 只能含 note_fallback、inferred，可为空。
-返回如下 JSON 结构，不要添加其他字段：
+day_index 是表中训练日顺序，从 1 起，按此顺序返回 days，必须唯一且递增。weekday 为 0=周一至 6=周日，仅当表里写了星期或日期时填写；没写时必须为 null，不能把 Day1/D1/第1天推断为周一。${partial ? '' : WEEKDAY_RULE}flags 只能含 note_fallback、inferred，可为空。
+返回如下 JSON 结构${partial ? '，每一天还要按下文补充 label_cell' : '，不要添加其他字段'}：
 {"index":0,"start_date":null,"days":[{"weekday":null,"day_index":1,"rest":false,"exercises":[{"source_cells":[[3,1],[3,2]],"name":"低杆深蹲","sets":1,"reps":"8","intensity_kind":"rpe","intensity_values":["6"],"weight_values":["227.5"],"unparsed":[{"field":"intensity","text":"60%top"}],"note":"节奏 310；60%top","family_guess":"squat","flags":["note_fallback"]}]}]}`;
+}
+
+export const WEEK_PROMPT = weekPrompt(false);
+export const PARTIAL_WEEK_PROMPT = `${weekPrompt(true)}
+每一天都要返回 label_cell，填这一周 cells 中日标签（如 DAY4 周末、周一、第3天）所在格子的 [行,列]，找不到日标签就填 null。只返回坐标，不要抄写标签。
+「周末」「机动」「待定」等没有指定具体某一天的写法，weekday 填 null，不要猜。同一周其他写明星期的天照常填，即使星期重复也要分天返回。`;

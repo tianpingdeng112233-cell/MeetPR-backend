@@ -1,10 +1,27 @@
-import { type PlanImportModel, type UsageObserver, type WeekInput, type WeekResult } from './model';
+import type { PlanImportModel, UsageObserver, WeekInput, WeekResult } from './model';
 import { PlanImportModelError, runModelCall, type ModelFailureReason } from './retry';
 import { groundWeek } from './ground-week';
 import { normalizeDateCells } from './input';
 import { flagInferred } from './inferred';
 import { validateExercises } from './validate-exercises';
-import { parseWeekSkeleton } from './week-skeleton';
+import { parseWeekSkeleton, withDayLabels } from './week-skeleton';
+
+function resolveWeekdayConflicts(week: WeekResult): WeekResult {
+  // Both validation and regrouping guarantee increasing day_index.
+  const first = new Map<number, number>();
+  const days = week.days.map((day) => {
+    if (day.weekday === null) return day;
+    const previous = first.get(day.weekday);
+    if (previous !== undefined) return { ...day, weekday: null, weekday_conflict: previous };
+    first.set(day.weekday, day.day_index);
+    return day;
+  });
+  const unreadable = week.unreadable.map((item) => ({
+    ...item,
+    weekday: days.find((day) => day.day_index === item.day_index)?.weekday ?? null,
+  }));
+  return { ...week, days, unreadable };
+}
 
 export async function parseWeeks(
   model: PlanImportModel,
@@ -24,7 +41,7 @@ export async function parseWeeks(
         if (!input) return;
         try {
           const parse = async (correction_cells?: [number, number][]) => {
-            const result = parseWeekSkeleton(
+            const { week: result, mode } = parseWeekSkeleton(
               await model.parseWeek(
                 {
                   ...input,
@@ -36,12 +53,24 @@ export async function parseWeeks(
               ),
               input.cells,
               input.header_cells,
+              input.partial_weekdays,
             );
             if (result.index !== input.index) throw new Error('INVALID_WEEK_INDEX');
-            return flagInferred(
-              groundWeek(validateExercises(result, input.cells), input.cells, input.header_cells),
-              input.cells,
-            );
+            const week = input.partial_weekdays ? withDayLabels(result, input.cells) : result;
+            const validated = validateExercises(week, input.cells);
+            if (mode === 'standard') {
+              try {
+                return flagInferred(
+                  groundWeek(validated, input.cells, input.header_cells),
+                  input.cells,
+                );
+              } catch (error) {
+                if (!input.partial_weekdays || !(error instanceof PlanImportModelError))
+                  throw error;
+              }
+            }
+            const grounded = groundWeek(validated, input.cells, input.header_cells, 'partial');
+            return flagInferred(resolveWeekdayConflicts(grounded), input.cells);
           };
           const first = await runModelCall(() => parse());
           results[position] = first;

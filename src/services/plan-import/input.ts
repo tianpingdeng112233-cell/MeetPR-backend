@@ -26,6 +26,7 @@ export const OutlineRequestSchema = z
   .strict();
 export const WeeksRequestSchema = z
   .object({
+    partial_weekdays: z.boolean().optional(),
     weeks: z
       .array(
         z
