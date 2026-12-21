@@ -16,4 +16,6 @@ T1 / P1，按仓规 CI 绿后自合并部署。后端 [#600](https://github.com/
 
 ## 上线验收
 
-部署后补记。
+- 换装 #602 的镜像构建被随后合入的 #595（128，带迁移 0110）顶掉，没有单独部署。David 选择随 128 一起上线：128 会话跑完 0110 后，经 [#603](https://github.com/tianpingdeng112233-cell/MeetPR-backend/pull/603) 换装 plan-web `7d1f56d`（直接叠在 `838dcf0` 之上，包含 055），部署 staging `cf6e60d`，镜像 `sha-cf6e60d16696d50a16cc1305cef86ba868709f4a`（[部署记录](https://github.com/tianpingdeng112233-cell/MeetPR-backend/actions/runs/50808555068)，成功）。回退镜像 `sha-906452a8c253ea344c298ef68c2dcf6f432ef081`。
+- 两个入口（`https://app.meetpr.cn`、`http://121.40.160.241:3000`）以 `Accept: text/html` 请求 `/coach`，入口均为 `assets/index-Bzdboun8.js`，sha256 开头 `b7f3194cd9a961b2`；文件内含 `partial_weekdays` 与问题卡文案（「答一次就行」「复制位置」）。
+- 未用真实教练号在线上走导入：导入走真 DeepSeek 且占教练每日次数。端到端以本机隔离环境为准（见上文）。
