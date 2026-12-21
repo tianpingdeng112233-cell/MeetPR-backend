@@ -1,6 +1,6 @@
 import { request as warmupRequest } from './helpers/inMemoryRequest';
+import { supertestApp as request } from './helpers/supertest';
 import { createPublishedPlan } from './helpers/studentActions';
-import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { trainingDay } from '../src/utils/date';
@@ -337,7 +337,7 @@ describe('GET /coach/students/:id/exercise-stats', () => {
     expect(await detail(lowBarId)).toMatchObject({ e1rm: null, one_rm_reference: null });
   });
 
-  it('returns the overview scoped to an accepted coach bond and owned plan logs', async () => {
+  async function scopedOverview() {
     const ctx = await makeContext();
     await addExercise(ctx, COMPETITION_SQUAT_ID, '竞技深蹲', 'squat');
     const ownedExercises = await addPlanExercise(ctx, COMPETITION_SQUAT_ID);
@@ -382,6 +382,20 @@ describe('GET /coach/students/:id/exercise-stats', () => {
         },
         {
           student_id: ids.trainee,
+          plan_exercise_id: itemAt(ownedExercises, 2),
+          exercise_id: COMPETITION_SQUAT_ID,
+          logged_date: daysFromToday(-90),
+          set_index: 0,
+          weight_kg: '180.00',
+          reps: 1,
+          rpe: '10.0',
+          completed: true,
+          failed: false,
+          assumed: false,
+          logged_at: atTenUtc(daysFromToday(-90)),
+        },
+        {
+          student_id: ids.trainee,
           plan_exercise_id: itemAt(otherExercises, 0),
           exercise_id: COMPETITION_SQUAT_ID,
           logged_date: daysFromToday(-1),
@@ -401,12 +415,18 @@ describe('GET /coach/students/:id/exercise-stats', () => {
       .set(auth(ctx.coachToken));
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({
+    await ctx.db.destroy();
+    return response.body as Record<string, unknown>;
+  }
+
+  it('returns the overview scoped to an accepted coach bond and owned plan logs', async () => {
+    const { tracking_daily: _daily, ...legacy } = await scopedOverview();
+    expect(legacy).toEqual({
       exercises: [
         {
           exercise_id: COMPETITION_SQUAT_ID,
           name: '竞技深蹲',
-          session_count: 2,
+          session_count: 3,
           last_logged_at: atTenUtc(daysFromToday(-2)).toISOString(),
         },
       ],
@@ -464,6 +484,31 @@ describe('GET /coach/students/:id/exercise-stats', () => {
         bench: repBuckets(),
         deadlift: repBuckets(),
       },
+    });
+  });
+
+  it('adds tracking_daily for all owned dates including backfills and excludes other coaches', async () => {
+    const overview = await scopedOverview();
+    expect(overview.tracking_daily).toEqual({
+      squat: [
+        expect.objectContaining({
+          date: daysFromToday(-90),
+          e1rm: { value: '180.00', backfilled: false },
+          volume_real_kg: '180.00',
+        }),
+        expect.objectContaining({
+          date: daysFromToday(-7),
+          e1rm: { value: '110.83', backfilled: true },
+          volume_backfilled_kg: '475.00',
+        }),
+        expect.objectContaining({
+          date: daysFromToday(-2),
+          e1rm: { value: '116.67', backfilled: false },
+          volume_real_kg: '500.00',
+        }),
+      ],
+      bench: [],
+      deadlift: [],
     });
   });
 
