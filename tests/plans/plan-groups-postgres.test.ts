@@ -32,6 +32,12 @@ it.skipIf(process.env.SPEC082_TEST_POSTGRES !== '1')(
         await pool.query(readFileSync('db/migrations/' + file + '.sql', 'utf8'));
       }
       await pool.query(`ALTER TABLE users ADD COLUMN suspended_at timestamptz;
+      ALTER TABLE plan_day_shifts ADD COLUMN batch_id UUID NOT NULL;
+      ALTER TABLE plan_day_shifts ADD COLUMN seq BIGSERIAL NOT NULL;
+      CREATE TABLE plan_shift_batches (
+        id UUID PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'shift' CHECK (kind IN ('shift', 'student_week'))
+      );
       ALTER TABLE plans ADD COLUMN anchor_weekday smallint, ADD COLUMN published_at timestamptz;
       ALTER TABLE plans ADD CHECK (name <> 'simulate write failure');`);
       await db

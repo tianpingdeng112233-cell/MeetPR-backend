@@ -195,6 +195,11 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       sort_order INT NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE plan_shift_batches (
+      id UUID PRIMARY KEY,
+      kind TEXT NOT NULL DEFAULT 'shift' CHECK (kind IN ('shift', 'student_week'))
+    );
+
     CREATE TABLE plan_day_shifts (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       seq BIGSERIAL NOT NULL,
