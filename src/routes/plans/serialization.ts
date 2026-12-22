@@ -74,7 +74,16 @@ export interface PlanResponse {
   updated_at: string;
 }
 
+export interface StudentReference {
+  actualKg?: string | null;
+  label?: string;
+}
+
 export interface PlanSetResponse {
+  ref_actual_kg?: string | null;
+  ref_row_key?: string | null;
+  ref_set_number?: number | null;
+  pct_lift?: PlanSetRow['pct_lift'];
   filled_by?: 'hold' | 'silent' | null;
   id: string;
   plan_exercise_id: string;
@@ -101,6 +110,7 @@ export interface PlanSetResponse {
 }
 
 export interface PlanExerciseResponse {
+  row_key?: string;
   id: string;
   plan_day_id: string;
   exercise_id: string;
@@ -287,8 +297,10 @@ export function toPlanExercise(
   row: PlanExerciseRow,
   sets: PlanSetResponse[] = [],
   hasLogs = false,
+  version = 1,
 ): PlanExerciseResponse {
   return {
+    ...(version >= 3 ? { row_key: row.row_key } : {}),
     id: row.id,
     plan_day_id: row.plan_day_id,
     exercise_id: row.exercise_id,
@@ -390,10 +402,44 @@ function legacyIntensityHint(set: PlanSetResponse): string | null {
     : null;
 }
 
+function legacyReference(
+  set: PlanSetResponse,
+  label: string | undefined,
+  percentage: string | null,
+): PlanSetResponse {
+  const drop = set.top_set_drop_kg;
+  const amount =
+    drop !== null
+      ? `-${String(Number(drop))} kg`
+      : percentage !== null
+        ? `${String(Number(percentage))}%`
+        : '';
+  const hint =
+    label && amount ? [label, amount].join(drop === null ? ' × ' : ' ') : (label ?? amount);
+  if (hint) set.coach_note = [set.coach_note, hint].filter(Boolean).join('\n');
+  if (
+    set.pct_anchor === 'top_set' &&
+    set.target_weight === null &&
+    set.load_mode !== 'bodyweight' &&
+    set.load_mode !== 'weight_range'
+  ) {
+    return {
+      ...set,
+      load_mode: 'free_weight',
+      pct_anchor: null,
+      target_pct: null,
+      intensity_mode: 'rpe',
+      target_value: '10.00',
+    };
+  }
+  return set;
+}
+
 export function toPlanSet(
   row: PlanSetRow,
-  targetsV2 = false,
+  version = 1,
   studentView = false,
+  reference?: StudentReference,
 ): PlanSetResponse {
   const noLoad = row.load_mode === 'bodyweight' || row.load_mode === 'free_weight';
   const intensityMode = noLoad ? 'rpe' : row.intensity_mode;
@@ -403,6 +449,14 @@ export function toPlanSet(
     throw new Error('legacy plan set is missing its intensity target');
   }
   const set: PlanSetResponse = {
+    ...(version >= 3
+      ? {
+          ...(studentView ? { ref_actual_kg: nullableDecimal(reference?.actualKg) } : {}),
+          ref_row_key: row.ref_row_key,
+          ref_set_number: row.ref_set_number,
+          pct_lift: row.pct_lift,
+        }
+      : {}),
     id: row.id,
     plan_exercise_id: row.plan_exercise_id,
     set_number: row.set_number,
@@ -427,12 +481,18 @@ export function toPlanSet(
     set_type: row.set_type,
     rest_seconds: row.rest_seconds,
     coach_note:
-      row.top_set_drop_kg == null
+      row.top_set_drop_kg == null || row.ref_row_key != null
         ? row.coach_note
         : dropCoachNote(row.top_set_drop_kg, row.coach_note),
     created_at: timestamp(row.created_at),
   };
-  if (targetsV2) return set;
+  if (studentView && version < 3 && row.ref_row_key != null)
+    return legacyReference(
+      version >= 2 ? set : projectBodyweight(set),
+      reference?.label,
+      row.target_pct,
+    );
+  if (version >= 2) return set;
   const projected = projectBodyweight(set);
   const hint = studentView && legacyIntensityHint(set);
   return hint

@@ -1,3 +1,4 @@
+import { targetsVersion } from './plans/target-compatibility';
 import { requestIdOf } from '../middleware/requestId';
 import { adminVipRouter } from './admin-vip';
 import { adminEntitlementRouter } from './coach-entitlements';
@@ -191,7 +192,8 @@ export function adminRouter(deps: AdminRouterDeps): ExpressRouter {
         res.status(400).json(validationEnvelope(params.error));
         return;
       }
-      const plan = await getAdminPlan(deps.db, params.data.id, req.locale);
+      res.vary('X-MeetPR-Targets');
+      const plan = await getAdminPlan(deps.db, params.data.id, req.locale, targetsVersion(req));
       if (!plan) {
         res.status(404).json({ error: 'ADMIN_PLAN_NOT_FOUND' });
         return;

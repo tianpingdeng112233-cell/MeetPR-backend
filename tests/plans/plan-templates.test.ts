@@ -299,3 +299,81 @@ it('keeps top-set percentages and drops with or without RPE on template create, 
   expect(read.status).toBe(200);
   expect(read.body.content).toStrictEqual(prescription);
 });
+
+it('091 keeps references inside one template and validates replacements before saving', async () => {
+  const row_key = 'abcdeabc-1000-4000-8000-000000000001';
+  const ref = { ref_row_key: row_key, ref_set_number: 1 };
+  const coach = { ...auth(ctx.coachToken), 'X-MeetPR-Targets': '3' };
+  const backoff = { ...pct, set_number: 2, pct_anchor: 'top_set', ...ref };
+  const source = {
+    ...exercise,
+    row_key,
+    sets: [
+      { ...pct, pct_lift: 'squat' },
+      backoff,
+      {
+        ...pct,
+        set_number: 3,
+        load_mode: 'free_weight',
+        target_pct: null,
+        top_set_drop_kg: 10,
+        ...ref,
+      },
+      { ...pct, set_number: 4, pct_anchor: 'e1rm', pct_lift: 'deadlift' },
+      { ...pct, set_number: 5, pct_anchor: 'one_rm', pct_lift: 'bench' },
+    ],
+  };
+  const prescription = withExercises([source]);
+  const created = await post({ ...body, content: prescription })
+    .set(coach)
+    .expect(201);
+  expect(created.body.content).toEqual(prescription);
+  const url = path + '/' + String(created.body.id);
+  const put = (rows: object[]) =>
+    request(ctx.app)
+      .put(url)
+      .set(coach)
+      .send({ ...body, content: withExercises(rows) });
+  for (const invalid of [
+    { ...backoff, ref_row_key: ids.exercise },
+    { ...backoff, ref_set_number: null },
+    { ...backoff, ref_set_number: 2 },
+    { ...backoff, pct_lift: 'bench' },
+    { ...pct, ...ref, set_number: 2 },
+    { ...pct, load_mode: null, target_pct: null, pct_lift: 'bench' },
+  ])
+    await put([{ ...source, sets: [pct, invalid] }]).expect(422);
+  await put([source, source]).expect(422);
+  expect((await request(ctx.app).get(url).set(coach)).body.content).toEqual(prescription);
+  const cross = { ...exercise, sets: [backoff] };
+  await put([source, cross]).expect(200);
+  expect((await request(ctx.app).get(url).set(coach)).body.content).toEqual(
+    withExercises([source, cross]),
+  );
+});
+
+it('091 hides template keys on old reads and prevents a lossy overwrite or deletion', async () => {
+  const row_key = ids.exercise;
+  const row = {
+    ...exercise,
+    row_key,
+    sets: [
+      pct,
+      { ...pct, set_number: 2, pct_anchor: 'top_set', ref_row_key: row_key, ref_set_number: 1 },
+    ],
+  };
+  const created = await post({ ...body, content: withExercises([row]) })
+    .set('X-MeetPR-Targets', '3')
+    .expect(201);
+  const url = path + '/' + String(created.body.id);
+  const old = { ...auth(ctx.coachToken), 'X-MeetPR-Targets': '2' };
+  const read = await request(ctx.app).get(url).set(old).expect(200);
+  expect(JSON.stringify(read.body)).not.toMatch(/row_key|ref_set_number|pct_lift/);
+  await request(ctx.app)
+    .put(url)
+    .set(old)
+    .send(body)
+    .expect(409, { error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
+  await request(ctx.app).delete(url).set(old).expect(409, { error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
+  await request(ctx.app).delete(url).set(old).set('X-MeetPR-Targets', '3').expect(204);
+});

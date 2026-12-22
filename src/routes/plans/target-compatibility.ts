@@ -2,8 +2,17 @@ import type { ErrorRequestHandler, Request } from 'express';
 import type { Transaction } from 'kysely';
 import type { Database } from '../../db/types';
 
+export function targetsVersion(req: Request): number {
+  const value = req.get('X-MeetPR-Targets') ?? '';
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 1;
+}
+
 export function supportsTargets(req: Request): boolean {
-  return req.get('X-MeetPR-Targets') === '2';
+  return targetsVersion(req) >= 2;
+}
+
+export function supportsReferences(req: Request): boolean {
+  return targetsVersion(req) >= 3;
 }
 
 class TargetsRequireUpdate extends Error {}
@@ -15,6 +24,45 @@ export const targetsErrorHandler: ErrorRequestHandler = (error: unknown, _req, r
   }
   res.status(409).json({ error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
 };
+
+// Check both ends, including a target with no sets of its own. A row key
+// copied into another plan must never protect rows in this one.
+export async function assertEditableReferences(
+  trx: Transaction<Database>,
+  req: Request,
+  planId: string,
+  exerciseIds: string[],
+): Promise<void> {
+  if (supportsReferences(req) || !exerciseIds.length) return;
+  const rows = await trx
+    .selectFrom('plan_exercises')
+    .select('row_key')
+    .where('id', 'in', exerciseIds)
+    .execute();
+  if (!rows.length) return;
+  const protectedSet = await trx
+    .selectFrom('plan_sets as ps')
+    .innerJoin('plan_exercises as pe', 'pe.id', 'ps.plan_exercise_id')
+    .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
+    .select('ps.id')
+    .where('pd.plan_id', '=', planId)
+    .where((eb) =>
+      eb.or([
+        eb(
+          'ps.ref_row_key',
+          'in',
+          rows.map((row) => row.row_key),
+        ),
+        eb.and([
+          eb('ps.plan_exercise_id', 'in', exerciseIds),
+          eb.or([eb('ps.ref_row_key', 'is not', null), eb('ps.pct_lift', 'is not', null)]),
+        ]),
+      ]),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  if (protectedSet) throw new TargetsRequireUpdate();
+}
 
 // The caller holds each exercise lock. Old editors rebuild a day from the
 // first pair of bounds and cannot preserve a second target on range or BW.
@@ -58,6 +106,26 @@ export async function assertEditableTargets(
   }
 }
 
+export function hasReferences(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  // Every editor row has a rowKey. Only a segment's reference selects a set.
+  const reference = row.reference;
+  return (
+    row.ref_row_key != null ||
+    row.ref_set_number != null ||
+    row.pct_lift != null ||
+    (reference !== null &&
+      typeof reference === 'object' &&
+      'rowKey' in reference &&
+      typeof reference.rowKey === 'string' &&
+      'setNumber' in reference &&
+      typeof reference.setNumber === 'number') ||
+    row.pctLift != null ||
+    Object.values(row).some(hasReferences)
+  );
+}
+
 function hasNewTargets(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const row = value as Record<string, unknown>;
@@ -83,6 +151,7 @@ export async function lockEditableRevision(
   trx: Transaction<Database>,
   req: Request,
   planId: string,
+  deletingPlan = false,
 ): Promise<void> {
   await trx
     .selectFrom('plans')
@@ -90,7 +159,7 @@ export async function lockEditableRevision(
     .where('id', '=', planId)
     .forUpdate()
     .executeTakeFirstOrThrow();
-  if (supportsTargets(req)) return;
+  if (supportsReferences(req)) return;
   const revision = await trx
     .selectFrom('plan_pending_revisions')
     .select('content')
@@ -101,5 +170,6 @@ export async function lockEditableRevision(
     typeof revision.content === 'string'
       ? (JSON.parse(revision.content) as unknown)
       : revision.content;
-  if (hasNewTargets(content)) throw new TargetsRequireUpdate();
+  if (hasReferences(content) || (!deletingPlan && !supportsTargets(req) && hasNewTargets(content)))
+    throw new TargetsRequireUpdate();
 }

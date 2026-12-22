@@ -4,6 +4,7 @@ import type { Database } from '../../db/types';
 import { requireRole } from '../../middleware/auth';
 import { visibleExercisesForCoach } from '../exercises';
 import { route } from '../http';
+import { hasReferences, supportsReferences } from './target-compatibility';
 import {
   IdParamSchema,
   PlanTemplateBodySchema,
@@ -34,6 +35,22 @@ async function validExercises(db: Kysely<Database>, coachId: string, content: Pl
   return (await visibleExercisesForCoach(db, [...ids], coachId)).size === ids.size;
 }
 
+function templateResponse(req: Request, row: { content: PlanTemplateContent }) {
+  if (supportsReferences(req)) return row;
+  const content = structuredClone(row.content);
+  for (const week of content.weeks)
+    for (const day of week.days)
+      for (const exercise of day.exercises) {
+        delete exercise.row_key;
+        for (const set of exercise.sets) {
+          delete set.ref_row_key;
+          delete set.ref_set_number;
+          delete set.pct_lift;
+        }
+      }
+  return { ...row, content };
+}
+
 function matchesVersion(expected: string, previous: number) {
   // Date.parse truncates fractional seconds beyond the wire token's millisecond precision.
   return Date.parse(expected) === previous && !/\.\d{3}0*[1-9]/.test(expected);
@@ -46,6 +63,10 @@ function templateValues(name: string, content: PlanTemplateContent) {
 export function planTemplatesRouter(db: Kysely<Database>) {
   const router = Router();
   router.use(requireRole('coach'));
+  router.use((_req, res, next) => {
+    res.vary('X-MeetPR-Targets');
+    next();
+  });
   router.param('id', (req, res, next) => {
     if (!IdParamSchema.safeParse(req.params).success) {
       res.status(404).json({ error: 'template_not_found' });
@@ -114,7 +135,7 @@ export function planTemplatesRouter(db: Kysely<Database>) {
         res.status(409).json({ error: 'template_limit' });
         return;
       }
-      res.status(201).json(created);
+      res.status(201).json(templateResponse(req, created));
     }),
   );
 
@@ -131,7 +152,7 @@ export function planTemplatesRouter(db: Kysely<Database>) {
         res.status(404).json({ error: 'template_not_found' });
         return;
       }
-      res.json(row);
+      res.json(templateResponse(req, row));
     }),
   );
   router.put(
@@ -141,13 +162,15 @@ export function planTemplatesRouter(db: Kysely<Database>) {
       const result = await db.transaction().execute(async (trx) => {
         const current = await trx
           .selectFrom('plan_templates')
-          .select('updated_at')
+          .select(['updated_at', 'content'])
           .where('coach_id', '=', coachId)
           .where('id', '=', id)
           .forUpdate()
           .executeTakeFirst();
         if (!current) return { status: 404, body: { error: 'template_not_found' } };
 
+        if (!supportsReferences(req) && hasReferences(current.content))
+          return { status: 409, body: { error: 'PLAN_TARGETS_REQUIRE_UPDATE' } };
         const parsed = ReplacePlanTemplateBodySchema.safeParse(req.body);
         if (!parsed.success) return { status: 422, body: { error: 'VALIDATION_ERROR' } };
         const { name, content, expected_updated_at } = parsed.data;
@@ -166,7 +189,7 @@ export function planTemplatesRouter(db: Kysely<Database>) {
           .where('id', '=', id)
           .returning(detailColumns)
           .executeTakeFirstOrThrow();
-        return { status: 200, body: row };
+        return { status: 200, body: templateResponse(req, row) };
       });
       res.status(result.status).json(result.body);
     }),
@@ -175,12 +198,28 @@ export function planTemplatesRouter(db: Kysely<Database>) {
   router.delete(
     '/:id',
     coachRoute(async (req, res, coachId) => {
-      const deleted = await db
-        .deleteFrom('plan_templates')
-        .where('coach_id', '=', coachId)
-        .where('id', '=', String(req.params.id))
-        .returning('id')
-        .executeTakeFirst();
+      const id = String(req.params.id);
+      const deleted = await db.transaction().execute(async (trx) => {
+        const current = await trx
+          .selectFrom('plan_templates')
+          .select('content')
+          .where('coach_id', '=', coachId)
+          .where('id', '=', id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!current) return false;
+        if (!supportsReferences(req) && hasReferences(current.content)) return 'protected';
+        await trx
+          .deleteFrom('plan_templates')
+          .where('id', '=', id)
+          .where('coach_id', '=', coachId)
+          .execute();
+        return true;
+      });
+      if (deleted === 'protected') {
+        res.status(409).json({ error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
+        return;
+      }
       if (!deleted) {
         res.status(404).json({ error: 'template_not_found' });
         return;

@@ -294,6 +294,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
   mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
+  mem.public.none(fs.readFileSync('db/migrations/0111-reference-set.sql', 'utf8'));
   const db = createDb(pool);
 
   await db

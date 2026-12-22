@@ -853,6 +853,7 @@ function blockSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: stri
 }
 
 interface PlanExercisePlan {
+  row_key?: string;
   prescribed: { sets: number; reps: number | null } | null;
   planned_sets: PlanSetResponse[];
   /** Training-day order, then the block's position inside the day (spec 080 §1). */
@@ -860,11 +861,7 @@ interface PlanExercisePlan {
 }
 
 /** Current plan_sets of each plan exercise, serialized exactly like the plan read endpoint. */
-async function planExercisePlans(
-  db: Kysely<Database>,
-  planExerciseIds: string[],
-  targetsV2: boolean,
-) {
+async function planExercisePlans(db: Kysely<Database>, planExerciseIds: string[], version: number) {
   const plans = new Map<string, PlanExercisePlan>();
   if (planExerciseIds.length === 0) return plans;
   const [exerciseRows, setRows] = await Promise.all([
@@ -873,6 +870,7 @@ async function planExercisePlans(
       .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
       .select([
         'pe.id as id',
+        'pe.row_key',
         'pe.sort_order as exercise_sort_order',
         'pd.week_number as week_number',
         'pd.day_of_week as day_of_week',
@@ -890,6 +888,7 @@ async function planExercisePlans(
   ]);
   for (const row of exerciseRows) {
     plans.set(row.id, {
+      ...(version >= 3 ? { row_key: row.row_key } : {}),
       prescribed: null,
       planned_sets: [],
       order: [
@@ -904,7 +903,7 @@ async function planExercisePlans(
   for (const set of setRows) {
     const plan = plans.get(set.plan_exercise_id);
     if (!plan) continue;
-    plan.planned_sets.push(toPlanSet(set, targetsV2));
+    plan.planned_sets.push(toPlanSet(set, version));
     if (plan.prescribed) {
       plan.prescribed.sets += 1;
       if (plan.prescribed.reps !== set.target_reps) plan.prescribed.reps = null;
@@ -958,6 +957,7 @@ function recentBricks(
       return {
         date: session.date,
         plan_exercise_id: planExerciseId,
+        ...(plan?.row_key && { row_key: plan.row_key }),
         prescribed: plan?.prescribed ?? null,
         planned_sets: plan?.planned_sets ?? [],
         sets: blockSets(session.rows, videoIds, caps),
@@ -985,6 +985,7 @@ function filteredSessions(
       return groupedSessions(rows).map((session) => ({
         date: session.date,
         plan_exercise_id: planExerciseId,
+        ...(plan?.row_key && { row_key: plan.row_key }),
         prescribed,
         planned_sets: plan?.planned_sets ?? [],
         sets: blockSets(session.rows, videoIds, caps),
@@ -1001,7 +1002,7 @@ export async function fetchExerciseStatsDetail(
   exerciseId: string,
   filter?: ExerciseHistoryFilter,
   caps?: string | string[],
-  targetsV2 = false,
+  version = 1,
 ) {
   const [logs, onboarding, exercise] = await Promise.all([
     fetchScopedLogs(db, coachId, studentId, exerciseId),
@@ -1046,7 +1047,7 @@ export async function fetchExerciseStatsDetail(
   const plans = await planExercisePlans(
     db,
     [...new Set(logs.map((log) => log.plan_exercise_id))],
-    targetsV2,
+    version,
   );
   const sessions = groupedSessions(logs);
   const recentSessions = sessions.slice(0, EXERCISE_STATS_LIMITS.recentSessions).map((session) => ({

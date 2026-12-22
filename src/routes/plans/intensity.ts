@@ -1,10 +1,13 @@
 import type { Selectable, Updateable } from 'kysely';
 
-import type { LoadMode, PctAnchor, PlanSetsTable } from '../../db/types';
+import type { LiftFamily, LoadMode, PctAnchor, PlanSetsTable } from '../../db/types';
 
 export const NEW_INTENSITY_FIELDS = [
   'load_mode',
   'pct_anchor',
+  'ref_row_key',
+  'ref_set_number',
+  'pct_lift',
   'top_set_drop_kg',
   'target_pct',
   'target_rpe',
@@ -29,6 +32,9 @@ const MODE_VALUE_FIELDS = [
 type DecimalInput = string | number | null | undefined;
 
 export interface IntensityInput {
+  ref_row_key?: string | null | undefined;
+  ref_set_number?: number | null | undefined;
+  pct_lift?: LiftFamily | null | undefined;
   load_mode?: LoadMode | null | undefined;
   pct_anchor?: PctAnchor | null | undefined;
   top_set_drop_kg?: DecimalInput;
@@ -171,6 +177,9 @@ export function legacyIntensityPatch(
 }
 
 export interface IntensityState {
+  ref_row_key: string | null;
+  ref_set_number: number | null;
+  pct_lift: LiftFamily | null;
   load_mode: LoadMode | null;
   pct_anchor: PctAnchor | null;
   top_set_drop_kg: string | null;
@@ -222,6 +231,7 @@ export function batchUsesNewIntensityShape(value: unknown): boolean {
       Array.isArray(exercises) &&
       exercises.some((exercise) => {
         if (typeof exercise !== 'object' || exercise === null) return false;
+        if ('row_key' in exercise) return true;
         const sets = (exercise as { sets?: unknown }).sets;
         return Array.isArray(sets) && sets.some(usesNewIntensityShape);
       })
@@ -231,6 +241,9 @@ export function batchUsesNewIntensityShape(value: unknown): boolean {
 
 export function intensityState(input: IntensityInput): IntensityState {
   return {
+    ref_row_key: input.ref_row_key ?? null,
+    ref_set_number: input.ref_set_number ?? null,
+    pct_lift: input.pct_lift ?? null,
     load_mode: input.load_mode ?? null,
     pct_anchor: input.pct_anchor ?? null,
     top_set_drop_kg: decimal(input.top_set_drop_kg),
@@ -349,8 +362,25 @@ export function validateIntensityValues(state: IntensityState): IntensityValidat
   return issues;
 }
 
+export function referencesSelf(
+  rowKey: string | undefined,
+  set: IntensityInput & { set_number: number },
+): boolean {
+  return rowKey != null && rowKey === set.ref_row_key && set.set_number === set.ref_set_number;
+}
+
 export function validateIntensityState(state: IntensityState): IntensityValidationIssue[] {
   const issues = validateIntensityValues(state);
+  if ((state.ref_row_key === null) !== (state.ref_set_number === null))
+    issues.push(issue('ref_set_number', 'A reference needs both row key and set number'));
+  if (
+    state.ref_row_key !== null &&
+    state.pct_anchor !== 'top_set' &&
+    state.top_set_drop_kg === null
+  )
+    issues.push(issue('ref_row_key', 'A reference requires a top-set percentage or drop'));
+  if (state.pct_lift !== null && (state.target_pct === null || state.pct_anchor === 'top_set'))
+    issues.push(issue('pct_lift', 'A lift requires a 1RM or e1RM percentage'));
 
   if (state.top_set_drop_kg !== null && state.load_mode !== 'free_weight') {
     issues.push(issue('top_set_drop_kg', 'top_set_drop_kg requires free_weight'));
@@ -502,6 +532,9 @@ export function mergedIntensityState(
   targetsV2 = false,
 ): IntensityState {
   const state = intensityState({
+    ref_row_key: existing.ref_row_key,
+    ref_set_number: existing.ref_set_number,
+    pct_lift: existing.pct_lift,
     load_mode: existing.load_mode,
     pct_anchor: existing.pct_anchor,
     top_set_drop_kg: existing.top_set_drop_kg,
@@ -561,5 +594,14 @@ export function mergedIntensityState(
     if (field === 'rir_target') state.rir_target = integer(patch.rir_target);
     else state[field] = decimal(patch[field]);
   }
+  // Clear inherited selectors only. Explicit invalid combinations must fail validation.
+  if (state.pct_anchor !== 'top_set' && state.top_set_drop_kg === null) {
+    state.ref_row_key = null;
+    state.ref_set_number = null;
+  }
+  if (state.pct_anchor === 'top_set' || state.target_pct === null) state.pct_lift = null;
+  if (patch.ref_row_key !== undefined) state.ref_row_key = patch.ref_row_key;
+  if (patch.ref_set_number !== undefined) state.ref_set_number = patch.ref_set_number;
+  if (patch.pct_lift !== undefined) state.pct_lift = patch.pct_lift;
   return state;
 }

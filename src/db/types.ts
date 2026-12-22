@@ -430,6 +430,7 @@ export interface PlanDayShiftsTable {
 }
 
 export interface PlanExercisesTable {
+  row_key: Generated<string>;
   id: Generated<string>;
   plan_day_id: string;
   exercise_id: string;
@@ -467,6 +468,9 @@ export interface PlanSetsTable {
   intra_set_rest: NullableColumn<number>;
   load_mode: NullableColumn<LoadMode>;
   pct_anchor: NullableColumn<PctAnchor>;
+  ref_row_key: NullableColumn<string>;
+  ref_set_number: NullableColumn<number>;
+  pct_lift: NullableColumn<LiftFamily>;
   top_set_drop_kg: NullableNumericColumn;
   target_pct: NullableNumericColumn;
   weight_low: NullableNumericColumn;
