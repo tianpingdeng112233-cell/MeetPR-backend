@@ -52,3 +52,6 @@ export const WEEK_PROMPT = weekPrompt(false);
 export const PARTIAL_WEEK_PROMPT = `${weekPrompt(true)}
 每一天都要返回 label_cell，填这一周 cells 中日标签（如 DAY4 周末、周一、第3天）所在格子的 [行,列]，找不到日标签就填 null。只返回坐标，不要抄写标签。
 「周末」「机动」「待定」等没有指定具体某一天的写法，weekday 填 null，不要猜。同一周其他写明星期的天照常填，即使星期重复也要分天返回。`;
+
+export const DAY_PROMPT = `${PARTIAL_WEEK_PROMPT}
+这次只给了一天，days 只返回一个。`;

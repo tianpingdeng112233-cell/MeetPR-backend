@@ -2,11 +2,30 @@ import {
   ExerciseSchema,
   SourceCellSchema,
   type Cell,
+  type ParsedExercise,
   type WeekResult,
   type WeekSkeleton,
 } from './model';
 
-export function validateExercises(week: WeekSkeleton, cells: Cell[]): WeekResult {
+// Validate the fields independently, without the cross-field set count check.
+export function parsedFields(fields: Record<string, unknown>): ParsedExercise {
+  const shape = ExerciseSchema.innerType().shape;
+  const sets = shape.sets.safeParse(fields.sets).data;
+  const reps = shape.reps.safeParse(fields.reps).data;
+  return {
+    name: shape.name.safeParse(fields.name).data ?? null,
+    sets: sets === 0 ? null : (sets ?? null),
+    reps: reps === '' ? null : (reps ?? null),
+    intensity_kind: shape.intensity_kind.safeParse(fields.intensity_kind).data ?? null,
+    intensity_values: shape.intensity_values.safeParse(fields.intensity_values).data ?? null,
+    weight_values: shape.weight_values.safeParse(fields.weight_values).data ?? null,
+    note: shape.note.safeParse(fields.note).data ?? null,
+    family_guess: shape.family_guess.safeParse(fields.family_guess).data ?? null,
+    flags: shape.flags.safeParse(fields.flags).data ?? null,
+  };
+}
+
+export function validateExercises(week: WeekSkeleton, cells: Cell[], detailed = false): WeekResult {
   // Requests contain the edited week cells, not the original outline region.
   // Use their bounds, excluding header_cells; an empty week has no valid references.
   const region = cells.reduce(
@@ -63,20 +82,26 @@ export function validateExercises(week: WeekSkeleton, cells: Cell[]): WeekResult
           }
         }
       }
-      const location = { day_index: day.day_index, weekday: day.weekday, source_cells };
+      const location = () => ({
+        day_index: day.day_index,
+        weekday: day.weekday,
+        source_cells,
+        ...(detailed ? { parsed: parsedFields(normalized) } : {}),
+      });
       const name = shape.name.safeParse(fields.name);
       if (
         sets.success &&
         sets.data === 0 &&
         name.success &&
-        /热身|激活|拉伸|warm/i.test(name.data)
+        (detailed || /热身|激活|拉伸|warm/i.test(name.data))
       ) {
-        unreadable.push({ ...location, reason: 'MISSING_SETS', detail: null });
+        unreadable.push({ ...location(), reason: 'MISSING_SETS', detail: null });
         return [];
       }
       if (
         sets.success &&
         sets.data === 0 &&
+        !detailed &&
         (fields.unparsed === undefined ||
           (Array.isArray(fields.unparsed) && fields.unparsed.length === 0)) &&
         !cells.some(
@@ -95,7 +120,7 @@ export function validateExercises(week: WeekSkeleton, cells: Cell[]): WeekResult
           exercise.weight_values.length === 0 &&
           exercise.unparsed.length === 0
         ) {
-          unreadable.push({ ...location, reason: 'MISSING_SETS', detail: null });
+          unreadable.push({ ...location(), reason: 'MISSING_SETS', detail: null });
           return [];
         }
         return [exercise];
@@ -125,21 +150,27 @@ export function validateExercises(week: WeekSkeleton, cells: Cell[]): WeekResult
                   text === value.trim() && source_cells.some(([r, c]) => r === row && c === col),
               )?.[2]
             : undefined;
-        if (field !== 'reps' && sourceText) {
+        if (detailed && field === 'reps') {
           unreadable.push({
-            ...location,
+            ...location(),
+            reason: 'INVALID_REPS',
+            detail: { value: sourceText ?? null },
+          });
+        } else if (field !== 'reps' && (sourceText || detailed)) {
+          unreadable.push({
+            ...location(),
             reason: 'INVALID_NUMBER',
             detail: {
               track: field === 'intensity_values' ? 'intensity' : 'weight',
-              value: sourceText,
+              value: sourceText ?? null,
             },
           });
         } else {
-          unreadable.push({ ...location, reason: 'OTHER', detail: null });
+          unreadable.push({ ...location(), reason: 'OTHER', detail: null });
         }
       } else if (mismatch && Array.isArray(values) && typeof fields.sets === 'number') {
         unreadable.push({
-          ...location,
+          ...location(),
           reason: 'SETS_VALUES_MISMATCH',
           detail: {
             track: mismatch.path[0] === 'intensity_values' ? 'intensity' : 'weight',
@@ -153,7 +184,7 @@ export function validateExercises(week: WeekSkeleton, cells: Cell[]): WeekResult
           : parsed.error.issues.some((issue) => issue.path[0] === 'sets')
             ? 'MISSING_SETS'
             : 'OTHER';
-        unreadable.push({ ...location, reason, detail: null });
+        unreadable.push({ ...location(), reason, detail: null });
       }
       return [];
     }),

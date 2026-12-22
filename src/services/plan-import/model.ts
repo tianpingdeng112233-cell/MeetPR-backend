@@ -44,6 +44,10 @@ export const OutlineSchema = z.object({
     ),
 });
 
+export interface CellText {
+  cell: [number, number];
+  text: string;
+}
 export type Cell = [number, number, string];
 export interface Sheet {
   name: string;
@@ -57,6 +61,10 @@ export interface WeekInput {
   cells: Cell[];
   header_cells: Cell[];
   partial_weekdays?: boolean;
+  detailed_failures?: boolean;
+  single_day?: boolean;
+  only_days?: number[];
+  day_starts?: { axis: 'row' | 'col'; at: number[] };
   correction_cells?: [number, number][];
 }
 export interface TokenUsage {
@@ -166,8 +174,14 @@ export const RegroupableWeekSkeletonSchema = z.object({
 const DayLabel = z.object({ label_cell: SourceCellSchema.nullish().catch(undefined) });
 export const WeekLabelsSchema = z.object({ days: z.array(DayLabel) });
 
+const LabeledDays = z.array(DayFields.merge(DayLabel).refine(validRestDay));
+// In a one-day response all containers belong to the requested block. The
+// block supplies the final index, even if the provider repeats a number.
+export const SingleDayReplySchema = RegroupableWeekSkeletonSchema.extend({
+  days: LabeledDays.min(1),
+});
 export const PartialWeekSkeletonSchema = RegroupableWeekSkeletonSchema.extend({
-  days: z.array(DayFields.merge(DayLabel).refine(validRestDay)).max(7).refine(increasingDays),
+  days: LabeledDays.max(7).refine(increasingDays),
 });
 
 // The model boundary validates structure only; exercise failures are handled separately.
@@ -180,7 +194,11 @@ export const WeekSkeletonSchema = RegroupableWeekSkeletonSchema.refine(
 );
 export type WeekSkeleton = z.infer<typeof PartialWeekSkeletonSchema>;
 export type Exercise = z.infer<typeof ExerciseSchema>;
+export type ParsedExercise = {
+  [K in Exclude<keyof Exercise, 'source_cells' | 'unparsed'>]: Exercise[K] | null;
+};
 export type UnreadableExercise = {
+  parsed?: ParsedExercise;
   day_index: number;
   weekday: number | null;
   source_cells: [number, number][];
@@ -191,15 +209,22 @@ export type UnreadableExercise = {
     }
   | {
       reason: 'INVALID_NUMBER';
-      detail: { track: 'intensity' | 'weight'; value: string };
+      detail: { track: 'intensity' | 'weight'; value: string | null };
     }
+  | { reason: 'INVALID_REPS'; detail: { value: string | null } }
+  | {
+      reason: 'UNSPLIT_SETS';
+      detail: { segments: { sets: number; reps: string; weight: string | null }[] };
+    }
+  | { reason: 'MERGED_ROWS'; detail: { names: CellText[]; exercises: (Exercise | null)[] } }
   | { reason: 'MISSING_NAME' | 'MISSING_SETS' | 'OTHER'; detail: null }
 );
 export type WeekResult = Omit<WeekSkeleton, 'days'> & {
   days: (Omit<WeekSkeleton['days'][number], 'exercises' | 'label_cell'> & {
     exercises: Exercise[];
-    label?: { cell: [number, number]; text: string };
+    label?: CellText;
     weekday_conflict?: number;
+    failed?: 'INCOMPLETE' | 'SERVICE_UNAVAILABLE';
   })[];
   unreadable: UnreadableExercise[];
 };
