@@ -4,8 +4,15 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import { OutlineSchema, SourceCellSchema, type PlanImportModel, type UsageObserver } from './model';
-import { OUTLINE_PROMPT, PARTIAL_WEEK_PROMPT, WEEK_PROMPT } from './prompts';
-import { PlanImportModelError, runModelCall } from './retry';
+import {
+  DAY_PROMPT,
+  DETAILED_WEEK_PROMPT,
+  LEGACY_DAY_PROMPT,
+  OUTLINE_PROMPT,
+  PARTIAL_WEEK_PROMPT,
+  WEEK_PROMPT,
+} from './prompts';
+import { ModelTimeoutError, PlanImportModelError, runModelCall } from './retry';
 import { prepareCycleOutline } from './day-cycles';
 import { parseWeekSkeleton } from './week-skeleton';
 
@@ -102,6 +109,11 @@ export function createDeepSeekPlanImportModel(options: {
         }).catch(() => {
           throw new PlanImportModelError('MODEL_BUSY');
         });
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
+          // Release the connection without retaining the provider's error body.
+          await response.body?.cancel().catch(() => undefined);
+          throw new PlanImportModelError('MODEL_BUSY', response.status);
+        }
         rawResponse = await response.text().catch(() => {
           throw new PlanImportModelError('MODEL_BUSY');
         });
@@ -118,6 +130,10 @@ export function createDeepSeekPlanImportModel(options: {
         if (content === undefined || content === null) throw new PlanImportModelError('BAD_OUTPUT');
         return validate(JSON.parse(content) as unknown);
       } catch (error) {
+        if (controller.signal.aborted) {
+          validationError = 'MODEL_BUSY';
+          throw new ModelTimeoutError();
+        }
         validationError =
           stage === 'week'
             ? error instanceof PlanImportModelError
@@ -150,7 +166,15 @@ export function createDeepSeekPlanImportModel(options: {
         onUsage,
       ),
     parseWeek: (input, onUsage) => {
-      const prompt = input.partial_weekdays ? PARTIAL_WEEK_PROMPT : WEEK_PROMPT;
+      const prompt = input.single_day
+        ? input.detailed_failures
+          ? DAY_PROMPT
+          : LEGACY_DAY_PROMPT
+        : input.detailed_failures
+          ? DETAILED_WEEK_PROMPT
+          : input.partial_weekdays
+            ? PARTIAL_WEEK_PROMPT
+            : WEEK_PROMPT;
       return complete(
         'week',
         input.correction_cells
@@ -164,13 +188,14 @@ export function createDeepSeekPlanImportModel(options: {
             value,
             input.cells,
             input.header_cells,
-            input.partial_weekdays,
+            input.detailed_failures === true || input.partial_weekdays,
+            input.single_day,
           );
           if (result.index !== input.index) throw new Error('MODEL_UNKNOWN_WEEK');
           return result;
         },
         onUsage,
-        input.correction_cells === undefined,
+        !input.detailed_failures && input.correction_cells === undefined,
       );
     },
   };

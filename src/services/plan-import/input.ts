@@ -27,6 +27,7 @@ export const OutlineRequestSchema = z
 export const WeeksRequestSchema = z
   .object({
     partial_weekdays: z.boolean().optional(),
+    detailed_failures: z.boolean().optional(),
     weeks: z
       .array(
         z
@@ -34,6 +35,23 @@ export const WeeksRequestSchema = z
             index: z.number().int().nonnegative(),
             sheet: z.string().min(1).max(255).optional(),
             cells: CellsSchema,
+            day_starts: z
+              .object({
+                axis: z.enum(['row', 'col']),
+                at: z
+                  .array(z.number().int().positive())
+                  .min(1)
+                  .max(7)
+                  .refine((at) => at.every((n, i) => n > (at[i - 1] ?? 0))),
+              })
+              .strict()
+              .optional(),
+            only_days: z
+              .array(z.number().int().min(1).max(7))
+              .min(1)
+              .max(7)
+              .refine((days) => new Set(days).size === days.length)
+              .optional(),
           })
           .strict(),
       )
@@ -44,6 +62,10 @@ export const WeeksRequestSchema = z
     header_cells_by_sheet: z.record(z.string().min(1).max(255), CellsSchema).optional(),
   })
   .strict()
+  .refine(
+    (input) =>
+      input.detailed_failures === true || input.weeks.every((w) => !w.day_starts && !w.only_days),
+  )
   .refine((input) => input.header_cells !== undefined || input.header_cells_by_sheet !== undefined);
 
 export function normalizeDateCells(cells: Cell[]): Cell[] {
