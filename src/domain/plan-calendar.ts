@@ -26,6 +26,12 @@ export interface EffectivePlanDay<TDay extends CalendarPlanDay = CalendarPlanDay
   effectiveDate: string;
 }
 
+function addDays(value: string | Date, days: number): string {
+  const date = utcDate(value);
+  date.setUTCDate(date.getUTCDate() + days);
+  return utcDateOnly(date);
+}
+
 /**
  * Positional plan-day semantics: day_of_week is an ordinal within the plan
  * week (1 = start_date), not the ISO weekday of start_date.
@@ -35,9 +41,7 @@ export function plannedDate(
   weekNumber: number,
   dayOfWeek: number,
 ): string {
-  const start = utcDate(startDate);
-  start.setUTCDate(start.getUTCDate() + (weekNumber - 1) * 7 + (dayOfWeek - 1));
-  return utcDateOnly(start);
+  return addDays(startDate, (weekNumber - 1) * 7 + (dayOfWeek - 1));
 }
 
 function shiftBatchOrderKeys(shifts: readonly CalendarPlanDayShift[]): Map<string, number> {
@@ -171,6 +175,37 @@ export function planDayDates<T extends CalendarPlanDay>(
     ...item,
     coachDate: coach[index]?.effectiveDate ?? item.effectiveDate,
   }));
+}
+
+/** Training days arrive in plan order, even after their dates have changed. */
+export function trainingDateWindow(
+  plan: CalendarPlan & { coach_id: string | null },
+  training: readonly PlanDayDates[],
+  completed: ReadonlySet<string>,
+  siblings: readonly { coach_id: string | null; firstTrainingDate: string | null }[],
+) {
+  const start = normalizeDateOnly(plan.start_date);
+  let latestCompleted = '';
+  let lastCoachDate = '';
+  let hasUnfinished = false;
+  for (const { day, effectiveDate, coachDate } of training) {
+    if (!completed.has(day.id)) hasUnfinished = true;
+    if (!hasUnfinished && effectiveDate > latestCompleted) latestCompleted = effectiveDate;
+    if (coachDate > lastCoachDate) lastCoachDate = coachDate;
+  }
+  // No YYYY-MM-DD target exists after a completion on the last API date.
+  if (!hasUnfinished || latestCompleted === '9999-12-31') return undefined;
+
+  let next: string | null = null;
+  for (const { coach_id, firstTrainingDate } of siblings) {
+    if (coach_id !== plan.coach_id || !firstTrainingDate || firstTrainingDate <= lastCoachDate)
+      continue;
+    if (!next || firstTrainingDate < next) next = firstTrainingDate;
+  }
+  return {
+    from: latestCompleted >= start ? addDays(latestCompleted, 1) : start,
+    to: next ? addDays(next, -1) : null,
+  };
 }
 
 export function weekDateOptions(

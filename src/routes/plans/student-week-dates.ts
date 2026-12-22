@@ -3,13 +3,19 @@ import type { Kysely, Transaction } from 'kysely';
 import { z } from 'zod';
 
 import type { Database } from '../../db/types';
-import { planDayDates, type CalendarPlanDayShift } from '../../domain/plan-calendar';
+import {
+  planDayDates,
+  trainingDateWindow,
+  type CalendarPlanDayShift,
+  type PlanDayDates,
+} from '../../domain/plan-calendar';
 import {
   type CalendarChange,
   assertPlanDates,
   availableWeekDates,
   lockPlanCalendarChange,
   lockPlanShiftContext,
+  studentDateOptions,
 } from '../../handlers/plan-dates';
 import type { Logger } from '../../logger';
 import { normalizeDateOnly } from '../../utils/date';
@@ -22,7 +28,8 @@ const Params = IdParamSchema.extend({
     .string()
     .regex(/^[1-9]\d?$/)
     .transform(Number)
-    .pipe(z.number().max(52)),
+    .pipe(z.number().max(52))
+    .optional(),
 });
 const Move = z
   .object({
@@ -57,10 +64,14 @@ export async function completedDayIds(db: Transaction<Database>, ids: string[]) 
 // Preview the reset for overlap validation. A returned error commits the
 // transaction, so deleteStudentMoves must run only after all checks pass.
 export function resetStudentMoves(shifts: CalendarPlanDayShift[], preserve: ReadonlySet<string>) {
+  return partitionStudentMoves(shifts, (id) => !preserve.has(id));
+}
+
+function partitionStudentMoves(shifts: CalendarPlanDayShift[], remove: (id: string) => boolean) {
   const removed: CalendarPlanDayShift[] = [];
   const kept: CalendarPlanDayShift[] = [];
   for (const row of shifts) {
-    if (row.kind === 'student_week' && !preserve.has(row.plan_day_id)) removed.push(row);
+    if (row.kind === 'student_week' && remove(row.plan_day_id)) removed.push(row);
     else kept.push(row);
   }
   return { removed, kept };
@@ -128,11 +139,82 @@ export async function validateCoachEdit(
   await deleteStudentMoves(db, reset.removed);
 }
 
+// lockPlanShiftContext supplies plan order. Completed days occupy dates but
+// drop out of the sequence. Only the legacy endpoint checks untouched pairs.
+function validPlacement(
+  days: Iterable<PlanDayDates>,
+  completed: ReadonlySet<string>,
+  targets: ReadonlyMap<string, string>,
+  checkWholeWeek: boolean,
+) {
+  const targetDates = new Set(targets.values());
+  const occupied = new Set<string>();
+  let previous: { date: string; moved: boolean } | undefined;
+  for (const { day, effectiveDate } of days) {
+    const moved = targets.has(day.id);
+    const date = targets.get(day.id) ?? effectiveDate;
+    if (occupied.has(date) && (checkWholeWeek || targetDates.has(date))) return false;
+    occupied.add(date);
+    if (completed.has(day.id)) continue;
+    if (previous && previous.date >= date && (checkWholeWeek || moved || previous.moved))
+      return false;
+    previous = { date, moved };
+  }
+  return true;
+}
+
+function proposeMoves(
+  shifts: CalendarPlanDayShift[],
+  byId: ReadonlyMap<string, PlanDayDates>,
+  targets: ReadonlyMap<string, string>,
+) {
+  const { removed: replaced, kept: proposed } = partitionStudentMoves(shifts, (id) =>
+    targets.has(id),
+  );
+  const batchId = randomUUID();
+  const seq = Math.max(0, ...shifts.map((row) => row.seq)) + 1;
+  const added = [];
+  for (const [plan_day_id, shifted_to_date] of targets) {
+    if (shifted_to_date === byId.get(plan_day_id)?.coachDate) continue;
+    const row = { id: randomUUID(), plan_day_id, batch_id: batchId, shifted_to_date };
+    added.push(row);
+    proposed.push({ ...row, seq, kind: 'student_week', created_at: new Date() });
+  }
+  return { replaced, proposed, added, batchId };
+}
+
+async function writeStudentMoves(
+  db: Transaction<Database>,
+  studentId: string,
+  planId: string,
+  { replaced, added, batchId }: ReturnType<typeof proposeMoves>,
+) {
+  await deleteStudentMoves(db, replaced);
+  const anchor = added.map((row) => row.shifted_to_date).sort()[0];
+  if (!anchor) return;
+  await db
+    .insertInto('plan_shift_batches')
+    .values({
+      id: batchId,
+      plan_id: planId,
+      actor_id: studentId,
+      actor_role: 'coached_student',
+      kind: 'student_week',
+      anchor_date: anchor,
+      offset_days: 1,
+    })
+    .execute();
+  await db
+    .insertInto('plan_day_shifts')
+    .values(added.map((row) => ({ ...row, student_id: studentId })))
+    .execute();
+}
+
 async function adjust(
   db: Transaction<Database>,
   studentId: string,
   planId: string,
-  week: number,
+  week: number | undefined,
   moves: z.infer<typeof Move>[],
 ) {
   const owner = await db
@@ -149,97 +231,61 @@ async function adjust(
   if (plan.status !== 'published') return { error: 'PLAN_NOT_ACTIVE' } as const;
   const training = days.filter((day) => !day.is_rest);
   const current = planDayDates(plan, training, calendar.shifts);
-  const byId = new Map(
-    current.filter((item) => item.day.week_number === week).map((item) => [item.day.id, item]),
-  );
+  const inScope = (item: PlanDayDates) => week === undefined || item.day.week_number === week;
+  const byId = new Map(current.filter(inScope).map((item) => [item.day.id, item]));
   if (moves.some((m) => !byId.has(m.day_id))) return { error: 'DATE_NOT_ALLOWED' } as const;
   const completed = await completedDayIds(
     db,
     training.map((day) => day.id),
   );
   const retry = moves.every((m) => byId.get(m.day_id)?.effectiveDate === m.to_date);
+  const targets = new Map(moves.map((m) => [m.day_id, m.to_date]));
   if (!retry) {
     if (moves.some((m) => completed.has(m.day_id))) return { error: 'DAY_COMPLETED' } as const;
     if (moves.some((m) => byId.get(m.day_id)?.effectiveDate !== m.from_date))
       return { error: 'WEEK_DATES_CHANGED' } as const;
-    const targets = new Map(moves.map((m) => [m.day_id, m.to_date]));
-    // lockPlanShiftContext orders by plan position. Completed days occupy
-    // dates, but do not constrain the remaining D sequence.
-    const occupied = new Set<string>();
-    let previous: string | undefined;
-    for (const { day, effectiveDate } of byId.values()) {
-      const date = targets.get(day.id) ?? effectiveDate;
-      if (occupied.has(date)) return { error: 'DATE_NOT_ALLOWED' } as const;
-      occupied.add(date);
-      if (completed.has(day.id)) continue;
-      if (previous && previous >= date) return { error: 'DATE_NOT_ALLOWED' } as const;
-      previous = date;
-    }
-    const replaced = calendar.shifts.filter(
-      (row) => row.kind === 'student_week' && targets.has(row.plan_day_id),
-    );
-    const pending = moves.filter((m) => m.to_date !== byId.get(m.day_id)?.coachDate);
-    const batchId = randomUUID();
-    const seq = Math.max(0, ...calendar.shifts.map((row) => row.seq)) + 1;
-    const added = pending.map((m) => ({
-      id: randomUUID(),
-      plan_day_id: m.day_id,
-      batch_id: batchId,
-      seq,
-      kind: 'student_week' as const,
-      shifted_to_date: m.to_date,
-      created_at: new Date(),
-    }));
-    const proposed = [...calendar.shifts.filter((row) => !replaced.includes(row)), ...added];
-    assertPlanDates(calendar, plan, calendar.days, proposed);
-    const options = availableWeekDates(calendar, current, completed).find(
-      (option) => option.week_number === week,
-    );
-    if (moves.some((m) => !options?.dates.includes(m.to_date)))
-      return { error: 'DATE_NOT_ALLOWED' } as const;
-    await deleteStudentMoves(db, replaced);
-    const anchor = pending.map((m) => m.to_date).sort()[0];
-    if (anchor) {
-      await db
-        .insertInto('plan_shift_batches')
-        .values({
-          id: batchId,
-          plan_id: planId,
-          actor_id: studentId,
-          actor_role: 'coached_student',
-          kind: 'student_week',
-          anchor_date: anchor,
-          offset_days: 1,
-        })
-        .execute();
-      await db
-        .insertInto('plan_day_shifts')
-        .values(
-          added.map(({ id, plan_day_id, batch_id, shifted_to_date }) => ({
-            id,
-            plan_day_id,
-            batch_id,
-            shifted_to_date,
-            student_id: studentId,
-          })),
+    if (week === undefined) {
+      const window = trainingDateWindow(plan, current, completed, calendar.siblings);
+      if (
+        !window ||
+        moves.some(
+          ({ to_date }) => to_date < window.from || (window.to !== null && to_date > window.to),
         )
-        .execute();
+      )
+        return { error: 'DATE_NOT_ALLOWED' } as const;
     }
-    calendar.shifts = proposed;
+    if (!validPlacement(byId.values(), completed, targets, week !== undefined))
+      return { error: 'DATE_NOT_ALLOWED' } as const;
+    const change = proposeMoves(calendar.shifts, byId, targets);
+    if (week !== undefined) {
+      assertPlanDates(calendar, plan, calendar.days, change.proposed);
+      const options = availableWeekDates(calendar, current, completed).find(
+        (option) => option.week_number === week,
+      );
+      if (moves.some((m) => !options?.dates.includes(m.to_date)))
+        return { error: 'DATE_NOT_ALLOWED' } as const;
+    }
+    await writeStudentMoves(db, studentId, planId, change);
+    calendar.shifts = change.proposed;
   }
   const result = planDayDates(plan, training, calendar.shifts);
   return {
     retry,
+    weekNumbers: [
+      ...new Set(training.filter((day) => targets.has(day.id)).map((day) => day.week_number)),
+    ],
     body: {
-      week_number: week,
-      days: result
-        .filter((item) => item.day.week_number === week)
-        .map(({ day, effectiveDate, coachDate }) => ({
-          day_id: day.id,
-          date: effectiveDate,
-          coach_date: coachDate === effectiveDate ? null : coachDate,
-        })),
-      week_date_options: availableWeekDates(calendar, result, completed),
+      ...(week === undefined
+        ? studentDateOptions(calendar, result, completed)
+        : {
+            week_number: week,
+            week_date_options: availableWeekDates(calendar, result, completed),
+          }),
+      days: result.filter(inScope).map(({ day, effectiveDate, coachDate }) => ({
+        day_id: day.id,
+        date: effectiveDate,
+        coach_date: coachDate === effectiveDate ? null : coachDate,
+      })),
     },
   };
 }
@@ -279,7 +325,12 @@ export function studentWeekDates(deps: {
     }
     if (!result.retry)
       deps.logger.info(
-        { planId, studentId, weekNumber: week, dayCount: body.data.days.length },
+        {
+          planId,
+          studentId,
+          ...(week === undefined ? { weekNumbers: result.weekNumbers } : { weekNumber: week }),
+          dayCount: body.data.days.length,
+        },
         'student_week_dates_adjusted',
       );
     res.json(result.body);

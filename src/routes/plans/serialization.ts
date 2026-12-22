@@ -162,6 +162,7 @@ export interface PlanShiftSummaryResponse {
 export interface PlanWithChildrenResponse extends PlanResponse, PlanShiftSummaryResponse {
   days: (PlanDayResponse & { coach_date: string | null })[];
   week_date_options?: { week_number: number; dates: string[] }[];
+  date_window?: { from: string; to: string | null };
 }
 
 export interface ImportedHistoryResponse {

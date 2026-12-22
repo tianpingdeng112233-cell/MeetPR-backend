@@ -4,6 +4,7 @@ import type { Database, PlansTable, PlanDaysTable } from '../db/types';
 import {
   effectivePlanDays,
   plannedDate,
+  trainingDateWindow,
   weekDateOptions,
   type PlanDayDates,
   type CalendarPlanDayShift,
@@ -12,6 +13,8 @@ import { normalizeDateOnly, utcDate } from '../utils/date';
 
 type Plan = Selectable<PlansTable>;
 type Day = Selectable<PlanDaysTable>;
+// The legacy student /shift endpoint checks effective dates for the same coach only.
+type CalendarScope = 'coach' | 'student' | 'student_shift';
 interface Range {
   id: string;
   name: string;
@@ -19,6 +22,8 @@ interface Range {
   end_date: string;
 }
 interface CalendarRange extends Range {
+  coach_id: Plan['coach_id'];
+  firstTrainingDate: string | null;
   occupiedStart: string;
   occupiedEnd: string;
 }
@@ -90,10 +95,10 @@ function range(
     shifts,
   );
   const start = normalizeDateOnly(plan.start_date);
-  let occupiedStart = start;
+  let firstTrainingDate: string | null = null;
   let occupiedEnd = start;
   for (const { effectiveDate } of trainingDays) {
-    if (effectiveDate < occupiedStart) occupiedStart = effectiveDate;
+    if (!firstTrainingDate || effectiveDate < firstTrainingDate) firstTrainingDate = effectiveDate;
     if (effectiveDate > occupiedEnd) occupiedEnd = effectiveDate;
   }
   return {
@@ -101,7 +106,9 @@ function range(
     name: plan.name,
     start_date: start,
     end_date: occupiedEnd > end ? occupiedEnd : end,
-    occupiedStart,
+    coach_id: plan.coach_id,
+    firstTrainingDate,
+    occupiedStart: firstTrainingDate && firstTrainingDate < start ? firstTrainingDate : start,
     occupiedEnd,
   };
 }
@@ -137,12 +144,24 @@ export function availableWeekDates(
   });
 }
 
+export function studentDateOptions(
+  calendar: CalendarChange,
+  days: readonly PlanDayDates[],
+  completed: ReadonlySet<string>,
+) {
+  const window = trainingDateWindow(calendar.plan, days, completed, calendar.siblings);
+  return {
+    week_date_options: availableWeekDates(calendar, days, completed),
+    ...(window && { date_window: window }),
+  };
+}
+
 /** Lock the shared student before plan/day locks. NO KEY UPDATE permits FK checks by set-log writers. */
 export async function lockPlanCalendarChange(
   db: Transaction<Database>,
   planId: string,
   coachId: string,
-  scope: 'coach' | 'student' = 'coach',
+  scope: CalendarScope = 'coach',
 ): Promise<CalendarChange | null> {
   const owner = await db
     .selectFrom('plans')
@@ -171,29 +190,40 @@ export async function lockPlanCalendarChange(
 export async function readCalendar(
   db: Kysely<Database>,
   plan: Plan,
-  scope: 'coach' | 'student',
+  scope: CalendarScope,
   current?: Pick<CalendarChange, 'days' | 'shifts'>,
 ): Promise<CalendarChange> {
   const siblings = await db
     .selectFrom('plans')
     .selectAll()
     .where('trainee_id', '=', plan.trainee_id)
-    .$if(scope === 'coach', (q) => q.where('coach_id', '=', plan.coach_id))
+    .$if(scope !== 'student', (q) => q.where('coach_id', '=', plan.coach_id))
     .where('status', '=', 'published')
     .where('id', '!=', plan.id)
     .execute();
   if (current && !siblings.length) return { plan, ...current, siblings: [] };
   const ids = siblings.map((item) => item.id);
   if (!current) ids.push(plan.id);
-  const { daysByPlan, shiftsByPlan } = await calendarRows(db, ids);
+  const rows = await calendarRows(db, ids);
   return {
     plan,
-    days: current?.days ?? daysByPlan.get(plan.id) ?? [],
-    shifts: current?.shifts ?? shiftsByPlan.get(plan.id) ?? [],
-    siblings: siblings.map((item) =>
-      range(item, daysByPlan.get(item.id) ?? [], shiftsByPlan.get(item.id) ?? []),
-    ),
+    days: current?.days ?? rows.daysByPlan.get(plan.id) ?? [],
+    shifts: current?.shifts ?? rows.shiftsByPlan.get(plan.id) ?? [],
+    siblings: siblings.map((item) => siblingRange(item, rows, scope)),
   };
+}
+
+function siblingRange(
+  plan: Plan,
+  rows: Awaited<ReturnType<typeof calendarRows>>,
+  scope: CalendarScope,
+) {
+  const shifts = rows.shiftsByPlan.get(plan.id) ?? [];
+  return range(
+    plan,
+    rows.daysByPlan.get(plan.id) ?? [],
+    scope === 'coach' ? shifts.filter((row) => row.kind !== 'student_week') : shifts,
+  );
 }
 
 async function calendarRows(db: Kysely<Database>, ids: string[]) {
@@ -237,13 +267,13 @@ export async function assertGroupDates(
     .orderBy('id')
     .execute();
   if (!published.length) return;
-  const { daysByPlan, shiftsByPlan } = await calendarRows(
+  const rows = await calendarRows(
     db,
     published.map((p) => p.id),
   );
   const conflicts: Range[] = [];
   for (const plan of published) {
-    const effective = range(plan, daysByPlan.get(plan.id) ?? [], shiftsByPlan.get(plan.id) ?? []);
+    const effective = siblingRange(plan, rows, 'coach');
     // A group reserves its full requested calendar span, including weeks with no days yet.
     if (effective.occupiedStart <= end && effective.end_date >= start) {
       const { id, name, start_date, end_date } = effective;

@@ -17,7 +17,7 @@ import {
   lockPlanShiftContext,
   lockPlanCalendarChange,
   readCalendar,
-  availableWeekDates,
+  studentDateOptions,
   assertPlanDates,
   planDatesErrorHandler,
 } from '../../handlers/plan-dates';
@@ -415,7 +415,7 @@ export async function getPlanWithChildren(
   const dated = planDayDates(plan, dayRows, shiftRows);
   const options =
     studentWeekDatesEnabled && studentView && plan.status === 'published' && plan.coach_id != null
-      ? availableWeekDates(
+      ? studentDateOptions(
           await readCalendar(db, plan, 'student', { days: dayRows, shifts: shiftRows }),
           dated,
           new Set(
@@ -428,7 +428,7 @@ export async function getPlanWithChildren(
   return {
     ...toPlan(plan),
     ...shiftSummary,
-    ...(options && { week_date_options: options }),
+    ...options,
     days: dated.map(({ day, effectiveDate, coachDate }) => ({
       coach_date: coachDate === effectiveDate ? null : coachDate,
       ...(includeRestDays ? { is_rest: day.is_rest } : {}),
@@ -751,7 +751,7 @@ async function createWholePlanShift(
     .where('trainee_id', '=', studentId)
     .executeTakeFirst();
   if (owner?.coach_id == null) return { type: 'error', error: 'NOT_PLAN_STUDENT' };
-  const calendar = await lockPlanCalendarChange(db, planId, owner.coach_id);
+  const calendar = await lockPlanCalendarChange(db, planId, owner.coach_id, 'student_shift');
   if (!calendar) return { type: 'error', error: 'NOT_PLAN_STUDENT' };
   const context = await lockPlanShiftContext(db, calendar.plan);
   if (context.plan.coach_id == null || !uuidEquals(context.plan.trainee_id, studentId)) {
@@ -845,7 +845,7 @@ async function undoLatestWholePlanShift(
     .where('trainee_id', '=', studentId)
     .executeTakeFirst();
   if (owner?.coach_id == null) return { type: 'error', error: 'NOT_PLAN_STUDENT' };
-  const calendar = await lockPlanCalendarChange(db, planId, owner.coach_id);
+  const calendar = await lockPlanCalendarChange(db, planId, owner.coach_id, 'student_shift');
   if (!calendar) return { type: 'error', error: 'NOT_PLAN_STUDENT' };
   const context = await lockPlanShiftContext(db, calendar.plan);
   if (context.plan.coach_id == null || !uuidEquals(context.plan.trainee_id, studentId)) {
@@ -1405,6 +1405,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
     requireRole('coached_student'),
     studentWeekDates(deps),
   );
+  router.put('/:id/training-dates', requireRole('coached_student'), studentWeekDates(deps));
 
   router.post(
     '/',

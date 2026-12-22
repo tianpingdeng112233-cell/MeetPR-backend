@@ -7,6 +7,7 @@ import {
   effectivePlanDays,
   latestShiftBatch,
   plannedDate,
+  trainingDateWindow,
 } from '../../src/domain/plan-calendar';
 
 const day = { id: 'day-1', week_number: 2, day_of_week: 3 };
@@ -149,4 +150,44 @@ it('pads from coach dates, respects effective neighbours, keeps occupied dates a
       () => true,
     )[0]?.dates,
   ).toHaveLength(10);
+});
+
+describe('training date window', () => {
+  const plan = { start_date: '2026-12-23', coach_id: 'coach' };
+  const dates = ['2026-12-26', '2026-12-24', '2026-12-27', '2026-12-31'].map(
+    (effectiveDate, index) => ({
+      day: { id: String(index), week_number: 1, day_of_week: index + 1 },
+      coachDate: effectiveDate,
+      effectiveDate,
+    }),
+  );
+
+  it('starts after the latest completion in the leading run only', () => {
+    expect(trainingDateWindow(plan, dates, new Set(['0', '1', '3']), [])).toEqual({
+      from: '2026-12-27',
+      to: null,
+    });
+  });
+
+  it('stops before the first later training date for this coach, including over New Year', () => {
+    const siblings = [
+      { coach_id: 'coach', firstTrainingDate: '2027-01-10' },
+      { coach_id: 'other', firstTrainingDate: '2027-01-01' },
+      { coach_id: 'coach', firstTrainingDate: '2026-12-31' },
+      { coach_id: 'coach', firstTrainingDate: null },
+      { coach_id: 'coach', firstTrainingDate: '2027-01-03' },
+    ];
+    expect(trainingDateWindow(plan, dates, new Set(), siblings)).toEqual({
+      from: '2026-12-23',
+      to: '2027-01-02',
+    });
+  });
+
+  it('omits the window without unfinished training and never goes before the plan start', () => {
+    expect(trainingDateWindow(plan, [], new Set(), [])).toBeUndefined();
+    expect(trainingDateWindow(plan, dates, new Set(['0', '1', '2', '3']), [])).toBeUndefined();
+    expect(
+      trainingDateWindow({ ...plan, start_date: '2026-12-28' }, dates, new Set(['0']), []),
+    ).toEqual({ from: '2026-12-28', to: null });
+  });
 });
