@@ -22,7 +22,7 @@ import {
 } from './intensity';
 
 const DateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
-const CalendarDateSchema = DateSchema.refine(
+export const CalendarDateSchema = DateSchema.refine(
   isIsoCalendarDate,
   'Date must be a valid calendar date',
 );
@@ -500,6 +500,7 @@ const BatchExerciseSchema = CreatePlanExerciseBodySchema.extend({
 });
 
 const BatchDaySchema = z.object({
+  reset_date: z.boolean().optional(),
   is_rest: z.boolean().optional(),
   week_number: WeekNumberSchema,
   day_of_week: DayOfWeekSchema,

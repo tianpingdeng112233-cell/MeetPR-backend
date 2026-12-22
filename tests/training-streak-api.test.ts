@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionStatus } from '../src/db/types';
 import { trainingDay } from '../src/utils/date';
-import { auth, ids, makeContext, type TestContext } from './helpers/studentActions';
+import { request as inMemoryRequest } from './helpers/inMemoryRequest';
+import {
+  auth,
+  createPublishedPlan,
+  ids,
+  makeContext,
+  type TestContext,
+} from './helpers/studentActions';
 
 async function insertSession(
   ctx: TestContext,
@@ -214,4 +221,26 @@ describe('GET /students/me/streak', () => {
     expect(unknown.body.error).toBe('VALIDATION_ERROR');
     expect(unknown.body.issues).toEqual(expect.any(Array));
   });
+});
+
+it('uses a student week move when deciding whether a missed date breaks the streak', async () => {
+  const ctx = await makeContext(undefined, { config: { STUDENT_WEEK_DATES_ENABLED: true } });
+  try {
+    const { planId, dayId } = await createPublishedPlan(ctx);
+    await insertSession(ctx, ids.trainee, '2026-04-30', 'completed');
+    await insertSession(ctx, ids.trainee, '2026-05-03', 'completed');
+    const streak = () =>
+      inMemoryRequest(ctx.app)
+        .get('/students/me/streak?as_of=2026-05-03')
+        .set(auth(ctx.traineeToken));
+    expect((await streak()).body.streak.current).toBe(1);
+    const moved = await inMemoryRequest(ctx.app)
+      .put(`/plans/${planId}/weeks/1/dates`)
+      .set(auth(ctx.traineeToken))
+      .send({ days: [{ day_id: dayId, from_date: '2026-05-01', to_date: '2026-05-03' }] });
+    expect(moved.status).toBe(200);
+    expect((await streak()).body.streak.current).toBe(2);
+  } finally {
+    await ctx.db.destroy();
+  }
 });

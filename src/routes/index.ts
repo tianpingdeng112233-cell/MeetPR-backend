@@ -130,6 +130,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
       db: deps.db,
       logger: deps.logger,
       pushEnabled: deps.config.PUSH_ENABLED,
+      studentWeekDatesEnabled: deps.config.STUDENT_WEEK_DATES_ENABLED === true,
       coachPlanShiftEnabled: deps.config.COACH_PLAN_SHIFT_ENABLED === true,
       restDaysEnabled: deps.config.PLAN_REST_DAYS_ENABLED === true,
     }),
