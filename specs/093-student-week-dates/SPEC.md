@@ -57,7 +57,9 @@ Ready · 2026-12-22 · T3 / P1。David 在 /grill 两轮后确认共识，同日
    - 事务与加锁沿用 `lockPlanCalendarChange` / `lockPlanShiftContext`。
    - 不发「计划后移」类推送。告诉教练靠学员端随后发的一条普通文字消息，服务端不代发。
    - 打一条日志 `student_week_dates_adjusted`（计划、学员、周序、天数，不含动作内容）。
-5. **`GET /me/intros`** → `{ seen: string[] }`；**`PUT /me/intros/:key`** → 204，重复调用无副作用。`key` 只收白名单，目前仅 `student_week_dates`，其余 400。
+5. **`POST` 批量保存（batch）同格重建**：教练网页改一个没练过的训练日，是「删同格旧日 + 新增同格」，旧日 id 随之消失，挂在上面的日期会丢。改为：同一请求里删掉的训练日与新增的训练日在同一格（周序 + 星期）、两边都是训练日时，把旧日的 `plan_day_shifts`（教练后移与学员调整都算）转挂到新日。
+   - `upsert_days[]` 加可缺省的 `reset_date: boolean`。为 true 表示教练挪动了这一天：不转挂，并按第 1 节第 6 条清掉整份计划没完成那些天的学员调整。旧网页不发这个字段，按转挂处理。
+6. **`GET /me/intros`** → `{ seen: string[] }`；**`PUT /me/intros/:key`** → 204，重复调用无副作用。`key` 只收白名单，目前仅 `student_week_dates`，其余 400。
 
 ## 4. 存量数据与老版本
 
@@ -72,6 +74,7 @@ Ready · 2026-12-22 · T3 / P1。David 在 /grill 两轮后确认共识，同日
 - [ ] 日期已过的没练的天能调；已完成的天回 `DAY_COMPLETED`；日期撞上本周已完成的天回 `DATE_NOT_ALLOWED`。
 - [ ] 末周往后拖会撞下一份已发布计划的日子，不出现在 `week_date_options` 里。
 - [ ] 教练已后移过的计划，学员再调、教练再后移、教练撤销，每一步的日期与 `coach_date` 都符合第 1 节第 6 条：教练后移后按教练原排 + N 天，学员调整清空；没有教练后移批次时撤销回 `NO_ACTIVE_SHIFT` 且学员调整还在；被拒的后移不清学员调整。
+- [ ] 批量保存同格重建后，教练后移与学员调整的日期都还在，教练仍能撤销那次后移；带 `reset_date` 时清掉。
 - [ ] 教练改动作内容后学员日期不变；教练改开始日、改某天位置后学员调整清空。
 - [ ] `total_shift_days` / `latest_shift` 在学员调整前后不变。
 - [ ] 同一请求发两次结果一致；教练先改过时回 `WEEK_DATES_CHANGED`。
