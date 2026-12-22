@@ -4,6 +4,7 @@ import { normalizeOrdinalWeek } from './day-cycles';
 import { groundWeek } from './ground-week';
 import {
   PartialWeekSkeletonSchema,
+  SingleDayReplySchema,
   RegroupableWeekSkeletonSchema,
   WeekLabelsSchema,
   WeekSkeletonSchema,
@@ -29,7 +30,9 @@ export function parseWeekSkeleton(
   cells: Cell[],
   headerCells: Cell[] = [],
   partialWeekdays = false,
+  singleDay = false,
 ): { week: WeekSkeleton; mode: 'standard' | 'partial' } {
+  if (singleDay) return { week: SingleDayReplySchema.parse(value), mode: 'standard' };
   const normalized = normalizeOrdinalWeek(value, cells);
   try {
     const week = parseLegacyWeek(normalized, cells, headerCells, partialWeekdays);

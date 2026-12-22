@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { parseWeeks } from '../../src/services/plan-import/parse-weeks';
 import { loadConfig } from '../../src/config';
 import { createDeepSeekPlanImportModel } from '../../src/services/plan-import/deepseek';
 import type { WeekInput } from '../../src/services/plan-import/model';
@@ -836,4 +837,181 @@ it('1029 asks only for the supplied sheet weeks and delegates block grouping to 
   expect(prompt).not.toContain('选日期最新');
   expect(prompt).toContain('记录页');
   expect(JSON.parse(body.messages[1]?.content ?? '')).toEqual(input);
+});
+
+it.each([401, 402, 403])(
+  'does not retry rejected credentials or billing (%i) in either stage',
+  async (status) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(() => Promise.resolve(new Response('provider refused', { status })));
+    const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+    const reason = { reason: 'MODEL_BUSY', providerStatus: status };
+    await expect(model.outline(input)).rejects.toMatchObject(reason);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await expect(model.parseWeek({ index: 0, cells: [], header_cells: [] })).rejects.toMatchObject(
+      reason,
+    );
+    const [detailed] = await parseWeeks(model, [
+      { index: 0, cells: [], header_cells: [], detailed_failures: true },
+    ]);
+    expect(detailed).toEqual({ index: 0, error: 'PARSE_FAILED', reason: 'SERVICE_UNAVAILABLE' });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const response of await Promise.all(
+      fetch.mock.results.map((call) => call.value as Promise<Response>),
+    ))
+      expect(response.bodyUsed).toBe(true);
+  },
+);
+
+it('waits two seconds before a single detailed 429 retry at the fetch boundary', async () => {
+  vi.useFakeTimers();
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockImplementation(() => Promise.resolve(new Response(null, { status: 429 })));
+  const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+  const pending = parseWeeks(model, [
+    {
+      index: 0,
+      detailed_failures: true,
+      cells: [
+        [1, 1, '周一'],
+        [2, 1, '深蹲'],
+      ],
+      header_cells: [],
+    },
+  ]);
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await pending).toEqual([
+    { index: 0, error: 'PARSE_FAILED', reason: 'SERVICE_UNAVAILABLE' },
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('splits on the first timeout, adds the one-day instruction and counts daily timeouts as service failures', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn<typeof globalThis.fetch>(
+    (_, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new Error('timeout'));
+        });
+      }),
+  );
+  const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+  const cells: WeekInput['cells'] = [
+    [1, 1, '周一'],
+    [2, 1, '深蹲'],
+    [3, 1, '周二'],
+    [4, 1, '卧推'],
+  ];
+  const pending = parseWeeks(model, [
+    { index: 0, header_cells: [], cells, detailed_failures: true },
+  ]);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  for (const [, init] of fetch.mock.calls.slice(1)) {
+    const { messages } = JSON.parse(init?.body as string);
+    expect(messages[0].content).toContain('label_cell');
+    expect(messages[0].content).toContain('这次只给了一天，days 只返回一个');
+    expect(JSON.parse(messages[1].content).cells).toHaveLength(2);
+  }
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(await pending).toEqual([
+    { index: 0, error: 'PARSE_FAILED', reason: 'SERVICE_UNAVAILABLE' },
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('recovers a detailed week on the next fetch after 429', async () => {
+  vi.useFakeTimers();
+  const content = JSON.stringify({
+    index: 0,
+    start_date: null,
+    days: [
+      {
+        day_index: 1,
+        weekday: 1,
+        label_cell: [1, 1],
+        rest: false,
+        exercises: [
+          {
+            name: '卧推',
+            sets: 1,
+            reps: '5',
+            intensity_kind: null,
+            intensity_values: [],
+            weight_values: [],
+            note: '',
+            family_guess: null,
+            flags: [],
+          },
+        ],
+      },
+    ],
+  });
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 429 }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content } }] }));
+  const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+  const pending = parseWeeks(model, [
+    {
+      index: 0,
+      cells: [
+        [1, 1, '周二'],
+        [2, 1, '卧推 1×5'],
+      ],
+      header_cells: [],
+      detailed_failures: true,
+    },
+  ]);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(await pending).toMatchObject([
+    { days: [{ weekday: 1, label: { text: '周二' }, exercises: [{ name: '卧推' }] }] },
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('appends detailed exercise instructions only to detailed weeks and days', async () => {
+  const response = {
+    index: 0,
+    start_date: null,
+    days: [{ day_index: 1, weekday: null, rest: false, exercises: [] }],
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockImplementation(() =>
+      Promise.resolve(
+        Response.json({ choices: [{ message: { content: JSON.stringify(response) } }] }),
+      ),
+    );
+  const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+  const input: WeekInput = { index: 0, cells: [[1, 1, 'DAY1']], header_cells: [] };
+  await model.parseWeek(input);
+  await model.parseWeek({ ...input, partial_weekdays: true });
+  await model.parseWeek({ ...input, detailed_failures: true });
+  await model.parseWeek({ ...input, detailed_failures: true, single_day: true });
+  await model.parseWeek({ ...input, detailed_failures: true, correction_cells: [[1, 1]] });
+  await model.parseWeek({ ...input, single_day: true });
+  const [legacy, partial, detailed, day, correction, legacyDay] = fetch.mock.calls.map(
+    ([, init]) => {
+      const { messages } = JSON.parse(init?.body as string);
+      return messages[0].content as string;
+    },
+  );
+  const instructions = `以下几条优先于上文：
+只写了名字、没写组数也没写次数的训练内容行（如「髋部激活」「泡沫轴放松」），也要作为动作返回：sets=0，reps 为空串，不能丢掉。分组标题（如「热身」「主项」「辅助」单独一格）、表头和整句说明仍然不返回。
+组数没写、但写了次数、重量或强度时，sets=0，reps、weight_values、intensity_values 照填表里写的值，此时数组长度不受 sets 限制。
+重量或强度的个数和组数对不上时，按表里写的几个值照填，不补、不删、不清空，也不放进 unparsed。
+note 只放表里的原文，不写你的解释或判断（如「组数未写」「次数未写明」「无法逐组对应」）。`;
+  if (!partial || !detailed) throw new Error('missing week prompt');
+  expect(legacy).not.toContain('以下几条优先于上文');
+  expect(partial).not.toContain('以下几条优先于上文');
+  expect(detailed).toBe(partial + '\n' + instructions);
+  expect(day).toBe(detailed + '\n这次只给了一天，days 只返回一个。');
+  expect(legacyDay).toBe(partial + '\n这次只给了一天，days 只返回一个。');
+  expect(correction).toContain(detailed + '\n上一次输出');
 });
