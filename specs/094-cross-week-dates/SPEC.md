@@ -44,6 +44,7 @@ Ready · 2026-12-22 · T3 / P1。David 当天试过可交互稿后「定稿」�
    - 错误码沿用 093：403 `NOT_PLAN_STUDENT`（不是自己的计划）；409 `PLAN_NOT_ACTIVE`、`DAY_COMPLETED`、`WEEK_DATES_CHANGED`（`from_date` 与当前不符）、`DATE_NOT_ALLOWED`（`day_id` 不在这份计划、超出 `date_window`、撞日、破坏先后）、`STUDENT_WEEK_DATES_DISABLED`；400 校验错误。
    - 先后只检查至少有一方被这次改动的相邻两天，存量里别处的异常顺序不拦学员。撞日同理，只查改动后的日期。
    - 事务与加锁沿用 `lockPlanCalendarChange` / `lockPlanShiftContext`；日志沿用 `student_week_dates_adjusted`，`weekNumber` 换成涉及的周序列表。
+
 3. 旧接口 `PUT /plans/:id/weeks/:week_number/dates` 的行为、返回与错误码不变。它与新接口写的是同一批数据，互相能覆盖。
 
 ## 4. 老版本与存量
