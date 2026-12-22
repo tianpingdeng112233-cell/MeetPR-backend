@@ -53,5 +53,13 @@ export const PARTIAL_WEEK_PROMPT = `${weekPrompt(true)}
 每一天都要返回 label_cell，填这一周 cells 中日标签（如 DAY4 周末、周一、第3天）所在格子的 [行,列]，找不到日标签就填 null。只返回坐标，不要抄写标签。
 「周末」「机动」「待定」等没有指定具体某一天的写法，weekday 填 null，不要猜。同一周其他写明星期的天照常填，即使星期重复也要分天返回。`;
 
-export const DAY_PROMPT = `${PARTIAL_WEEK_PROMPT}
-这次只给了一天，days 只返回一个。`;
+export const DETAILED_WEEK_PROMPT = `${PARTIAL_WEEK_PROMPT}
+以下几条优先于上文：
+只写了名字、没写组数也没写次数的训练内容行（如「髋部激活」「泡沫轴放松」），也要作为动作返回：sets=0，reps 为空串，不能丢掉。分组标题（如「热身」「主项」「辅助」单独一格）、表头和整句说明仍然不返回。
+组数没写、但写了次数、重量或强度时，sets=0，reps、weight_values、intensity_values 照填表里写的值，此时数组长度不受 sets 限制。
+重量或强度的个数和组数对不上时，按表里写的几个值照填，不补、不删、不清空，也不放进 unparsed。
+note 只放表里的原文，不写你的解释或判断（如「组数未写」「次数未写明」「无法逐组对应」）。`;
+
+const singleDay = '这次只给了一天，days 只返回一个。';
+export const DAY_PROMPT = `${DETAILED_WEEK_PROMPT}\n${singleDay}`;
+export const LEGACY_DAY_PROMPT = `${PARTIAL_WEEK_PROMPT}\n${singleDay}`;

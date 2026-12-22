@@ -1089,3 +1089,765 @@ it('does not pair a diagonal ordinal and weekday', async () => {
     failure('DAYS_UNCLEAR'),
   ]);
 });
+
+const coachTable: WeekInput = {
+  index: 0,
+  detailed_failures: true,
+  header_cells: [
+    [1, 1, '动作'],
+    [1, 2, '组数'],
+    [1, 3, '次数'],
+    [1, 4, '重量'],
+    [1, 5, 'RPE'],
+    [1, 6, '备注'],
+  ],
+  cells: [
+    [2, 1, 'DAY1'],
+    [3, 1, '哈克深蹲'],
+    [3, 2, '4'],
+    [3, 3, '8'],
+    [3, 4, '100/105/110'],
+    [3, 5, '7'],
+    [4, 1, '臀桥'],
+    [4, 3, '12'],
+    [4, 4, '80'],
+    [4, 5, '7'],
+    [5, 1, '髋部激活'],
+  ],
+};
+function providerOutput() {
+  return reply([
+    {
+      ...fields,
+      name: '哈克深蹲',
+      sets: 4,
+      reps: '8',
+      intensity_kind: 'rpe',
+      intensity_values: ['7'],
+      weight_values: [],
+      unparsed: [{ field: 'weight', text: '100/105/110' }],
+      note: '重量 100/105/110 仅列 3 个值，按 4 组无法逐组对应',
+      source_cells: [
+        [3, 1],
+        [3, 2],
+        [3, 3],
+        [3, 4],
+        [3, 5],
+      ],
+    },
+    {
+      ...fields,
+      name: '臀桥',
+      sets: 0,
+      reps: '12',
+      note: '组数未写',
+      source_cells: [
+        [4, 1],
+        [4, 3],
+      ],
+    },
+  ]);
+}
+
+it.each([
+  {
+    reason: 'SETS_VALUES_MISMATCH',
+    detail: { track: 'weight', sets: 4, got: 3 },
+    parsed: { name: '哈克深蹲', weight_values: ['100', '105', '110'] },
+  },
+  {
+    reason: 'MISSING_SETS',
+    parsed: {
+      name: '臀桥',
+      sets: null,
+      reps: '12',
+      weight_values: ['80'],
+      intensity_kind: 'rpe',
+      intensity_values: ['7'],
+    },
+  },
+  {
+    reason: 'MISSING_SETS',
+    source_cells: [[5, 1]],
+    parsed: {
+      name: '髋部激活',
+      sets: null,
+      reps: null,
+      intensity_kind: null,
+      intensity_values: null,
+      weight_values: null,
+      flags: null,
+      note: null,
+      family_guess: null,
+    },
+  },
+])('recovers $parsed.name from provider output without a retry', async (expected) => {
+  const parse = vi.fn().mockResolvedValue(providerOutput());
+  const [result] = await read(parse, coachTable);
+  if (!result || 'error' in result) throw new Error('missing week');
+  expect(
+    result.unreadable.find((item) => item.parsed?.name === expected.parsed.name),
+  ).toMatchObject(expected);
+  expect(parse).toHaveBeenCalledTimes(1);
+});
+
+it('strips provider output explanations from an unreadable note', async () => {
+  const [result] = await read(vi.fn().mockResolvedValue(providerOutput()), coachTable);
+  if (!result || 'error' in result) throw new Error('missing week');
+  expect(result.unreadable.find((item) => item.parsed?.name === '臀桥')?.parsed?.note).toBe('');
+});
+
+it('leaves provider output unchanged in the legacy path', async () => {
+  const [result] = await read(vi.fn().mockResolvedValue(providerOutput()), {
+    ...coachTable,
+    detailed_failures: false,
+  });
+  expect(result).toMatchObject({
+    unreadable: [],
+    days: [
+      {
+        exercises: [
+          {
+            name: '哈克深蹲',
+            weight_values: [],
+            unparsed: [{ field: 'weight', text: '100/105/110' }],
+            note: '重量 100/105/110 仅列 3 个值，按 4 组无法逐组对应',
+          },
+          { name: '臀桥', note: '组数未写' },
+        ],
+      },
+    ],
+  });
+});
+
+it('restores complete unparsed lists on both tracks and keeps nonnumeric entries', async () => {
+  const cells: Cell[] = [
+    [1, 1, '深蹲'],
+    [1, 2, '4'],
+    [1, 3, '57.5/65、57.5*2'],
+    [1, 4, '7, 7.5，8/9'],
+  ];
+  const unparsed = [
+    { field: 'weight', text: '57.5/65、57.5*2' },
+    { field: 'intensity', text: '7, 7.5，8/9' },
+    { field: 'reps', text: '6/8' },
+    { field: 'weight', text: '100/未知' },
+  ];
+  const model = vi.fn().mockResolvedValue(
+    reply([
+      {
+        ...fields,
+        sets: 4,
+        intensity_kind: 'rpe',
+        unparsed,
+        source_cells: [
+          [1, 1],
+          [1, 2],
+          [1, 3],
+          [1, 4],
+        ],
+      },
+    ]),
+  );
+  expect(await read(model, { ...three, cells })).toMatchObject([
+    {
+      unreadable: [],
+      days: [
+        {
+          exercises: [
+            {
+              unparsed: unparsed.slice(2),
+              weight_values: ['57.5', '65', '57.5', '57.5'],
+              intensity_values: ['7', '7.5', '8', '9'],
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+});
+
+it.each([
+  ['6.5*2/7', ['6.5', '6.5', '7']],
+  ['7', ['7']],
+] as const)(
+  'checks recovered intensity against actual unparsed counts for %s',
+  async (text, values) => {
+    const model = vi.fn().mockResolvedValue(
+      reply([
+        {
+          ...fields,
+          sets: 4,
+          intensity_kind: 'rir',
+          unparsed: [{ field: 'intensity', text }],
+          source_cells: [[3, 1]],
+        },
+      ]),
+    );
+    expect(await read(model, three)).toMatchObject([
+      {
+        unreadable: [
+          {
+            reason: 'SETS_VALUES_MISMATCH',
+            detail: { track: 'intensity', sets: 4, got: values.length },
+            parsed: { intensity_values: values },
+          },
+        ],
+      },
+    ]);
+  },
+);
+
+it('leaves malformed unparsed lists and populated tracks untouched', async () => {
+  const unparsed = [
+    ...['100/', '60%top', '7//8', '1*0', '1*999999999999', '100*5/不明', '3.4.5'].map((text) => ({
+      field: 'weight',
+      text,
+    })),
+    { field: 'intensity', text: '9' },
+  ];
+  const model = vi.fn().mockResolvedValue(
+    reply([
+      {
+        ...fields,
+        intensity_kind: 'rpe',
+        intensity_values: ['8'],
+        unparsed,
+        source_cells: [[3, 1]],
+      },
+    ]),
+  );
+  expect(await read(model, three)).toMatchObject([
+    {
+      unreadable: [],
+      days: [
+        {
+          exercises: [
+            {
+              unparsed,
+              intensity_values: ['8'],
+              weight_values: [],
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+});
+
+it('filters only explanation segments absent from this source row, even for valid exercises', async () => {
+  const cells: Cell[] = [
+    [1, 1, '深蹲'],
+    [1, 6, '教练说无法完成则停'],
+    [2, 1, '卧推'],
+    [2, 6, '组数未写'],
+  ];
+  const model = vi.fn().mockResolvedValue(
+    reply([
+      {
+        ...fields,
+        source_cells: [[1, 1]],
+        note: '组数未写；无法完成则停;次数未写明·节奏 310\n仅 3 个值；仅列两组；不匹配；未展开；留空',
+      },
+      { ...fields, name: '卧推', source_cells: [[2, 1]], note: '组数未写·暂停 2s' },
+    ]),
+  );
+  const [week] = await read(model, { ...three, cells });
+  if (!week || 'error' in week) throw new Error('missing week');
+  const notes = week.days[0]?.exercises.map((exercise) => exercise.note);
+  expect(notes?.[0]?.split(/[；;·\n]/)).toEqual(['无法完成则停', '节奏 310']);
+  expect(notes?.[1]).toBe('组数未写·暂停 2s');
+});
+
+it.each(['重量', '重量(kg)', '预期重量', 'weight', 'Load'])(
+  'recovers missing sets from the closest inline %s and RIR columns during a day retry',
+  async (weight) => {
+    const cells: Cell[] = [
+      [1, 1, 'DAY1'],
+      [2, 1, '动作'],
+      [2, 4, '重量'],
+      [2, 5, 'RPE'],
+      [4, 1, '动作'],
+      [4, 4, 'RIR'],
+      [4, 5, weight],
+      [6, 1, '臀桥'],
+      [6, 3, '12'],
+      [6, 4, '2.5、2'],
+      [6, 5, '80*2'],
+      [9, 1, '动作'],
+      [9, 4, '重量'],
+      [9, 5, 'RPE'],
+    ];
+    const parse = vi.fn().mockResolvedValue(
+      reply([
+        {
+          ...fields,
+          name: '臀桥',
+          sets: 0,
+          reps: '12',
+          source_cells: [
+            [1, 1],
+            [6, 1],
+          ],
+        },
+      ]),
+    );
+    expect(await read(parse, { ...coachTable, cells, only_days: [1] })).toMatchObject([
+      {
+        unreadable: [
+          {
+            reason: 'MISSING_SETS',
+            parsed: {
+              name: '臀桥',
+              sets: null,
+              reps: '12',
+              weight_values: ['80', '80'],
+              intensity_kind: 'rir',
+              intensity_values: ['2.5', '2'],
+            },
+          },
+        ],
+      },
+    ]);
+  },
+);
+
+it('keeps written values for missing sets when only the other track needs a header', async () => {
+  const cells: Cell[] = [
+    [4, 1, '臀桥'],
+    [4, 3, '12'],
+    [4, 4, '80'],
+    [4, 5, '7'],
+  ];
+  const parse = vi
+    .fn()
+    .mockResolvedValue(
+      reply([
+        { ...fields, name: '臀桥', sets: 0, weight_values: ['65', '70'], source_cells: [[4, 1]] },
+      ]),
+    );
+  expect(await read(parse, { ...coachTable, cells })).toMatchObject([
+    {
+      unreadable: [
+        { parsed: { weight_values: ['65', '70'], intensity_kind: 'rpe', intensity_values: ['7'] } },
+      ],
+    },
+  ]);
+});
+
+it('leaves missing sets without guessed values for unknown headers and nonnumeric cells', async () => {
+  const parse = vi
+    .fn()
+    .mockResolvedValue(reply([{ ...fields, name: '臀桥', sets: 0, source_cells: [[4, 1]] }]));
+  const row: Cell[] = [
+    [4, 1, '臀桥'],
+    [4, 3, '12'],
+    [4, 4, '80'],
+    [4, 5, '7'],
+  ];
+  const inputs: WeekInput[] = [
+    { ...coachTable, cells: row, header_cells: [] },
+    { ...coachTable, cells: [[3, 1, '动作'], [3, 4, '实际重量'], [3, 5, '实际RPE'], ...row] },
+    {
+      ...coachTable,
+      cells: [
+        [4, 1, '臀桥'],
+        [4, 4, '80kg'],
+        [4, 5, '7-8'],
+      ],
+    },
+  ];
+  for (const input of inputs)
+    expect(await read(parse, input)).toMatchObject([
+      {
+        unreadable: [{ parsed: { weight_values: [], intensity_kind: null, intensity_values: [] } }],
+      },
+    ]);
+});
+
+it.each([false, true])(
+  'recovers omitted names only from the name column of their own day, dated=%s',
+  async (dated) => {
+    const cells: Cell[] = [
+      [1, 1, dated ? 'DAY1 周一' : 'DAY1'],
+      [2, 1, '深蹲'],
+      [2, 2, '4×5'],
+      [3, 1, '髋部激活'],
+      [4, 2, '其他列文字'],
+      [5, 1, dated ? 'DAY2 周三' : 'DAY2'],
+      [6, 1, '不是动作列'],
+      [7, 2, '泡沫轴放松'],
+      [8, 2, '卧推'],
+      [8, 3, '3×8'],
+      [9, 1, dated ? 'DAY3 周五' : 'DAY3'],
+      [10, 2, '没有其他动作'],
+    ];
+    const parse = vi.fn().mockResolvedValue({
+      index: 0,
+      start_date: null,
+      days: [
+        {
+          day_index: 1,
+          weekday: 0,
+          rest: false,
+          exercises: [
+            {
+              ...fields,
+              sets: 4,
+              source_cells: [
+                [2, 1],
+                [2, 2],
+              ],
+            },
+          ],
+        },
+        {
+          day_index: 2,
+          weekday: 2,
+          rest: false,
+          exercises: [
+            {
+              ...fields,
+              name: '卧推',
+              sets: 3,
+              reps: '8',
+              source_cells: [
+                [8, 2],
+                [8, 3],
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(await read(parse, { ...three, cells })).toMatchObject([
+      {
+        unreadable: [
+          {
+            reason: 'MISSING_SETS',
+            day_index: 1,
+            weekday: dated ? 0 : null,
+            source_cells: [[3, 1]],
+            parsed: { name: '髋部激活' },
+          },
+          {
+            reason: 'MISSING_SETS',
+            day_index: 2,
+            weekday: dated ? 2 : null,
+            source_cells: [[7, 2]],
+            parsed: { name: '泡沫轴放松' },
+          },
+        ],
+      },
+    ]);
+  },
+);
+
+it('excludes titles, instructions and referenced name-only rows on a day retry', async () => {
+  const ignored = [
+    '热身',
+    '激活',
+    '主项',
+    '辅助',
+    '辅助项',
+    '力量',
+    '放松',
+    '拉伸',
+    '有氧',
+    '备注',
+  ].flatMap((text) => [text, text + '：', text + ':']);
+  ignored.push(
+    '休息',
+    '动作',
+    '组数',
+    '次数',
+    '重量(kg)',
+    'RPE',
+    'WEEK 3',
+    '一二三四五六七八九十甲乙丙',
+    '提示。',
+    '提示，放松',
+    '提示；放松',
+    '提示,放松',
+    '提示;放松',
+    '4×8',
+    '3组×5',
+    '5',
+  );
+  const cells: Cell[] = [
+    [1, 1, 'DAY1'],
+    [2, 1, 'DAY2 周三'],
+    [3, 1, '深蹲'],
+    [4, 1, '臀桥'],
+    [5, 1, '髋部激活'],
+    [6, 1, '提示'],
+    [6, 2, '和其他内容'],
+    ...ignored.map((text, i): Cell => [i + 7, 1, text]),
+  ];
+  const parse = vi.fn().mockResolvedValue(
+    reply([
+      { ...fields, source_cells: [[3, 1]] },
+      { ...fields, name: '臀桥', sets: 0, source_cells: [[4, 1]] },
+    ]),
+  );
+  expect(await read(parse, { ...three, cells, only_days: [2] })).toMatchObject([
+    {
+      days: [{ day_index: 2, exercises: [{ name: '深蹲' }] }],
+      unreadable: [
+        { reason: 'MISSING_SETS', day_index: 2, source_cells: [[4, 1]], parsed: { name: '臀桥' } },
+        {
+          reason: 'MISSING_SETS',
+          day_index: 2,
+          weekday: 2,
+          source_cells: [[5, 1]],
+          parsed: { name: '髋部激活' },
+        },
+      ],
+    },
+  ]);
+  expect(parse).toHaveBeenCalledTimes(1);
+});
+
+it('leaves unnamed continuation sets on the preceding exercise and excludes titles before the day', async () => {
+  const cells: Cell[] = [
+    [1, 1, '标题'],
+    [2, 1, 'DAY1'],
+    [3, 1, '深蹲'],
+    [3, 2, '4×5'],
+    [4, 2, '2×8'],
+    [5, 1, '泡沫轴放松'],
+  ];
+  const parse = vi.fn().mockResolvedValue(
+    reply([
+      {
+        ...fields,
+        sets: 4,
+        source_cells: [
+          [3, 1],
+          [3, 2],
+        ],
+      },
+      { ...fields, sets: 2, reps: '8', source_cells: [[4, 2]] },
+    ]),
+  );
+  expect(await read(parse, { ...three, cells })).toMatchObject([
+    {
+      days: [
+        {
+          exercises: [
+            { name: '深蹲', sets: 4 },
+            { name: '深蹲', sets: 2 },
+          ],
+        },
+      ],
+      unreadable: [
+        { reason: 'MISSING_SETS', source_cells: [[5, 1]], parsed: { name: '泡沫轴放松' } },
+      ],
+    },
+  ]);
+});
+
+it('does not cross into another day when filling values on a horizontal sheet', async () => {
+  const cells: Cell[] = [
+    [1, 1, '周一'],
+    [1, 4, '周二'],
+    [2, 1, '动作'],
+    [2, 2, '重量'],
+    [2, 3, 'RPE'],
+    [2, 4, '动作'],
+    [2, 5, '重量'],
+    [2, 6, 'RPE'],
+    [3, 1, '深蹲'],
+    [3, 2, '100'],
+    [3, 3, '8'],
+    [3, 4, '臀桥'],
+    [3, 5, '60'],
+    [3, 6, '7'],
+  ];
+  const parse = vi
+    .fn()
+    .mockResolvedValue(reply([{ ...fields, name: '臀桥', sets: 0, source_cells: [[3, 4]] }]));
+  expect(await read(parse, { ...three, cells })).toMatchObject([
+    {
+      unreadable: [
+        {
+          reason: 'MISSING_SETS',
+          weekday: 1,
+          parsed: { weight_values: ['60'], intensity_values: ['7'] },
+        },
+      ],
+    },
+  ]);
+});
+
+it('uses the separate header when only the previous day has local column titles', async () => {
+  const cells: Cell[] = [
+    [1, 1, 'DAY1'],
+    [2, 1, '动作'],
+    [2, 4, 'RIR'],
+    [2, 5, '重量'],
+    [3, 1, '深蹲'],
+    [5, 1, 'DAY2'],
+    [6, 1, '臀桥'],
+    [6, 4, '60'],
+    [6, 5, '7'],
+  ];
+  const parse = vi
+    .fn()
+    .mockResolvedValue(reply([{ ...fields, name: '臀桥', sets: 0, source_cells: [[6, 1]] }]));
+  expect(await read(parse, { ...coachTable, cells })).toMatchObject([
+    {
+      unreadable: [
+        { parsed: { weight_values: ['60'], intensity_kind: 'rpe', intensity_values: ['7'] } },
+      ],
+    },
+  ]);
+});
+
+it('keeps extra titles and explicit headers out of omitted actions', async () => {
+  const cells: Cell[] = [
+    [1, 1, 'DAY1'],
+    [2, 1, '深蹲'],
+    [3, 1, '序号'],
+    [4, 1, '编号'],
+    [5, 1, 'No'],
+    [6, 1, '实际RPE'],
+    [7, 1, '实际重量'],
+    [8, 1, '请勿超重！'],
+    [9, 1, '提示：慢放'],
+    [10, 1, '专项栏位'],
+  ];
+  const parse = vi.fn().mockResolvedValue(reply([{ ...fields, source_cells: [[2, 1]] }]));
+  expect(await read(parse, { ...three, cells, header_cells: [[10, 1, '专项栏位']] })).toMatchObject(
+    [{ unreadable: [] }],
+  );
+});
+
+it('preserves the source spelling and whitespace of notes when no segment needs removing', async () => {
+  const note = '组数未写 · 暂停 2s';
+  const cells: Cell[] = [
+    [1, 1, '深蹲'],
+    [1, 6, '组数未写'],
+  ];
+  const parse = vi.fn().mockResolvedValue(reply([{ ...fields, note, source_cells: [[1, 1]] }]));
+  expect(await read(parse, { ...three, cells })).toMatchObject([
+    { days: [{ exercises: [{ note }] }] },
+  ]);
+});
+
+it('uses the cited name column for translated names', async () => {
+  const cells: Cell[] = [
+    [2, 1, '槓鈴深蹲'],
+    [2, 2, '4×5'],
+    [3, 1, '髋部激活'],
+  ];
+  const parse = vi.fn().mockResolvedValue(
+    reply([
+      {
+        ...fields,
+        name: '杠铃深蹲',
+        sets: 4,
+        source_cells: [
+          [2, 1],
+          [2, 2],
+        ],
+      },
+    ]),
+  );
+  expect(await read(parse, { ...three, cells })).toMatchObject([
+    {
+      unreadable: [
+        { reason: 'MISSING_SETS', source_cells: [[3, 1]], parsed: { name: '髋部激活' } },
+      ],
+    },
+  ]);
+});
+
+it('bounds repeat expansion across unparsed lists in one reply', async () => {
+  const text = '1'.repeat(30) + '*8000';
+  const unparsed = [{ field: 'weight', text }];
+  const model = vi.fn().mockResolvedValue(
+    reply([
+      { ...fields, sets: 8000, unparsed, source_cells: [[1, 1]] },
+      { ...fields, sets: 8000, unparsed, source_cells: [[2, 1]] },
+    ]),
+  );
+  const [week] = await read(model, {
+    ...three,
+    cells: [
+      [1, 1, '深蹲'],
+      [2, 1, '深蹲'],
+    ],
+  });
+  if (!week || 'error' in week) throw new Error('missing exercises');
+  const exercises = week.days[0]?.exercises;
+  expect(exercises?.map((exercise) => exercise.weight_values.length)).toEqual([8000, 0]);
+  expect(exercises?.[1]?.unparsed).toEqual(unparsed);
+});
+
+it.each([true, false])(
+  'uses same-row evidence for a shared name column, day cited=%s',
+  async (cited) => {
+    const cells: Cell[] = [
+      [1, 2, '周一'],
+      [1, 5, '周二'],
+      [2, 1, '动作'],
+      [2, 2, '次数'],
+      [2, 3, '重量'],
+      [2, 4, 'RPE'],
+      [2, 5, '次数'],
+      [2, 6, '重量'],
+      [2, 7, 'RPE'],
+      [3, 1, '卧推'],
+      [3, 2, '8'],
+      [3, 3, '100'],
+      [3, 4, '8'],
+      [3, 5, '12'],
+      [3, 6, '60'],
+      [3, 7, '7'],
+    ];
+    const parse = vi.fn().mockResolvedValue(
+      reply([
+        {
+          ...fields,
+          name: '卧推',
+          sets: 0,
+          reps: '12',
+          source_cells: cited
+            ? [
+                [3, 1],
+                [3, 5],
+              ]
+            : [[3, 1]],
+        },
+      ]),
+    );
+    expect(await read(parse, { ...three, cells })).toMatchObject([
+      {
+        unreadable: [
+          {
+            reason: 'MISSING_SETS',
+            parsed: {
+              weight_values: cited ? ['60'] : [],
+              intensity_kind: cited ? 'rpe' : null,
+              intensity_values: cited ? ['7'] : [],
+            },
+          },
+        ],
+      },
+    ]);
+  },
+);
+
+it('keeps surviving note segments and separators verbatim', async () => {
+  const parse = vi
+    .fn()
+    .mockResolvedValue(
+      reply([{ ...fields, note: '节奏 310 · 暂停 2s；组数未写', source_cells: [[3, 1]] }]),
+    );
+  expect(await read(parse, { ...three, cells: [[3, 1, '深蹲']] })).toMatchObject([
+    {
+      days: [{ exercises: [{ note: '节奏 310 · 暂停 2s' }] }],
+    },
+  ]);
+});

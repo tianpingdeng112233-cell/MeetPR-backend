@@ -6,6 +6,68 @@ import {
   type WeekResult,
   type WeekSkeleton,
 } from './model';
+import { MAX_INPUT_CHARS } from './input';
+
+// Treat the whole field as a list or leave it untouched. In particular,
+// never peel off a numeric prefix from an unrecognized prescription.
+export function numericList(text: string, budget: { remaining: number }): string[] | undefined {
+  const parts: { value: string; count: number }[] = [];
+  let remaining = budget.remaining;
+  for (const part of text.split(/[/、,，]/)) {
+    const match = /^(\d+(?:\.\d+)?)(?:\s*\*\s*(\d+))?$/.exec(part.trim());
+    const value = match?.[1];
+    if (!value) return;
+    const count = Number(match[2] ?? 1);
+    // Bound expansion before allocating from a provider or sheet-supplied count.
+    remaining -= count * value.length;
+    if (count < 1 || remaining < 0) return;
+    parts.push({ value, count });
+  }
+  budget.remaining = remaining;
+  return parts.flatMap(({ value, count }) => Array.from({ length: count }, () => value));
+}
+
+function recoverUnparsed(fields: Record<string, unknown>, budget: { remaining: number }) {
+  if (!Array.isArray(fields.unparsed)) return;
+  const recovered = { weight_values: [] as string[], intensity_values: [] as string[] };
+  fields.unparsed = fields.unparsed.filter((item: unknown) => {
+    if (!item || typeof item !== 'object' || !('field' in item) || !('text' in item)) return true;
+    if ((item.field !== 'weight' && item.field !== 'intensity') || typeof item.text !== 'string')
+      return true;
+    const track = item.field === 'weight' ? 'weight_values' : 'intensity_values';
+    const current = fields[track];
+    if (!Array.isArray(current) || current.length) return true;
+    const values = numericList(item.text, budget);
+    if (!values) return true;
+    for (const value of values) recovered[track].push(value);
+    return false;
+  });
+  for (const [track, values] of Object.entries(recovered)) {
+    if (values.length) fields[track] = values;
+  }
+}
+
+const explanation = /未写|仅列|仅\s*\d+\s*个|无法|不匹配|未展开|留空/;
+
+function cleanNote(note: string, refs: [number, number][], cells: Cell[]) {
+  if (!explanation.test(note)) return note;
+  const rows = new Set(refs.map(([row]) => row));
+  const sources = cells.filter(([row]) => rows.has(row));
+  const parts = note.split(/([；;·\n])/);
+  let result = '';
+  let removed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const part = parts[i]?.trim();
+    if (!part) continue;
+    if (explanation.test(part) && !sources.some(([, , text]) => text.includes(part))) {
+      removed = true;
+      continue;
+    }
+    if (result) result += parts[i - 1] ?? '';
+    result += parts[i] ?? '';
+  }
+  return removed ? result.trim() : note;
+}
 
 // Validate the fields independently, without the cross-field set count check.
 export function parsedFields(fields: Record<string, unknown>): ParsedExercise {
@@ -38,6 +100,7 @@ export function validateExercises(week: WeekSkeleton, cells: Cell[], detailed = 
     { r1: Infinity, c1: Infinity, r2: -Infinity, c2: -Infinity },
   );
   const unreadable: WeekResult['unreadable'] = [];
+  const expansion = { remaining: MAX_INPUT_CHARS };
   const days = week.days.map((day) => ({
     ...day,
     exercises: day.exercises.flatMap((raw) => {
@@ -81,6 +144,13 @@ export function validateExercises(week: WeekSkeleton, cells: Cell[], detailed = 
             normalized[field] = Array.from({ length: sets.data }, () => value.data);
           }
         }
+      }
+      if (detailed) {
+        // Lists recovered from unparsed must retain their actual length even
+        // when there is only one value, so recover after singleton expansion.
+        recoverUnparsed(normalized, expansion);
+        if (typeof normalized.note === 'string')
+          normalized.note = cleanNote(normalized.note, source_cells, cells);
       }
       const location = () => ({
         day_index: day.day_index,
@@ -136,7 +206,9 @@ export function validateExercises(week: WeekSkeleton, cells: Cell[], detailed = 
           issue.code === 'custom' &&
           (issue.path[0] === 'intensity_values' || issue.path[0] === 'weight_values'),
       );
-      const values = mismatch ? fields[String(mismatch.path[0])] : undefined;
+      const values = mismatch
+        ? (detailed ? normalized : fields)[String(mismatch.path[0])]
+        : undefined;
       if (invalidNumber) {
         const field = String(invalidNumber.path[0]);
         const entries = fields[field];

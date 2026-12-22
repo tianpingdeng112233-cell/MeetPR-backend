@@ -974,3 +974,44 @@ it('recovers a detailed week on the next fetch after 429', async () => {
   ]);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it('appends detailed exercise instructions only to detailed weeks and days', async () => {
+  const response = {
+    index: 0,
+    start_date: null,
+    days: [{ day_index: 1, weekday: null, rest: false, exercises: [] }],
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockImplementation(() =>
+      Promise.resolve(
+        Response.json({ choices: [{ message: { content: JSON.stringify(response) } }] }),
+      ),
+    );
+  const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+  const input: WeekInput = { index: 0, cells: [[1, 1, 'DAY1']], header_cells: [] };
+  await model.parseWeek(input);
+  await model.parseWeek({ ...input, partial_weekdays: true });
+  await model.parseWeek({ ...input, detailed_failures: true });
+  await model.parseWeek({ ...input, detailed_failures: true, single_day: true });
+  await model.parseWeek({ ...input, detailed_failures: true, correction_cells: [[1, 1]] });
+  await model.parseWeek({ ...input, single_day: true });
+  const [legacy, partial, detailed, day, correction, legacyDay] = fetch.mock.calls.map(
+    ([, init]) => {
+      const { messages } = JSON.parse(init?.body as string);
+      return messages[0].content as string;
+    },
+  );
+  const instructions = `以下几条优先于上文：
+只写了名字、没写组数也没写次数的训练内容行（如「髋部激活」「泡沫轴放松」），也要作为动作返回：sets=0，reps 为空串，不能丢掉。分组标题（如「热身」「主项」「辅助」单独一格）、表头和整句说明仍然不返回。
+组数没写、但写了次数、重量或强度时，sets=0，reps、weight_values、intensity_values 照填表里写的值，此时数组长度不受 sets 限制。
+重量或强度的个数和组数对不上时，按表里写的几个值照填，不补、不删、不清空，也不放进 unparsed。
+note 只放表里的原文，不写你的解释或判断（如「组数未写」「次数未写明」「无法逐组对应」）。`;
+  if (!partial || !detailed) throw new Error('missing week prompt');
+  expect(legacy).not.toContain('以下几条优先于上文');
+  expect(partial).not.toContain('以下几条优先于上文');
+  expect(detailed).toBe(partial + '\n' + instructions);
+  expect(day).toBe(detailed + '\n这次只给了一天，days 只返回一个。');
+  expect(legacyDay).toBe(partial + '\n这次只给了一天，days 只返回一个。');
+  expect(correction).toContain(detailed + '\n上一次输出');
+});

@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import { OutlineSchema, SourceCellSchema, type PlanImportModel, type UsageObserver } from './model';
-import { DAY_PROMPT, OUTLINE_PROMPT, PARTIAL_WEEK_PROMPT, WEEK_PROMPT } from './prompts';
+import {
+  DAY_PROMPT,
+  DETAILED_WEEK_PROMPT,
+  LEGACY_DAY_PROMPT,
+  OUTLINE_PROMPT,
+  PARTIAL_WEEK_PROMPT,
+  WEEK_PROMPT,
+} from './prompts';
 import { ModelTimeoutError, PlanImportModelError, runModelCall } from './retry';
 import { prepareCycleOutline } from './day-cycles';
 import { parseWeekSkeleton } from './week-skeleton';
@@ -160,10 +167,14 @@ export function createDeepSeekPlanImportModel(options: {
       ),
     parseWeek: (input, onUsage) => {
       const prompt = input.single_day
-        ? DAY_PROMPT
-        : input.detailed_failures || input.partial_weekdays
-          ? PARTIAL_WEEK_PROMPT
-          : WEEK_PROMPT;
+        ? input.detailed_failures
+          ? DAY_PROMPT
+          : LEGACY_DAY_PROMPT
+        : input.detailed_failures
+          ? DETAILED_WEEK_PROMPT
+          : input.partial_weekdays
+            ? PARTIAL_WEEK_PROMPT
+            : WEEK_PROMPT;
       return complete(
         'week',
         input.correction_cells

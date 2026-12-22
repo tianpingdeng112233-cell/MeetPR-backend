@@ -19,6 +19,7 @@ import { groundExercises, groundWeek } from './ground-week';
 import { normalizeDateCells } from './input';
 import { flagInferred } from './inferred';
 import { validateExercises } from './validate-exercises';
+import { recoverSourceRows } from './recover-exercises';
 import { parseWeekSkeleton, withDayLabels } from './week-skeleton';
 
 function resolveWeekdayConflicts(week: WeekResult): WeekResult {
@@ -138,10 +139,12 @@ async function readUnit(
   retry = true,
 ): Promise<WeekResult> {
   const parse = () => parseCandidate(model, input, onUsage, block);
+  const finish = (result: WeekResult) =>
+    input.detailed_failures ? recoverSourceRows(result, input) : result;
   const mode = block ? 'day' : input.detailed_failures ? 'week' : 'legacy';
   let best = retry ? await runModelCall(parse, mode) : await parse();
   const others = best.unreadable.filter(needsCorrection);
-  if (!others.length) return best;
+  if (!others.length) return finish(best);
   const correction_cells = [
     ...new Map(
       others.flatMap((item) => item.source_cells).map((ref) => [JSON.stringify(ref), ref]),
@@ -154,7 +157,7 @@ async function readUnit(
     // Keep a usable result even when its single corrective call fails.
   }
   if (input.detailed_failures) await rereadRows(model, input, best, onUsage);
-  return best;
+  return finish(best);
 }
 
 interface FailedWeek {

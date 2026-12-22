@@ -83,7 +83,7 @@ function alignedStarts(labels: Label[], cells: Cell[], axis: 0 | 1) {
   return starts.length <= 7 ? { axis, starts } : undefined;
 }
 
-function boundaries(input: WeekInput): { axis: 0 | 1; starts: Boundary[] } | undefined {
+export function boundaries(input: WeekInput): { axis: 0 | 1; starts: Boundary[] } | undefined {
   if (input.day_starts)
     return {
       axis: input.day_starts.axis === 'row' ? 0 : 1,
