@@ -11,6 +11,8 @@ export interface CalendarPlanDay {
 }
 
 export interface CalendarPlanDayShift {
+  // Rows from older writers may have no parent batch.
+  kind?: 'shift' | 'student_week' | null;
   id: string;
   seq: number;
   plan_day_id: string;
@@ -148,4 +150,62 @@ export function effectiveDateBeforeBatch(
   return previous === undefined
     ? plannedDate(plan.start_date, day.week_number, day.day_of_week)
     : normalizeDateOnly(previous.shifted_to_date);
+}
+
+export interface PlanDayDates<
+  T extends CalendarPlanDay = CalendarPlanDay,
+> extends EffectivePlanDay<T> {
+  coachDate: string;
+}
+
+export function planDayDates<T extends CalendarPlanDay>(
+  plan: CalendarPlan,
+  days: readonly T[],
+  shifts: readonly CalendarPlanDayShift[],
+): PlanDayDates<T>[] {
+  const effective = effectivePlanDays(plan, days, shifts);
+  const coachShifts = shifts.filter((row) => row.kind !== 'student_week');
+  const coach =
+    coachShifts.length === shifts.length ? effective : effectivePlanDays(plan, days, coachShifts);
+  return effective.map((item, index) => ({
+    ...item,
+    coachDate: coach[index]?.effectiveDate ?? item.effectiveDate,
+  }));
+}
+
+export function weekDateOptions(
+  training: readonly PlanDayDates[],
+  completed: ReadonlySet<string>,
+  allowedByOtherPlans: (date: string) => boolean,
+): { week_number: number; dates: string[] }[] {
+  const weeks = new Map<number, PlanDayDates[]>();
+  for (const item of training) {
+    const week = item.day.week_number;
+    const group = weeks.get(week) ?? [];
+    group.push(item);
+    weeks.set(week, group);
+  }
+  const ordered = [...weeks]
+    .sort(([a], [b]) => a - b)
+    .map(([week_number, days]) => ({
+      week_number,
+      days,
+      occupied: days.map((item) => item.effectiveDate).sort(),
+    }));
+  return ordered.flatMap(({ week_number, days, occupied }, index) => {
+    if (days.every((item) => completed.has(item.day.id))) return [];
+    const previous = ordered[index - 1]?.occupied.at(-1);
+    const next = ordered[index + 1]?.occupied[0];
+    const coach = days.map((item) => item.coachDate).sort();
+    const start = coach[0];
+    const last = coach.at(-1);
+    if (!start || !last) return [];
+    const dates = new Set(occupied);
+    for (let i = 1; ; i++) {
+      const date = plannedDate(start, 1, i);
+      if (date.startsWith('+') || (i > 7 && date > last) || (next && date >= next)) break;
+      if ((!previous || date > previous) && allowedByOtherPlans(date)) dates.add(date);
+    }
+    return [{ week_number, dates: [...dates].sort() }];
+  });
 }

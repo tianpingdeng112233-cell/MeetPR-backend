@@ -14,7 +14,10 @@ import {
   visibleToLegacyStudent,
 } from '../../domain/plan-handoff';
 import {
+  lockPlanShiftContext,
   lockPlanCalendarChange,
+  readCalendar,
+  availableWeekDates,
   assertPlanDates,
   planDatesErrorHandler,
 } from '../../handlers/plan-dates';
@@ -35,7 +38,7 @@ import type {
 import {
   effectiveDateBeforeBatch,
   effectivePlanDays,
-  latestShiftByDay,
+  planDayDates,
   latestShiftBatch,
   plannedDate as plannedDayDate,
   totalEffectivePlanShiftDays,
@@ -50,6 +53,13 @@ import { requireRole } from '../../middleware/auth';
 import { notifyPlanPublished } from '../../services/notifications';
 import { pushDisplayNameFields, tryEnqueuePushOutbox } from '../../services/push-outbox';
 import { draftAccess, insertDraft, trainingMaxWrite } from './drafts';
+import {
+  validateCoachEdit,
+  studentWeekDates,
+  completedDayIds as readCompletedDayIds,
+  resetStudentMoves,
+  deleteStudentMoves,
+} from './student-week-dates';
 import { planGroup, planGroups } from './groups';
 import { uuidEquals } from '../../utils/uuid';
 import {
@@ -130,13 +140,17 @@ interface PlansRouterDeps {
   logger: Logger;
   pushEnabled?: boolean;
   coachPlanShiftEnabled?: boolean;
+  studentWeekDatesEnabled?: boolean;
   restDaysEnabled?: boolean;
 }
 
 type DbExecutor = Kysely<Database> | Transaction<Database>;
 type PlanRow = Selectable<PlansTable>;
 type PlanDayRow = Selectable<PlanDaysTable>;
-type PlanDayShiftRow = Omit<Selectable<PlanDayShiftsTable>, 'seq'> & { seq: number };
+type PlanDayShiftRow = Omit<Selectable<PlanDayShiftsTable>, 'seq'> & {
+  seq: number;
+  kind?: PlanShiftBatchRow['kind'] | null;
+};
 type PlanShiftBatchRow = Selectable<PlanShiftBatchesTable>;
 type PlanSetRow = Selectable<PlanSetsTable>;
 type OwnedPlanWithPendingRevision = PlanRow & {
@@ -308,6 +322,7 @@ export async function getPlanWithChildren(
   includeRestDays = false,
   studentView = false,
   version = 1,
+  studentWeekDatesEnabled = false,
 ): Promise<PlanWithChildrenResponse> {
   const dayRows = await db
     .selectFrom('plan_days as pd')
@@ -397,19 +412,33 @@ export async function getPlanWithChildren(
     exercisesByDay.set(exercise.plan_day_id, exercises);
   }
 
-  const shiftsByDay = latestShiftByDay(shiftRows);
+  const dated = planDayDates(plan, dayRows, shiftRows);
+  const options =
+    studentWeekDatesEnabled && studentView && plan.status === 'published' && plan.coach_id != null
+      ? availableWeekDates(
+          await readCalendar(db, plan, 'student', { days: dayRows, shifts: shiftRows }),
+          dated,
+          new Set(
+            dayRows.filter((day) => day.completion_completed_at != null).map((day) => day.id),
+          ),
+        )
+      : undefined;
   const shiftSummary = shiftData.summaries.get(plan.id) ?? toPlanShiftSummary(plan, [], [], []);
 
   return {
     ...toPlan(plan),
     ...shiftSummary,
-    days: dayRows.map((day) => ({
+    ...(options && { week_date_options: options }),
+    days: dated.map(({ day, effectiveDate, coachDate }) => ({
+      coach_date: coachDate === effectiveDate ? null : coachDate,
       ...(includeRestDays ? { is_rest: day.is_rest } : {}),
       ...(!studentView && day.is_placeholder ? { is_placeholder: true } : {}),
       ...toPlanDay(
         day,
         exercisesByDay.get(day.id) ?? [],
-        shiftsByDay.get(day.id)?.shifted_to_date ?? null,
+        effectiveDate === plannedDayDate(plan.start_date, day.week_number, day.day_of_week)
+          ? null
+          : effectiveDate,
         day.completion_completed_at ?? null,
         day.completion_source ?? null,
         day.actual_completion_date,
@@ -449,6 +478,7 @@ async function planShiftSummaries(
       'pds.shifted_to_date as shifted_to_date',
       'pds.created_at as shift_created_at',
       'psb.id as metadata_id',
+      'psb.kind as kind',
       'psb.actor_role as actor_role',
       'psb.anchor_date as anchor_date',
       'psb.offset_days as offset_days',
@@ -470,10 +500,7 @@ async function planShiftSummaries(
       batchIds: Set<string>;
       days: Pick<PlanDayRow, 'id' | 'week_number' | 'day_of_week'>[];
       dayIds: Set<string>;
-      shifts: Pick<
-        PlanDayShiftRow,
-        'id' | 'seq' | 'plan_day_id' | 'student_id' | 'batch_id' | 'shifted_to_date' | 'created_at'
-      >[];
+      shifts: PlanDayShiftRow[];
     }
   >();
   for (const row of rows) {
@@ -511,6 +538,7 @@ async function planShiftSummaries(
     }
     planRows.shifts.push({
       id: row.shift_id,
+      kind: row.kind,
       seq: Number(row.shift_seq),
       plan_day_id: row.plan_day_id,
       student_id: row.student_id,
@@ -530,7 +558,7 @@ async function planShiftSummaries(
           toPlanShiftSummary(
             plan,
             planRows?.days ?? [],
-            planRows?.shifts ?? [],
+            planRows?.shifts.filter((row) => row.kind !== 'student_week') ?? [],
             planRows?.batches ?? [],
           ),
         ];
@@ -700,55 +728,6 @@ function addUtcDaysToDateOnly(value: string, days: number): string {
   const date = utcDate(value);
   date.setUTCDate(date.getUTCDate() + days);
   return utcDateOnly(date);
-}
-
-async function lockPlanShiftContext(
-  db: Transaction<Database>,
-  plan: PlanRow,
-): Promise<{
-  plan: PlanRow;
-  days: PlanDayRow[];
-  shifts: PlanDayShiftRow[];
-  timezone: string;
-}> {
-  // Calendar validation has already locked this plan after the student scope.
-  const days = await db
-    .selectFrom('plan_days')
-    .selectAll()
-    .where('plan_id', '=', plan.id)
-    .where('is_placeholder', '=', false)
-    .orderBy('week_number', 'asc')
-    .orderBy('day_of_week', 'asc')
-    .orderBy('sort_order', 'asc')
-    .orderBy('id', 'asc')
-    .forUpdate()
-    .execute();
-  const dayIds = days.map((day) => day.id);
-  const rawShifts =
-    dayIds.length === 0
-      ? []
-      : await db
-          .selectFrom('plan_day_shifts')
-          .select([
-            'id',
-            'seq',
-            'plan_day_id',
-            'student_id',
-            'batch_id',
-            'shifted_to_date',
-            'created_at',
-          ])
-          .where('plan_day_id', 'in', dayIds)
-          .orderBy('seq', 'asc')
-          .execute();
-  const shifts = rawShifts.map((shift) => ({ ...shift, seq: Number(shift.seq) }));
-  // Read timezone without locking users after plans (calendar writers lock the student first).
-  const student = await db
-    .selectFrom('users')
-    .select('timezone')
-    .where('id', '=', plan.trainee_id)
-    .executeTakeFirstOrThrow();
-  return { plan, days, shifts, timezone: student.timezone };
 }
 
 async function createWholePlanShift(
@@ -964,23 +943,15 @@ async function createCoachPlanShift(
     return { type: 'error', error: 'PLAN_NOT_ACTIVE' };
   }
 
-  const completedRows =
-    context.days.length === 0
-      ? []
-      : await db
-          .selectFrom('plan_day_completions')
-          .select('plan_day_id')
-          .where(
-            'plan_day_id',
-            'in',
-            context.days.map((day) => day.id),
-          )
-          .execute();
-  const completedDayIds = new Set(completedRows.map((row) => row.plan_day_id));
+  const completedDayIds = await readCompletedDayIds(
+    db,
+    context.days.map((day) => day.id),
+  );
+  const reset = resetStudentMoves(calendar.shifts, completedDayIds);
   const effectiveDays = effectivePlanDays(
     context.plan,
     context.days.filter((day) => !day.is_rest),
-    context.shifts,
+    calendar.shifts.filter((row) => row.kind !== 'student_week'),
   );
   const anchoredDays = effectiveDays.filter((item) => item.effectiveDate >= anchorDate);
   const candidates = anchoredDays.filter((item) => !completedDayIds.has(item.day.id));
@@ -999,7 +970,7 @@ async function createCoachPlanShift(
     context.plan,
     calendar.days,
     [
-      ...calendar.shifts,
+      ...reset.kept,
       ...shiftedDays.map((day) => ({
         id: randomUUID(),
         seq: nextSeq,
@@ -1011,6 +982,7 @@ async function createCoachPlanShift(
     ],
     true,
   );
+  await deleteStudentMoves(db, reset.removed);
   await db
     .insertInto('plan_shift_batches')
     .values({
@@ -1068,17 +1040,23 @@ async function undoLatestCoachPlanShift(
   if (context.plan.coach_id === null || !uuidEquals(context.plan.coach_id, coachId)) {
     return { type: 'error', error: 'PLAN_NOT_FOUND' };
   }
-  const latestBatchRows = latestShiftBatch(context.shifts);
+  const dayIds = new Set(context.days.map((day) => day.id));
+  const latestBatchRows = latestShiftBatch(
+    calendar.shifts.filter((row) => dayIds.has(row.plan_day_id) && row.kind !== 'student_week'),
+  );
   const latestBatch = latestBatchRows[0];
   if (latestBatch === undefined) {
     return { type: 'error', error: 'NO_ACTIVE_SHIFT' };
   }
+  const completed = await readCompletedDayIds(db, [...dayIds]);
+  const reset = resetStudentMoves(calendar.shifts, completed);
   assertPlanDates(
     calendar,
     context.plan,
     calendar.days,
-    calendar.shifts.filter((shift) => shift.batch_id !== latestBatch.batch_id),
+    reset.kept.filter((shift) => shift.batch_id !== latestBatch.batch_id),
   );
+  await deleteStudentMoves(db, reset.removed);
   if (context.days.length > 0) {
     await db
       .deleteFrom('plan_day_shifts')
@@ -1422,6 +1400,12 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
     });
   }
 
+  router.put(
+    '/:id/weeks/:week_number/dates',
+    requireRole('coached_student'),
+    studentWeekDates(deps),
+  );
+
   router.post(
     '/',
     requireRole('coach'),
@@ -1656,6 +1640,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         includeRestDays,
         user.role !== 'coach',
         targetsVersion(req),
+        user.role === 'coached_student' && deps.studentWeekDatesEnabled === true,
       );
       res.status(200).json(
         user.role === 'coach'
@@ -1738,13 +1723,6 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           }
         }
 
-        assertPlanDates(calendar, {
-          ...existing,
-          start_date: mergedStartDate,
-          end_date: mergedEndDate,
-          status: changes.status ?? existing.status,
-        });
-
         const patch: Record<string, unknown> = { updated_at: sql<Date>`now()` };
         if (changes.name !== undefined) patch.name = changes.name;
         if (changes.start_date !== undefined) patch.start_date = changes.start_date;
@@ -1759,6 +1737,16 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (changes.start_date !== undefined && anchor != null) {
           patch.anchor_weekday = isoWeekday(changes.start_date);
         }
+        await validateCoachEdit(trx, calendar, {
+          ...existing,
+          start_date: mergedStartDate,
+          end_date: mergedEndDate,
+          anchor_weekday:
+            changes.start_date !== undefined && anchor != null
+              ? isoWeekday(changes.start_date)
+              : anchor,
+          status: changes.status ?? existing.status,
+        });
         if (existing.status === 'paused' && changes.status === 'published') {
           patch.published_at = sql<Date>`now()`;
         }
@@ -2390,6 +2378,29 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const deleteDayIds = body.data.delete_day_ids.filter((id) => !refilledIds.has(id));
 
         const deletedIds = new Set(deleteDayIds);
+        // Keep the old calendar identity during validation. The replacement
+        // gets a new physical id below, after all checks have passed.
+        const dateSources = new Map<(typeof body.data.upsert_days)[number], string>();
+        const shiftedIds = new Set(calendar.shifts.map((row) => row.plan_day_id));
+        const replacedTraining = calendar.days.filter(
+          (day) =>
+            deletedIds.has(day.id) && !day.is_rest && !day.is_placeholder && shiftedIds.has(day.id),
+        );
+        for (const upsert of body.data.upsert_days) {
+          if (
+            refills.has(upsert) ||
+            upsert.is_rest ||
+            (allowEmptyDays && currentPlan.status === 'published' && !upsert.exercises.length)
+          )
+            continue;
+          const index = replacedTraining.findIndex(
+            (day) =>
+              day.week_number === upsert.week_number && day.day_of_week === upsert.day_of_week,
+          );
+          if (index < 0) continue;
+          const [source] = replacedTraining.splice(index, 1);
+          if (source && !upsert.reset_date) dateSources.set(upsert, source.id);
+        }
         const dayTypes = new Map(
           (body.data.day_types ?? []).map((day) => [day.day_id, day.is_rest]),
         );
@@ -2406,7 +2417,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           ...body.data.upsert_days
             .filter((day) => !refills.has(day))
             .map((day) => ({
-              id: randomUUID(),
+              id: dateSources.get(day) ?? randomUUID(),
               plan_id: plan.id,
               is_rest: day.is_rest ?? false,
               is_placeholder:
@@ -2426,14 +2437,20 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             return { type: 'invalid-date-order' } as const;
           }
         }
-        assertPlanDates(
+        await validateCoachEdit(
+          trx,
           calendar,
           {
             ...currentPlan,
+            anchor_weekday:
+              planPatch?.start_date !== undefined && currentPlan.anchor_weekday != null
+                ? isoWeekday(planPatch.start_date)
+                : currentPlan.anchor_weekday,
             start_date: planPatch?.start_date ?? currentPlan.start_date,
             end_date: planPatch?.end_date ?? currentPlan.end_date,
           },
           proposedDays,
+          body.data.upsert_days.some((day) => day.reset_date),
         );
 
         if (planPatch) {
@@ -2471,16 +2488,6 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             .execute();
         }
 
-        const deletedDays =
-          deleteDayIds.length === 0
-            ? []
-            : await trx
-                .deleteFrom('plan_days')
-                .where('plan_id', '=', plan.id)
-                .where('id', 'in', deleteDayIds)
-                .returning('id')
-                .execute();
-
         let exercisesCreated = 0;
         let setsCreated = 0;
         for (const day of body.data.upsert_days) {
@@ -2509,6 +2516,17 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
                 })
                 .returning('id')
                 .executeTakeFirstOrThrow();
+
+          // Reparent before the old day's cascading delete. Updating the FK
+          // in place preserves each batch's seq, including stacked shifts.
+          const sourceId = dateSources.get(day);
+          if (sourceId) {
+            await trx
+              .updateTable('plan_day_shifts')
+              .set({ plan_day_id: createdDay.id })
+              .where('plan_day_id', '=', sourceId)
+              .execute();
+          }
 
           for (const exercise of day.exercises) {
             const createdExercise = await trx
@@ -2548,6 +2566,16 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             }
           }
         }
+
+        const deletedDays =
+          deleteDayIds.length === 0
+            ? []
+            : await trx
+                .deleteFrom('plan_days')
+                .where('plan_id', '=', plan.id)
+                .where('id', 'in', deleteDayIds)
+                .returning('id')
+                .execute();
 
         if (hasTreeMutation && !planPatch) {
           currentPlan = await trx
@@ -2755,7 +2783,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
                 sort_order: body.data.sort_order ?? day.sort_order,
               },
         );
-        assertPlanDates(calendar, calendar.plan, proposedDays);
+        await validateCoachEdit(trx, calendar, calendar.plan, proposedDays);
         const day = await trx
           .updateTable('plan_days')
           .set(body.data)
@@ -2800,6 +2828,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const result = await deps.db.transaction().execute(async (trx) => {
         const planId = await planIdForDay(trx, params.data.dayId, user.id);
         if (!planId) return { type: 'not-found' } as const;
+        const calendar = await lockPlanCalendarChange(trx, planId, user.id);
+        if (!calendar) return { type: 'not-found' } as const;
 
         const locked = await lockPlanDayTree(trx, params.data.dayId);
         if (!locked) return { type: 'not-found' } as const;
@@ -2810,6 +2840,12 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         await assertEditableReferences(trx, req, planId, locked.exerciseIds);
         await assertEditableTargets(trx, req, locked.exerciseIds);
+        await deleteStudentMoves(
+          trx,
+          calendar.shifts.filter(
+            (row) => row.kind === 'student_week' && row.plan_day_id === locked.day.id,
+          ),
+        );
         await trx.deleteFrom('plan_days').where('id', '=', params.data.dayId).execute();
         return { type: 'deleted', planId } as const;
       });

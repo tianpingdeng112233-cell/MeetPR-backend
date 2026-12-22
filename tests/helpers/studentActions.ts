@@ -606,6 +606,7 @@ export async function makeContext(
   const mem = newDb();
   registerPgMemFunctions(mem);
   createSchema(mem);
+  mem.public.none(fs.readFileSync('db/migrations/0112-student-week-dates.sql', 'utf8'));
   // Fixtures use text status; exercise the remaining production 0082 schema verbatim.
   mem.public.none(
     fs

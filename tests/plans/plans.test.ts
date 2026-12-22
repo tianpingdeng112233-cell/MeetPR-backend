@@ -268,6 +268,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
   // real Postgres). Keep in sync with those migrations.
   mem.public.none(`
     CREATE TABLE plan_shift_batches (
+      kind TEXT NOT NULL DEFAULT 'shift',
       id UUID PRIMARY KEY,
       plan_id UUID NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
       actor_id UUID NOT NULL REFERENCES users(id),

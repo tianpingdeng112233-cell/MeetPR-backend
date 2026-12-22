@@ -33,6 +33,44 @@ const TimezoneBodySchema = z.object({ timezone: z.unknown() }).strict();
 export function meRouter(deps: MeRouterDeps): ExpressRouter {
   const router = Router();
 
+  router.get(
+    '/intros',
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const rows = await deps.db
+        .selectFrom('user_intro_views')
+        .select('intro_key')
+        .where('user_id', '=', req.user.id)
+        .orderBy('intro_key')
+        .execute();
+      res.json({ seen: rows.map((row) => row.intro_key) });
+    }),
+  );
+
+  router.put(
+    '/intros/:key',
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const params = z.object({ key: z.literal('student_week_dates') }).safeParse(req.params);
+      if (!params.success) {
+        res.status(400).json(validationEnvelope(params.error));
+        return;
+      }
+      await deps.db
+        .insertInto('user_intro_views')
+        .values({ user_id: req.user.id, intro_key: params.data.key })
+        .onConflict((oc) => oc.columns(['user_id', 'intro_key']).doNothing())
+        .execute();
+      res.status(204).end();
+    }),
+  );
+
   router.patch(
     '/timezone',
     route(async (req, res) => {

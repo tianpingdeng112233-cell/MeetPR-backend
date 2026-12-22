@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 async function context(afterQuery?: (query: string) => Promise<void>) {
   const ctx = await makeContext(undefined, {
-    config: { COACH_PLAN_SHIFT_ENABLED: true },
+    config: { COACH_PLAN_SHIFT_ENABLED: true, STUDENT_WEEK_DATES_ENABLED: true },
     ...(afterQuery && { afterQuery }),
   });
   contexts.push(ctx);
@@ -584,4 +584,25 @@ it('uses the specified RPE or upper bound alongside bodyweight and weight ranges
       expect.objectContaining({ type: 'rpe_over', target_rpe: '8.0', actual_rpe: '9.0' }),
     );
   }
+});
+
+it('uses a student week move for both behind alerts and the roster', async () => {
+  const ctx = await context();
+  const { planId, dayId } = await createPublishedPlan(ctx);
+  await ctx.db
+    .updateTable('plans')
+    .set({ start_date: '2026-10-20', end_date: '2026-10-26' })
+    .where('id', '=', planId)
+    .execute();
+  expect((await get(ctx)).body.training[0].items).toMatchObject([
+    { type: 'behind', recommended_date: '2026-10-20' },
+  ]);
+  const moved = await request(ctx.app)
+    .put(`/plans/${planId}/weeks/1/dates`)
+    .set(auth(ctx.traineeToken))
+    .send({ days: [{ day_id: dayId, from_date: '2026-10-20', to_date: '2026-10-22' }] });
+  expect(moved.status).toBe(200);
+  expect((await get(ctx)).body.training).toEqual([]);
+  const roster = await request(ctx.app).get('/coach/students').set(auth(ctx.coachToken));
+  expect(roster.body.students[0].today.state).toBe('scheduled');
 });
