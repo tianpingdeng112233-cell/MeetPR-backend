@@ -1,7 +1,13 @@
 import type { ErrorRequestHandler } from 'express';
-import type { Selectable, Transaction } from 'kysely';
+import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { Database, PlansTable, PlanDaysTable } from '../db/types';
-import { effectivePlanDays, plannedDate, type CalendarPlanDayShift } from '../domain/plan-calendar';
+import {
+  effectivePlanDays,
+  plannedDate,
+  weekDateOptions,
+  type PlanDayDates,
+  type CalendarPlanDayShift,
+} from '../domain/plan-calendar';
 import { normalizeDateOnly, utcDate } from '../utils/date';
 
 type Plan = Selectable<PlansTable>;
@@ -16,11 +22,52 @@ interface CalendarRange extends Range {
   occupiedStart: string;
   occupiedEnd: string;
 }
-interface CalendarChange {
+export interface CalendarChange {
   plan: Plan;
   days: Day[];
   shifts: CalendarPlanDayShift[];
   siblings: CalendarRange[];
+}
+
+export async function lockPlanShiftContext(db: Transaction<Database>, plan: Plan) {
+  // Calendar validation has already locked this plan after the student scope.
+  const days = await db
+    .selectFrom('plan_days')
+    .selectAll()
+    .where('plan_id', '=', plan.id)
+    .where('is_placeholder', '=', false)
+    .orderBy('week_number', 'asc')
+    .orderBy('day_of_week', 'asc')
+    .orderBy('sort_order', 'asc')
+    .orderBy('id', 'asc')
+    .forUpdate()
+    .execute();
+  const dayIds = days.map((day) => day.id);
+  const rawShifts =
+    dayIds.length === 0
+      ? []
+      : await db
+          .selectFrom('plan_day_shifts')
+          .select([
+            'id',
+            'seq',
+            'plan_day_id',
+            'student_id',
+            'batch_id',
+            'shifted_to_date',
+            'created_at',
+          ])
+          .where('plan_day_id', 'in', dayIds)
+          .orderBy('seq', 'asc')
+          .execute();
+  const shifts = rawShifts.map((shift) => ({ ...shift, seq: Number(shift.seq) }));
+  // Read timezone without locking users after plans (calendar writers lock the student first).
+  const student = await db
+    .selectFrom('users')
+    .select('timezone')
+    .where('id', '=', plan.trainee_id)
+    .executeTakeFirstOrThrow();
+  return { plan, days, shifts, timezone: student.timezone };
 }
 
 class PlanEndOutOfRange extends Error {}
@@ -59,10 +106,35 @@ function range(
   };
 }
 
-function overlap(a: CalendarRange, b: CalendarRange) {
+type Occupied = Pick<CalendarRange, 'occupiedStart' | 'occupiedEnd'>;
+
+function overlap(a: Occupied, b: Occupied) {
   const start = a.occupiedStart > b.occupiedStart ? a.occupiedStart : b.occupiedStart;
   const end = a.occupiedEnd < b.occupiedEnd ? a.occupiedEnd : b.occupiedEnd;
   return start <= end ? { start, end } : null;
+}
+
+function addsOverlap(before: Occupied | null, after: Occupied, other: Occupied) {
+  const next = overlap(after, other);
+  if (!next) return false;
+  const previous = before && overlap(before, other);
+  return !previous || next.start < previous.start || next.end > previous.end;
+}
+
+export function availableWeekDates(
+  calendar: CalendarChange,
+  days: readonly PlanDayDates[],
+  completed: ReadonlySet<string>,
+) {
+  const before = range(calendar.plan, calendar.days, calendar.shifts);
+  return weekDateOptions(days, completed, (date) => {
+    // Adding one date can only extend the occupied interval at either edge.
+    const after = {
+      occupiedStart: date < before.occupiedStart ? date : before.occupiedStart,
+      occupiedEnd: date > before.occupiedEnd ? date : before.occupiedEnd,
+    };
+    return !calendar.siblings.some((other) => addsOverlap(before, after, other));
+  });
 }
 
 /** Lock the shared student before plan/day locks. NO KEY UPDATE permits FK checks by set-log writers. */
@@ -70,6 +142,7 @@ export async function lockPlanCalendarChange(
   db: Transaction<Database>,
   planId: string,
   coachId: string,
+  scope: 'coach' | 'student' = 'coach',
 ): Promise<CalendarChange | null> {
   const owner = await db
     .selectFrom('plans')
@@ -92,31 +165,44 @@ export async function lockPlanCalendarChange(
     .forUpdate()
     .executeTakeFirst();
   if (!plan) return null;
+  return readCalendar(db, plan, scope);
+}
+
+export async function readCalendar(
+  db: Kysely<Database>,
+  plan: Plan,
+  scope: 'coach' | 'student',
+  current?: Pick<CalendarChange, 'days' | 'shifts'>,
+): Promise<CalendarChange> {
   const siblings = await db
     .selectFrom('plans')
     .selectAll()
     .where('trainee_id', '=', plan.trainee_id)
-    .where('coach_id', '=', coachId)
+    .$if(scope === 'coach', (q) => q.where('coach_id', '=', plan.coach_id))
     .where('status', '=', 'published')
-    .where('id', '!=', planId)
+    .where('id', '!=', plan.id)
     .execute();
-  const ids = [plan.id, ...siblings.map((item) => item.id)];
+  if (current && !siblings.length) return { plan, ...current, siblings: [] };
+  const ids = siblings.map((item) => item.id);
+  if (!current) ids.push(plan.id);
   const { daysByPlan, shiftsByPlan } = await calendarRows(db, ids);
   return {
     plan,
-    days: daysByPlan.get(plan.id) ?? [],
-    shifts: shiftsByPlan.get(plan.id) ?? [],
+    days: current?.days ?? daysByPlan.get(plan.id) ?? [],
+    shifts: current?.shifts ?? shiftsByPlan.get(plan.id) ?? [],
     siblings: siblings.map((item) =>
       range(item, daysByPlan.get(item.id) ?? [], shiftsByPlan.get(item.id) ?? []),
     ),
   };
 }
 
-async function calendarRows(db: Transaction<Database>, ids: string[]) {
+async function calendarRows(db: Kysely<Database>, ids: string[]) {
   const days = await db.selectFrom('plan_days').selectAll().where('plan_id', 'in', ids).execute();
   const shifts = await db
     .selectFrom('plan_day_shifts as s')
     .innerJoin('plan_days as d', 'd.id', 's.plan_day_id')
+    .leftJoin('plan_shift_batches as b', 'b.id', 's.batch_id')
+    .select('b.kind')
     .selectAll('s')
     .select('d.plan_id')
     .where('d.plan_id', 'in', ids)
@@ -188,12 +274,9 @@ export function assertPlanDates(
   const before = range(change.plan, change.days, change.shifts);
   const after = range(plan, days, shifts);
   const conflicts = change.siblings
-    .filter((other) => {
-      const next = overlap(after, other);
-      if (!next) return false;
-      const previous = change.plan.status === 'published' ? overlap(before, other) : null;
-      return !previous || next.start < previous.start || next.end > previous.end;
-    })
+    .filter((other) =>
+      addsOverlap(change.plan.status === 'published' ? before : null, after, other),
+    )
     .sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id.localeCompare(b.id));
   if (!conflicts.length) return;
   const required = shifting

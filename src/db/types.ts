@@ -400,7 +400,14 @@ export interface PlanDayCompletionsTable {
   completed_at: TimestampColumn;
 }
 
+export interface UserIntroViewsTable {
+  user_id: string;
+  intro_key: string;
+  seen_at: TimestampColumn;
+}
+
 export interface PlanShiftBatchesTable {
+  kind: Generated<'shift' | 'student_week'>;
   id: string;
   plan_id: string;
   actor_id: NullableColumn<string>;
@@ -1175,6 +1182,7 @@ export interface Database {
   plan_pending_revisions: PlanPendingRevisionsTable;
   plan_days: PlanDaysTable;
   plan_day_completions: PlanDayCompletionsTable;
+  user_intro_views: UserIntroViewsTable;
   plan_shift_batches: PlanShiftBatchesTable;
   plan_day_shifts: PlanDayShiftsTable;
   plan_exercises: PlanExercisesTable;

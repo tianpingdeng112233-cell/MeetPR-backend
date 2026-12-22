@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   effectiveDateBeforeBatch,
+  planDayDates,
+  weekDateOptions,
   effectivePlanDays,
   latestShiftBatch,
   plannedDate,
@@ -95,4 +97,56 @@ describe('plan calendar', () => {
       '2026-07-24',
     );
   });
+});
+
+it('keeps the coach date underneath a move and lets the next shift replace it', () => {
+  const shift = (seq: number, kind: 'shift' | 'student_week', date: string) => ({
+    id: String(seq),
+    batch_id: String(seq),
+    plan_day_id: day.id,
+    created_at: new Date(),
+    seq,
+    kind,
+    shifted_to_date: date,
+  });
+  const first = shift(1, 'shift', '2026-07-27');
+  const move = shift(2, 'student_week', '2026-07-24');
+  const last = shift(3, 'shift', '2026-07-25');
+  const plan = { start_date: '2026-07-15' };
+  expect(planDayDates(plan, [day], [move, first])).toEqual([
+    { day, effectiveDate: '2026-07-24', coachDate: '2026-07-27' },
+  ]);
+  expect(planDayDates(plan, [day], [last, first, move])).toEqual([
+    { day, effectiveDate: '2026-07-25', coachDate: '2026-07-25' },
+  ]);
+});
+
+it('pads from coach dates, respects effective neighbours, keeps occupied dates and omits completed weeks', () => {
+  const slot = (id: string, week_number: number, coachDate: string, effectiveDate = coachDate) => ({
+    day: { id, week_number, day_of_week: 1 },
+    coachDate,
+    effectiveDate,
+  });
+  const days = [
+    slot('a', 1, '2026-05-01', '2026-05-03'),
+    slot('b', 2, '2026-05-02', '2026-05-04'),
+    slot('c', 2, '2026-05-05'),
+    slot('d', 3, '2026-05-10', '2026-05-08'),
+  ];
+  expect(weekDateOptions(days, new Set(['a', 'c', 'd']), (date) => date !== '2026-05-05')).toEqual([
+    { week_number: 2, dates: ['2026-05-04', '2026-05-05', '2026-05-06', '2026-05-07'] },
+  ]);
+  expect(weekDateOptions(days.slice(1, 3), new Set(), (date) => date !== '2026-05-07')).toEqual([
+    {
+      week_number: 2,
+      dates: ['2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05', '2026-05-06', '2026-05-08'],
+    },
+  ]);
+  expect(
+    weekDateOptions(
+      [slot('a', 1, '2026-05-01'), slot('e', 1, '2026-05-10')],
+      new Set(),
+      () => true,
+    )[0]?.dates,
+  ).toHaveLength(10);
 });
