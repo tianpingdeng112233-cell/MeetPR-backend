@@ -5,6 +5,7 @@ import {
   API_PLAN_SOURCES,
   INTENSITY_MODES,
   LOAD_MODES,
+  LIFT_FAMILIES,
   PCT_ANCHORS,
   PATCHABLE_PLAN_STATUSES,
   PLAN_KINDS,
@@ -14,6 +15,7 @@ import { isIsoCalendarDate, utcDate, utcDateOnly } from '../../utils/date';
 import {
   intensityState,
   parseDropHint,
+  referencesSelf,
   stripDropHint,
   usesLegacyIntensityShape,
   usesNewIntensityShape,
@@ -27,6 +29,7 @@ const CalendarDateSchema = DateSchema.refine(
   'Date must be a valid calendar date',
 );
 const UuidSchema = z.string().uuid();
+const RowKeySchema = UuidSchema.transform((id) => id.toLowerCase());
 const NameSchema = z.string().trim().min(1).max(120);
 // Relaxed from {1, 4} to any 1..52 weeks for imported multi-week plans (spec 043
 // §G). The DB CHECK (migration 0020) and SMALLINT column mirror this range.
@@ -227,6 +230,7 @@ export const CreatePlanDayBodySchema = z.object({
 export const PatchPlanDayBodySchema = CreatePlanDayBodySchema.partial();
 
 const PlanExerciseSchema = z.object({
+  row_key: RowKeySchema.optional(),
   exercise_id: UuidSchema,
   is_main_lift: z.boolean(),
   sort_order: SortOrderSchema,
@@ -246,7 +250,9 @@ export const CreatePlanExerciseBodySchema = PlanExerciseSchema.extend({
   is_main_lift: z.boolean().optional(),
 });
 
-export const PatchPlanExerciseBodySchema = CreatePlanExerciseBodySchema.partial();
+export const PatchPlanExerciseBodySchema = CreatePlanExerciseBodySchema.partial().extend({
+  row_key: z.never().optional(),
+});
 
 interface SetBodyValidationShape {
   target_reps?: number | undefined;
@@ -324,6 +330,9 @@ const PlanSetBodySchema = z.object({
   target_value: TargetValueSchema.optional(),
   load_mode: z.enum(LOAD_MODES).nullable().optional(),
   pct_anchor: z.enum(PCT_ANCHORS).nullable().optional(),
+  ref_row_key: RowKeySchema.nullable().optional(),
+  ref_set_number: z.number().int().min(1).max(2147483647).nullable().optional(),
+  pct_lift: z.enum(LIFT_FAMILIES).nullable().optional(),
   top_set_drop_kg: TargetValueSchema.nullable().optional(),
   target_pct: TargetValueSchema.nullable().optional(),
   target_rpe: TargetValueSchema.nullable().optional(),
@@ -417,6 +426,10 @@ const MAX_SETS_PER_EXERCISE = 30;
 
 const templateSet = PlanSetBodySchema.pick({
   set_number: true,
+  ref_row_key: true,
+  ref_set_number: true,
+  pct_lift: true,
+  pct_anchor: true,
   target_reps: true,
   target_reps_max: true,
   set_type: true,
@@ -425,7 +438,6 @@ const templateSet = PlanSetBodySchema.pick({
 })
   .extend({
     load_mode: z.enum(['pct', 'rpe', 'free_weight', 'bodyweight']).nullable(),
-    pct_anchor: z.literal('top_set').optional(),
     top_set_drop_kg: TargetValueSchema.optional(),
   })
   .strict()
@@ -433,13 +445,23 @@ const templateSet = PlanSetBodySchema.pick({
     validateSetCommon(set, ctx);
     if (set.load_mode != null) {
       addIntensityIssues(validateIntensityState(intensityState(set)), ctx);
-    } else if (set.pct_anchor != null || set.top_set_drop_kg != null) {
+    } else if (
+      set.pct_anchor != null ||
+      set.top_set_drop_kg != null ||
+      set.ref_row_key != null ||
+      set.ref_set_number != null ||
+      set.pct_lift != null
+    ) {
       ctx.addIssue({ code: 'custom', message: 'A top-set reference requires a load mode' });
     }
+    // Keep 088's whitelist for templates without an explicit lift override.
+    if (set.pct_anchor != null && set.pct_anchor !== 'top_set' && set.pct_lift == null)
+      ctx.addIssue({ code: 'custom', message: 'A template RM anchor requires a lift' });
     const allowsDropRpe = set.load_mode === 'free_weight' && set.top_set_drop_kg != null;
     if (
       set.load_mode !== 'pct' &&
       set.load_mode !== 'rpe' &&
+      !(set.load_mode === 'bodyweight' && (set.ref_row_key != null || set.pct_lift != null)) &&
       (set.target_pct != null || (set.target_rpe != null && !allowsDropRpe))
     ) {
       ctx.addIssue({ code: 'custom', message: 'Unsupported target for this template set' });
@@ -486,7 +508,24 @@ export const PlanTemplateBodySchema = z
       .trim()
       .min(1)
       .refine((name) => Array.from(name).length <= 60),
-    content: z.object({ weeks: z.array(templateWeek).min(1).max(52) }).strict(),
+    content: z
+      .object({ weeks: z.array(templateWeek).min(1).max(52) })
+      .strict()
+      .refine(({ weeks }) => {
+        const exercises = weeks.flatMap((week) => week.days.flatMap((day) => day.exercises));
+        const keys = exercises.flatMap((row) => (row.row_key ? [row.row_key] : []));
+        const unique = new Set(keys);
+        return (
+          unique.size === keys.length &&
+          exercises.every((row) =>
+            row.sets.every(
+              (set) =>
+                set.ref_row_key == null ||
+                (unique.has(set.ref_row_key) && !referencesSelf(row.row_key, set)),
+            ),
+          )
+        );
+      }, 'Template references must identify a different set on a unique row in this template'),
   })
   .strict();
 
@@ -497,7 +536,10 @@ export type PlanTemplateContent = z.infer<typeof PlanTemplateBodySchema>['conten
 
 const BatchExerciseSchema = CreatePlanExerciseBodySchema.extend({
   sets: z.array(CreatePlanSetBodySchema).max(MAX_SETS_PER_EXERCISE),
-});
+}).refine(
+  (exercise) => !exercise.sets.some((set) => referencesSelf(exercise.row_key, set)),
+  'A set cannot reference itself',
+);
 
 const BatchDaySchema = z.object({
   is_rest: z.boolean().optional(),

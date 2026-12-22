@@ -64,8 +64,10 @@ import { mainLiftFlags } from '../exercises/main-lift';
 import { route, validationEnvelope } from '../http';
 import {
   assertEditableTargets,
+  assertEditableReferences,
   lockEditableRevision,
   supportsTargets,
+  targetsVersion,
   targetsErrorHandler,
 } from './target-compatibility';
 import { isPurePlanExtension, withPlanEndDate } from './plan-extension';
@@ -98,6 +100,7 @@ import {
   intensityWrite,
   legacyIntensityPatch,
   mergedIntensityState,
+  referencesSelf,
   normalizeLegacyBodyweightSets,
   stripDropHint,
   usesLegacyIntensityShape,
@@ -110,6 +113,7 @@ import {
   type PlanExerciseResponse,
   type PlanShiftSummaryResponse,
   type PlanSetResponse,
+  type StudentReference,
   type PlanWithChildrenResponse,
   toImportedHistory,
   toPlan,
@@ -225,12 +229,85 @@ function parsedJson(value: unknown): unknown {
   return typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
 }
 
+async function studentReferences(
+  db: Kysely<Database>,
+  studentId: string,
+  version: number,
+  days: PlanDayRow[],
+  exercises: Selectable<PlanExercisesTable>[],
+  sets: PlanSetRow[],
+) {
+  const result = new Map<string, StudentReference>();
+  if (!sets.some((set) => set.ref_row_key != null)) return result;
+  const byId = new Map(exercises.map((exercise) => [exercise.id, exercise]));
+  // Sets are ordered by set_number. Logs use the zero-based position within
+  // each exercise, even when numbers have gaps.
+  const nextIndex = new Map<string, number>();
+  const targets = new Map<string, { exercise: Selectable<PlanExercisesTable>; index: number }>();
+  for (const set of sets) {
+    const exercise = byId.get(set.plan_exercise_id);
+    if (!exercise) continue;
+    const index = nextIndex.get(exercise.id) ?? 0;
+    targets.set(slotKey(exercise.row_key, set.set_number), { exercise, index });
+    nextIndex.set(exercise.id, index + 1);
+  }
+  const resolved = sets.flatMap((set) => {
+    if (set.ref_row_key == null || set.ref_set_number == null) return [];
+    const target = targets.get(slotKey(set.ref_row_key, set.ref_set_number));
+    if (!target) return [];
+    const sameDay = target.exercise.plan_day_id === byId.get(set.plan_exercise_id)?.plan_day_id;
+    return [{ set, ...target, sameDay }];
+  });
+  if (!resolved.length) return result;
+  if (version < 3) {
+    const rows = await db
+      .selectFrom('exercises')
+      .select(['id', 'name'])
+      .where('id', 'in', [...new Set(resolved.map((entry) => entry.exercise.exercise_id))])
+      .execute();
+    const names = new Map(rows.map((row) => [row.id, row.name]));
+    const byDay = new Map(days.map((day) => [day.id, day]));
+    for (const { set, exercise, sameDay } of resolved) {
+      const day = byDay.get(exercise.plan_day_id);
+      const name = names.get(exercise.exercise_id);
+      if (!day || !name) continue;
+      const prefix = sameDay
+        ? ''
+        : `W${String(day.week_number)} 周${'一二三四五六日'.charAt(day.day_of_week - 1)} `;
+      result.set(set.id, { label: `${prefix}${name} 第 ${String(set.ref_set_number)} 组` });
+    }
+    return result;
+  }
+  const crossDay = resolved.filter((entry) => !entry.sameDay);
+  if (!crossDay.length) return result;
+  const logs = await db
+    .selectFrom('set_logs')
+    .select(['plan_exercise_id', 'set_index', 'weight_kg'])
+    .where('student_id', '=', studentId)
+    .where('plan_exercise_id', 'in', [...new Set(crossDay.map((entry) => entry.exercise.id))])
+    .where('completed', '=', true)
+    .where('failed', '=', false)
+    .where('weight_kg', '>', '0')
+    .where('reps', '>=', 1)
+    .execute();
+  const weights = new Map(
+    logs.flatMap((log) =>
+      log.plan_exercise_id
+        ? [[slotKey(log.plan_exercise_id, log.set_index), log.weight_kg] as const]
+        : [],
+    ),
+  );
+  for (const { set, exercise, index } of crossDay)
+    result.set(set.id, { actualKg: weights.get(slotKey(exercise.id, index)) ?? null });
+  return result;
+}
+
 export async function getPlanWithChildren(
   db: Kysely<Database>,
   plan: PlanRow,
   includeRestDays = false,
   studentView = false,
-  targetsV2 = false,
+  version = 1,
 ): Promise<PlanWithChildrenResponse> {
   const dayRows = await db
     .selectFrom('plan_days as pd')
@@ -293,10 +370,13 @@ export async function getPlanWithChildren(
         : [],
     ),
   );
+  const references = studentView
+    ? await studentReferences(db, plan.trainee_id, version, dayRows, exerciseRows, setRows)
+    : undefined;
   const setsByExercise = new Map<string, PlanSetResponse[]>();
   for (const set of setRows) {
     const sets = setsByExercise.get(set.plan_exercise_id) ?? [];
-    const response = toPlanSet(set, targetsV2, studentView);
+    const response = toPlanSet(set, version, studentView, references?.get(set.id));
     const filledBy = origins.get(slotKey(set.plan_exercise_id, sets.length));
     if (filledBy) response.filled_by = filledBy;
     sets.push(response);
@@ -311,6 +391,7 @@ export async function getPlanWithChildren(
         exercise,
         setsByExercise.get(exercise.id) ?? [],
         loggedExerciseIds.has(exercise.id),
+        version,
       ),
     );
     exercisesByDay.set(exercise.plan_day_id, exercises);
@@ -1167,10 +1248,32 @@ async function planHistoryLocked(
   return (await planExercisesWithLogs(db, exerciseIds)).size > 0;
 }
 
+// All writers supplying keys hold the plan lock. Check the resulting tree,
+// excluding only rows that this transaction replaces.
+async function duplicateRowKey(
+  trx: Transaction<Database>,
+  planId: string,
+  incoming: (string | undefined)[],
+  replaced: string[] = [],
+) {
+  const keys = incoming.filter((key) => key !== undefined);
+  if (!keys.length) return false;
+  if (new Set(keys).size !== keys.length) return true;
+  const existing = await trx
+    .selectFrom('plan_exercises as pe')
+    .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
+    .select('pe.id')
+    .where('pd.plan_id', '=', planId)
+    .where('pe.row_key', 'in', keys)
+    .$if(replaced.length > 0, (q) => q.where('pe.id', 'not in', replaced))
+    .executeTakeFirst();
+  return existing !== undefined;
+}
+
 async function lockPlanExercise(db: Transaction<Database>, exerciseId: string) {
   return db
     .selectFrom('plan_exercises')
-    .select('exercise_id')
+    .select(['exercise_id', 'row_key'])
     .where('id', '=', exerciseId)
     .forUpdate()
     .executeTakeFirst();
@@ -1552,7 +1655,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         plan,
         includeRestDays,
         user.role !== 'coach',
-        supportsTargets(req),
+        targetsVersion(req),
       );
       res.status(200).json(
         user.role === 'coach'
@@ -1735,10 +1838,12 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (plan.status !== 'draft') {
           return { type: 'tree-immutable', status: plan.status } as const;
         }
-        if (await planHistoryLocked(trx, plan.id)) {
+        await lockEditableRevision(trx, req, plan.id, true);
+        const exerciseIds = await lockPlanDescendants(trx, plan.id);
+        if (await planHistoryLocked(trx, plan.id, exerciseIds)) {
           return { type: 'history-immutable' } as const;
         }
-
+        await assertEditableReferences(trx, req, plan.id, exerciseIds);
         await trx.deleteFrom('plans').where('id', '=', plan.id).execute();
         return { type: 'deleted' } as const;
       });
@@ -2256,7 +2361,13 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'day-history-immutable', dayIds: immutableDayIds } as const;
         }
 
+        await assertEditableReferences(trx, req, plan.id, replacedExerciseIds);
         await assertEditableTargets(trx, req, replacedExerciseIds);
+        const keys = body.data.upsert_days.flatMap((day) =>
+          day.exercises.map((exercise) => exercise.row_key),
+        );
+        if (await duplicateRowKey(trx, plan.id, keys, replacedExerciseIds))
+          return { type: 'duplicate-key' } as const;
 
         // Filling a retained placeholder keeps its row, so the calendar identity and any
         // shift stay attached. Clients express the fill as delete + upsert of the same slot.
@@ -2404,6 +2515,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               .insertInto('plan_exercises')
               .values({
                 plan_day_id: createdDay.id,
+                ...(exercise.row_key && { row_key: exercise.row_key }),
                 exercise_id: exercise.exercise_id,
                 is_main_lift: flags.get(exercise.exercise_id) === true,
                 sort_order: exercise.sort_order,
@@ -2456,6 +2568,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         } as const;
       });
 
+      if (result.type === 'duplicate-key') {
+        res.status(422).json(validationIssue(['row_key'], 'Duplicate row_key in plan'));
+        return;
+      }
       if (result.type === 'exercise-hidden') {
         res.status(400).json({
           error: 'EXERCISE_NOT_FOUND_OR_HIDDEN',
@@ -2527,7 +2643,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           result.plan,
           includesRestDays || req.query.include_rest_days === 'true',
           false,
-          supportsTargets(req),
+          targetsVersion(req),
         )),
         ...(includesRestDays || req.query.include_rest_days === 'true'
           ? {
@@ -2692,6 +2808,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'history-immutable', exerciseIds: loggedExerciseIds } as const;
         }
 
+        await assertEditableReferences(trx, req, planId, locked.exerciseIds);
         await assertEditableTargets(trx, req, locked.exerciseIds);
         await trx.deleteFrom('plan_days').where('id', '=', params.data.dayId).execute();
         return { type: 'deleted', planId } as const;
@@ -3002,7 +3119,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
       if (!body.success) {
-        res.status(400).json(validationEnvelope(body.error));
+        res
+          .status(body.error.issues.some((issue) => issue.path[0] === 'row_key') ? 422 : 400)
+          .json(validationEnvelope(body.error));
         return;
       }
 
@@ -3017,10 +3136,21 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const flags = await lockVisibleMainLiftFlags(trx, [id], user.id);
         const isMainLift = flags.get(id);
         if (isMainLift === undefined) return null;
+        if (body.data.row_key) {
+          await trx
+            .selectFrom('plans')
+            .select('id')
+            .where('id', '=', planId)
+            .forUpdate()
+            .executeTakeFirstOrThrow();
+          if (await duplicateRowKey(trx, planId, [body.data.row_key]))
+            return 'duplicate-key' as const;
+        }
         return trx
           .insertInto('plan_exercises')
           .values({
             plan_day_id: params.data.dayId,
+            ...(body.data.row_key && { row_key: body.data.row_key }),
             exercise_id: id,
             is_main_lift: isMainLift,
             sort_order: body.data.sort_order,
@@ -3030,6 +3160,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .returningAll()
           .executeTakeFirstOrThrow();
       });
+      if (planExercise === 'duplicate-key') {
+        res.status(422).json(validationIssue(['row_key'], 'Duplicate row_key in plan'));
+        return;
+      }
       if (!planExercise) {
         res.status(400).json({ error: 'EXERCISE_NOT_FOUND_OR_HIDDEN' });
         return;
@@ -3039,7 +3173,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         { planId, action: 'exercise', op: 'create', resourceId: planExercise.id },
         'plan_tree_mutated',
       );
-      res.status(201).json(toPlanExercise(planExercise));
+      res.status(201).json(toPlanExercise(planExercise, [], false, targetsVersion(req)));
     }),
   );
 
@@ -3059,7 +3193,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
       if (!body.success) {
-        res.status(400).json(validationEnvelope(body.error));
+        res
+          .status(body.error.issues.some((issue) => issue.path[0] === 'row_key') ? 422 : 400)
+          .json(validationEnvelope(body.error));
         return;
       }
 
@@ -3076,6 +3212,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'history-immutable' } as const;
         }
 
+        await assertEditableReferences(trx, req, planId, [params.data.exerciseId]);
         const id = replacement ?? current.exercise_id;
         const flags = replacementFlags ?? (await mainLiftFlags(trx, [id]));
         const isMainLift = flags.get(id);
@@ -3117,7 +3254,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         },
         'plan_tree_mutated',
       );
-      res.status(200).json(toPlanExercise(result.planExercise));
+      res.status(200).json(toPlanExercise(result.planExercise, [], false, targetsVersion(req)));
     }),
   );
 
@@ -3146,6 +3283,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'history-immutable' } as const;
         }
 
+        await assertEditableReferences(trx, req, planId, [params.data.exerciseId]);
         await assertEditableTargets(trx, req, [params.data.exerciseId]);
         await trx.deleteFrom('plan_exercises').where('id', '=', params.data.exerciseId).execute();
         return { type: 'deleted', planId } as const;
@@ -3197,13 +3335,16 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const result = await deps.db.transaction().execute(async (trx) => {
         const planId = await planIdForExercise(trx, params.data.exerciseId, user.id);
         if (!planId) return { type: 'not-found' } as const;
-        if (!(await lockPlanExercise(trx, params.data.exerciseId))) {
+        const exercise = await lockPlanExercise(trx, params.data.exerciseId);
+        if (!exercise) {
           return { type: 'not-found' } as const;
         }
         if (await planExerciseHasLogs(trx, params.data.exerciseId)) {
           return { type: 'history-immutable' } as const;
         }
 
+        await assertEditableReferences(trx, req, planId, [params.data.exerciseId]);
+        if (referencesSelf(exercise.row_key, body.data)) return { type: 'self-reference' } as const;
         const set = await trx
           .insertInto('plan_sets')
           .values({
@@ -3228,6 +3369,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return { type: 'created', planId, set: saved } as const;
       });
 
+      if (result.type === 'self-reference') {
+        res.status(422).json(validationIssue(['ref_set_number'], 'A set cannot reference itself'));
+        return;
+      }
       if (result.type === 'not-found') {
         res.status(404).json({ error: 'PLAN_EXERCISE_NOT_FOUND' });
         return;
@@ -3241,7 +3386,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         { planId: result.planId, action: 'set', op: 'create', resourceId: result.set.id },
         'plan_tree_mutated',
       );
-      res.status(201).json(toPlanSet(result.set, supportsTargets(req)));
+      res.status(201).json(toPlanSet(result.set, targetsVersion(req)));
     }),
   );
 
@@ -3275,7 +3420,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .select('plan_exercise_id')
           .where('id', '=', params.data.setId)
           .executeTakeFirst();
-        if (!parent || !(await lockPlanExercise(trx, parent.plan_exercise_id))) {
+        const exercise = parent && (await lockPlanExercise(trx, parent.plan_exercise_id));
+        if (!parent || !exercise) {
           return { type: 'not-found' } as const;
         }
         // Merge against the latest committed values after acquiring the parent lock.
@@ -3293,6 +3439,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           } as const;
         }
 
+        await assertEditableReferences(trx, req, planId, [existing.plan_exercise_id]);
         const patch: Updateable<PlanSetsTable> = {};
         if (body.data.set_number !== undefined) patch.set_number = body.data.set_number;
         if (body.data.target_reps !== undefined) patch.target_reps = body.data.target_reps;
@@ -3350,6 +3497,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         ) {
           await assertEditableTargets(trx, req, [existing.plan_exercise_id]);
         }
+        if (referencesSelf(exercise.row_key, { ...existing, ...patch }))
+          return { type: 'self-reference' } as const;
         const validation = mergedSetValidation(existing, patch);
         if (validation) return { type: 'validation', validation } as const;
 
@@ -3376,6 +3525,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return { type: 'updated', planId, set: saved } as const;
       });
 
+      if (result.type === 'self-reference') {
+        res.status(422).json(validationIssue(['ref_set_number'], 'A set cannot reference itself'));
+        return;
+      }
       if (result.type === 'not-found') {
         res.status(404).json({ error: 'PLAN_SET_NOT_FOUND' });
         return;
@@ -3393,7 +3546,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         { planId: result.planId, action: 'set', op: 'update', resourceId: result.set.id },
         'plan_tree_mutated',
       );
-      res.status(200).json(toPlanSet(result.set, supportsTargets(req)));
+      res.status(200).json(toPlanSet(result.set, targetsVersion(req)));
     }),
   );
 
@@ -3429,6 +3582,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'history-immutable', exerciseId: set.plan_exercise_id } as const;
         }
 
+        await assertEditableReferences(trx, req, planId, [set.plan_exercise_id]);
         await assertEditableTargets(trx, req, [set.plan_exercise_id]);
         await trx.deleteFrom('plan_sets').where('id', '=', params.data.setId).execute();
         return { type: 'deleted', planId } as const;

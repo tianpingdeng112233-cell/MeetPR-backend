@@ -402,10 +402,15 @@ export async function listAdminExerciseUsage(db: Kysely<Database>, locale?: Pref
   };
 }
 
-export async function getAdminPlan(db: Kysely<Database>, planId: string, locale?: PreferredLocale) {
+export async function getAdminPlan(
+  db: Kysely<Database>,
+  planId: string,
+  locale?: PreferredLocale,
+  version = 1,
+) {
   const plan = await db.selectFrom('plans').selectAll().where('id', '=', planId).executeTakeFirst();
   if (!plan) return null;
-  const detail = await getPlanWithChildren(db, plan);
+  const detail = await getPlanWithChildren(db, plan, false, false, version);
 
   // The admin cannot resolve coach-private catalog entries via /exercises, so
   // the read-only detail carries display-ready exercise names.

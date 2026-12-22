@@ -596,6 +596,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
 export async function makeContext(
   logger = pino({ level: 'silent' }),
   extras: {
+    beforeReferenceMigration?: boolean;
     oss?: OssService;
     hub?: RealtimeHub;
     afterQuery?: (sql: string, rowCount: number) => Promise<void>;
@@ -624,6 +625,8 @@ export async function makeContext(
   mem.public.none(fs.readFileSync('db/migrations/0093-report-unbind-suspend.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0100-meet-results.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
+  if (!extras.beforeReferenceMigration)
+    mem.public.none(fs.readFileSync('db/migrations/0111-reference-set.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {

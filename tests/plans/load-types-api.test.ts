@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { supertestApp as request } from '../helpers/supertest';
 import { describe, expect, it } from 'vitest';
 
+import type { PlanWithChildrenResponse } from '../../src/routes/plans/serialization';
 import type { TestContext } from '../helpers/studentActions';
 import { auth, createPublishedPlan, ids, makeContext } from '../helpers/studentActions';
 
@@ -1719,4 +1720,572 @@ describe('spec 088 top-set drops', () => {
     ]);
     expect(after.body).toStrictEqual(before.body);
   });
+});
+
+const v3 = { 'X-MeetPR-Targets': '3' };
+const rowKey = 'abcdeabc-1000-4000-8000-000000000001';
+const otherKey = 'abcdeabc-1000-4000-8000-000000000002';
+const row = { exercise_id: ids.exercise, sort_order: 1, row_key: rowKey };
+const top = { ...baseSet(1), load_mode: 'rpe', target_rpe: 8 };
+const dayWith = (week_number: number, ...exercises: object[]) => ({
+  week_number,
+  day_of_week: 1,
+  sort_order: 0,
+  exercises,
+});
+async function referencePlan() {
+  const { ctx, plan } = await makePlanContext();
+
+  const url = '/plans/' + plan.planId;
+  const coach = { ...auth(ctx.coachToken), ...v3 };
+  const batch = (
+    upsert_days: object[],
+    delete_day_ids: string[] = [],
+    headers: Record<string, string> = v3,
+  ) =>
+    request(ctx.app)
+      .post(url + '/days/batch')
+      .set(auth(ctx.coachToken))
+      .set(headers)
+      .send({ upsert_days, delete_day_ids });
+  const read = (version = '3', token = ctx.traineeToken) =>
+    request(ctx.app)
+      .get(url)
+      .set(auth(token))
+      .set(version ? { 'X-MeetPR-Targets': version } : {});
+  return { ctx, plan, url, coach, batch, read };
+}
+
+it('091 creates stable plan-local keys and checks the final batch tree before deleting rows', async () => {
+  const { ctx, plan, coach, batch, read } = await referencePlan();
+  const create = (day: string, data: object) =>
+    request(ctx.app)
+      .post('/plans/days/' + day + '/exercises')
+      .set(coach)
+      .send(data);
+  const added = await create(plan.dayId, row).expect(201);
+  expect(added.body.row_key).toBe(rowKey);
+  await create(plan.dayId, { ...row, row_key: rowKey.toUpperCase() }).expect(422);
+  await request(ctx.app)
+    .patch('/plans/exercises/' + responseId(added))
+    .set(coach)
+    .send({ row_key: otherKey })
+    .expect(422);
+
+  const exercise = { ...row, sets: [top] };
+  await batch([dayWith(2, exercise)]).expect(422);
+  await batch([dayWith(2, exercise), dayWith(3, exercise)], [plan.dayId]).expect(422);
+  expect((await read()).body.days[0].exercises[1].id).toBe(added.body.id);
+  const saved = await batch(
+    [dayWith(1, exercise, { exercise_id: ids.exercise, sort_order: 2, sets: [top] })],
+    [plan.dayId],
+  ).expect(200);
+  expect(saved.body.days[0].exercises[0]).toMatchObject({ row_key: rowKey });
+  expect(saved.body.days[0].exercises[1].row_key).toMatch(/^[a-f0-9-]{36}$/);
+  expect((await read('4')).body.days[0].exercises[0].row_key).toBe(rowKey);
+  for (const version of ['2', '', '3x', '3.1'])
+    expect((await read(version)).body.days[0].exercises[0]).not.toHaveProperty('row_key');
+  const another = await createPublishedPlan(ctx);
+  await create(another.dayId, row).expect(201);
+});
+
+const ref = { ref_row_key: rowKey, ref_set_number: 1 };
+const percent = { ...baseSet(2), load_mode: 'pct', pct_anchor: 'top_set', target_pct: 92, ...ref };
+const dropRef = { ...baseSet(3), load_mode: 'free_weight', top_set_drop_kg: 10, ...ref };
+it('091 writes references and lift overrides on create, patch and batch, clearing obsolete anchors', async () => {
+  const { ctx, plan, coach, batch, read } = await referencePlan();
+  const create = (data: object) => createSet(ctx, plan.planExerciseId, data).set(v3);
+  const created = await create(percent).expect(201);
+  expect(created.body).toMatchObject({ ...ref, pct_lift: null });
+  const patch = (data: object) =>
+    request(ctx.app)
+      .patch('/plans/sets/' + responseId(created))
+      .set(coach)
+      .send(data);
+  expect(
+    (await patch({ pct_anchor: 'e1rm', pct_lift: 'deadlift' }).expect(200)).body,
+  ).toMatchObject({ ref_row_key: null, ref_set_number: null, pct_lift: 'deadlift' });
+  expect((await patch({ pct_anchor: 'top_set', ...ref }).expect(200)).body).toMatchObject({
+    ...ref,
+    pct_lift: null,
+  });
+  expect(
+    (await patch({ load_mode: 'free_weight', top_set_drop_kg: 10 }).expect(200)).body,
+  ).toMatchObject({ ...ref, top_set_drop_kg: '10.0', pct_anchor: null });
+  expect((await patch({ top_set_drop_kg: null }).expect(200)).body).toMatchObject({
+    ref_row_key: null,
+    ref_set_number: null,
+  });
+  const lift = { ...baseSet(4), load_mode: 'pct', target_pct: 75, pct_lift: 'bench' };
+  expect((await create(lift).expect(201)).body.pct_lift).toBe('bench');
+  await batch([
+    dayWith(2, {
+      ...row,
+      row_key: otherKey,
+      sets: [
+        percent,
+        dropRef,
+        lift,
+        { ...percent, set_number: 5, target_pct: null, target_weight: 80 },
+      ],
+    }),
+  ]).expect(200);
+  expect((await read()).body.days[1].exercises[0].sets).toMatchObject([
+    { ...ref, target_pct: '92.0' },
+    { ...ref, coach_note: null, top_set_drop_kg: '10.0' },
+    { pct_lift: 'bench' },
+    { ...ref, target_pct: null },
+  ]);
+});
+
+it('091 rejects invalid pairs, anchors, lift overrides and self references on all writes', async () => {
+  const { ctx, plan, coach, batch, read } = await referencePlan();
+  const id = await firstSetId(ctx, plan.planExerciseId);
+  const key = (await read()).body.days[0].exercises[0].row_key as string;
+  for (const bad of [
+    { ...percent, ref_row_key: null },
+    { ...percent, ref_set_number: null },
+    { ...percent, ref_set_number: 0 },
+    { ...percent, ref_set_number: 1.5 },
+    { ...percent, ref_row_key: 'bad' },
+    { ...top, ...ref },
+    { ...percent, pct_anchor: 'one_rm' },
+    { ...percent, pct_anchor: 'e1rm' },
+    { ...top, pct_lift: 'bench' },
+    { ...percent, pct_lift: 'bench' },
+    { ...percent, ref_row_key: null, ref_set_number: null, pct_lift: 'bench' },
+    { ...top, pct_lift: 'other' },
+    { ...percent, ref_row_key: key.toUpperCase(), ref_set_number: 2 },
+  ]) {
+    const create = await createSet(ctx, plan.planExerciseId, bad).set(v3);
+    const patch = await request(ctx.app)
+      .patch('/plans/sets/' + id)
+      .set(coach)
+      .send(bad);
+    const replace = await batch([dayWith(1, { ...row, row_key: key, sets: [bad] })], [plan.dayId]);
+    expect([create.status, patch.status, replace.status], JSON.stringify(bad)).toEqual([
+      422, 422, 422,
+    ]);
+  }
+  const valid = await createSet(ctx, plan.planExerciseId, { ...percent, ref_row_key: key })
+    .set(v3)
+    .expect(201);
+  await request(ctx.app)
+    .patch('/plans/sets/' + responseId(valid))
+    .set(coach)
+    .send({ set_number: 1 })
+    .expect(422);
+});
+
+it('091 resolves only the selected cross-day slot after rebuild, including filled logs', async () => {
+  const { ctx, plan, batch, read } = await referencePlan();
+  const target = dayWith(1, {
+    ...row,
+    sets: [{ ...top, set_number: 7 }, top, { ...percent, ref_set_number: 1 }],
+  });
+  const source = dayWith(2, {
+    ...row,
+    row_key: otherKey,
+    sets: [
+      { ...percent, ref_set_number: 7 },
+      { ...dropRef, ref_set_number: 7 },
+    ],
+  });
+  const saved = await batch([target, source], [plan.dayId]).expect(200);
+  const old = saved.body.days[0];
+  const rebuilt = await batch([target], [old.id]).expect(200);
+  const id = rebuilt.body.days[0].exercises[0].id as string;
+  expect(id).not.toBe(old.exercises[0].id);
+  const check = async (kg: string | null) => {
+    const result = await read().expect(200);
+    expect(result.body.days[0].exercises[0].sets[1].ref_actual_kg).toBeNull();
+    expect(result.body.days[1].exercises[0].sets).toMatchObject([
+      { ref_actual_kg: kg },
+      { ref_actual_kg: kg },
+    ]);
+  };
+  await check(null);
+  const log = {
+    student_id: ids.trainee,
+    plan_exercise_id: id,
+    exercise_id: ids.exercise,
+    weight_kg: '170.50',
+    reps: 3,
+    completed: true,
+    failed: false,
+    logged_date: '2026-05-01',
+  };
+  await ctx.db
+    .insertInto('set_logs')
+    .values([
+      { ...log, set_index: 0, weight_kg: '210.00' },
+      { ...log, set_index: 2 },
+    ])
+    .execute();
+  await check('170.50');
+  for (const patch of [
+    { failed: true },
+    { completed: false },
+    { weight_kg: '0' },
+    { reps: 0 },
+    { weight_kg: null },
+    { assumed: true, filled_by: 'hold' as const },
+  ]) {
+    await ctx.db
+      .updateTable('set_logs')
+      .set({ ...log, ...patch })
+      .where('set_index', '=', 2)
+      .execute();
+    await check('assumed' in patch ? '170.50' : null);
+  }
+  expect((await read('3', ctx.coachToken)).body.days[1].exercises[0].sets[0]).not.toHaveProperty(
+    'ref_actual_kg',
+  );
+});
+
+it('091 projects legacy student hints without miscalculating percentages or changing coach weights', async () => {
+  const { ctx, plan, batch, read } = await referencePlan();
+  const source = {
+    ...row,
+    row_key: otherKey,
+    sets: [
+      { ...percent, coach_note: '慢下放' },
+      dropRef,
+      { ...percent, set_number: 4, target_weight: 140 },
+      { ...percent, set_number: 5, load_mode: 'weight_range', weight_low: 130, weight_high: 145 },
+      { ...percent, set_number: 6, load_mode: 'bodyweight' },
+      { ...percent, set_number: 7, ref_set_number: 99 },
+      { ...dropRef, set_number: 8, ref_set_number: 99 },
+    ],
+  };
+  await batch(
+    [dayWith(1, { ...row, sets: [top, percent, dropRef] }), dayWith(2, source)],
+    [plan.dayId],
+  ).expect(200);
+  for (const version of ['2', '', 'bogus']) {
+    const result = await read(version).expect(200);
+    expect(JSON.stringify(result.body)).not.toMatch(
+      /row_key|ref_set_number|pct_lift|ref_actual_kg/,
+    );
+    const [first, next] = result.body.days;
+    expect(first.exercises[0].sets[1].coach_note).toBe('Competition Squat 第 1 组 × 92%');
+    expect(first.exercises[0].sets[2].coach_note).toBe('Competition Squat 第 1 组 -10 kg');
+    const hint = 'W1 周一 Competition Squat 第 1 组 × 92%';
+    expect(next.exercises[0].sets).toMatchObject([
+      {
+        coach_note: '慢下放\n' + hint,
+        load_mode: 'free_weight',
+        target_pct: null,
+        pct_anchor: null,
+        intensity_mode: 'rpe',
+        target_value: '10.00',
+      },
+      { coach_note: 'W1 周一 Competition Squat 第 1 组 -10 kg', load_mode: 'free_weight' },
+      { coach_note: hint, target_weight: '140.00', load_mode: 'pct', target_pct: '92.0' },
+      { coach_note: hint, load_mode: 'weight_range', weight_low: '130.00', weight_high: '145.00' },
+      version === '2'
+        ? { coach_note: hint, load_mode: 'bodyweight' }
+        : { coach_note: '自重\n' + hint, load_mode: null },
+      { coach_note: '92%' },
+      { coach_note: '-10 kg' },
+    ]);
+  }
+  const modern = (await read()).body.days[1].exercises[0].sets;
+  expect(modern[0]).toMatchObject({
+    coach_note: '慢下放',
+    target_pct: '92.0',
+    pct_anchor: 'top_set',
+  });
+  expect(modern[1].coach_note).toBeNull();
+  expect(modern[4].load_mode).toBe('bodyweight');
+  expect((await read('2', ctx.coachToken)).body.days[1].exercises[0].sets[0]).toMatchObject({
+    coach_note: '慢下放',
+    target_pct: '92.0',
+  });
+});
+
+it('091 guards both ends, overrides, and only affected days on legacy edits', async () => {
+  const { ctx, plan, batch, read } = await referencePlan();
+  const before = (
+    await batch(
+      [
+        dayWith(1, { ...row, sets: [top] }),
+        dayWith(2, { ...row, row_key: otherKey, sets: [percent, dropRef] }),
+        dayWith(3, {
+          ...row,
+          row_key: undefined,
+          sets: [{ ...baseSet(1), load_mode: 'pct', target_pct: 75, pct_lift: 'squat' }],
+        }),
+        dayWith(4, { ...row, row_key: undefined, sets: [top] }),
+      ],
+      [plan.dayId],
+    ).expect(200)
+  ).body;
+  const blocked = { error: 'PLAN_TARGETS_REQUIRE_UPDATE' };
+  for (const headers of [
+    { ...auth(ctx.coachToken) },
+    { ...auth(ctx.coachToken), 'X-MeetPR-Targets': '2' },
+  ]) {
+    for (const day of before.days.slice(0, 3)) {
+      const exercise = day.exercises[0];
+      const exerciseUrl = '/plans/exercises/' + String(exercise.id);
+      const setUrl = '/plans/sets/' + String(exercise.sets[0].id);
+      await batch([], [day.id], headers).expect(409, blocked);
+      await request(ctx.app)
+        .patch(exerciseUrl)
+        .set(headers)
+        .send({ exercise_id: ids.exercise })
+        .expect(409, blocked);
+      await request(ctx.app)
+        .patch(setUrl)
+        .set(headers)
+        .send({ target_reps: 4 })
+        .expect(409, blocked);
+      await request(ctx.app).delete(setUrl).set(headers).expect(409, blocked);
+      await request(ctx.app).delete(exerciseUrl).set(headers).expect(409, blocked);
+      await request(ctx.app)
+        .delete('/plans/days/' + String(day.id))
+        .set(headers)
+        .expect(409, blocked);
+    }
+  }
+  expect((await read('3', ctx.coachToken)).body.days).toEqual(before.days);
+  await batch(
+    [dayWith(4, { ...row, row_key: undefined, sets: [top] })],
+    [before.days[3].id],
+    {},
+  ).expect(200);
+  await batch([], [before.days[0].id]).expect(200);
+  expect((await read()).body.days[0].exercises[0].sets[0]).toMatchObject(ref);
+});
+
+it('091 protects pending editor references on replace and delete without rewriting snapshots', async () => {
+  const { ctx, url, coach } = await referencePlan();
+  const path = url + '/pending-revision';
+  const save = (content: object, headers: Record<string, string>) =>
+    request(ctx.app).put(path).set(headers).send({ content, version: 1, content_hash: 'draft' });
+  for (const fields of [ref, { pct_lift: 'squat' }, { pctLift: 'bench' }]) {
+    const content = { weeks: [{ rows: [{ rowKey, ...fields, unfinished: '92.' }] }] };
+    await save(content, coach).expect(200);
+    for (const headers of [
+      auth(ctx.coachToken),
+      { ...auth(ctx.coachToken), 'X-MeetPR-Targets': '2' },
+    ]) {
+      await save({}, headers).expect(409, { error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
+      await request(ctx.app)
+        .delete(path)
+        .set(headers)
+        .expect(409, { error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
+    }
+    expect((await request(ctx.app).get(path).set(coach)).body.content).toEqual(content);
+  }
+  await save({ rows: [{ row_key: rowKey, ref_row_key: null, pct_lift: null }] }, coach).expect(200);
+  await save({}, auth(ctx.coachToken)).expect(200);
+});
+
+it.each(['put', 'delete'] as const)(
+  '091 v2 pending-revision %s respects editor references',
+  async (method) => {
+    const { ctx, url, coach } = await referencePlan();
+    const path = url + '/pending-revision';
+    const v2 = { ...auth(ctx.coachToken), 'X-MeetPR-Targets': '2' };
+    const revision = (content: object) => ({ content, version: 1, content_hash: 'draft' });
+    const segment = { reference: { rowKey: otherKey, setNumber: 2 }, pctLift: null };
+    for (const [fields, blocked] of [
+      [{}, false],
+      [{ reference: { rowKey } }, false],
+      [{ reference: { setNumber: 2 } }, false],
+      [segment, true],
+      [{ backoffs: [segment] }, true],
+    ] as const) {
+      const content = { weeks: [{ rows: [{ rowKey, ...fields }] }] };
+      await request(ctx.app).put(path).set(coach).send(revision(content)).expect(200);
+      const response =
+        method === 'put'
+          ? await request(ctx.app).put(path).set(v2).send(revision({}))
+          : await request(ctx.app).delete(path).set(v2);
+      if (blocked) {
+        expect(response.status).toBe(409);
+        expect(response.body).toEqual({ error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
+        expect((await request(ctx.app).get(path).set(coach)).body.content).toEqual(content);
+      } else {
+        expect(response.status).toBe(method === 'put' ? 200 : 204);
+      }
+    }
+  },
+);
+
+it('091 lets a dangling reference publish but guards draft cascade and keeps keys scoped per plan', async () => {
+  const { ctx, coach, batch } = await referencePlan();
+  const draft = await createDraftPlan(ctx);
+  const url = '/plans/' + draft.id;
+  await request(ctx.app)
+    .post(url + '/days/batch')
+    .set(coach)
+    .send({ upsert_days: [dayWith(1, { ...row, row_key: otherKey, sets: [percent, dropRef] })] })
+    .expect(200);
+  const unrelated = await batch([dayWith(2, { ...row, sets: [top] })]).expect(200);
+  await batch([], [unrelated.body.days[1].id], {}).expect(200);
+  await request(ctx.app)
+    .delete(url)
+    .set(auth(ctx.coachToken))
+    .expect(409, { error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
+  await request(ctx.app)
+    .post(url + '/publish')
+    .set(coach)
+    .expect(200);
+  const read = await request(ctx.app).get(url).set(auth(ctx.traineeToken)).set(v3).expect(200);
+  expect(read.body.days[0].exercises[0].sets[0]).toMatchObject({ ...ref, ref_actual_kg: null });
+});
+
+it('091 keeps every legacy field through migration for a published logged percentage and drop', async () => {
+  const ctx = await makeContext(undefined, { beforeReferenceMigration: true });
+  await sql`ALTER TABLE plan_sets ALTER COLUMN target_value TYPE TEXT`.execute(ctx.db);
+  await sql`ALTER TABLE plan_sets ALTER COLUMN intensity_mode DROP NOT NULL`.execute(ctx.db);
+  await sql`ALTER TABLE plan_sets ALTER COLUMN target_value DROP NOT NULL`.execute(ctx.db);
+  await migrateDrops(ctx);
+  const plan = await createPublishedPlan(ctx);
+  const other = await ctx.db
+    .insertInto('plan_exercises')
+    .values({ plan_day_id: plan.dayId, exercise_id: ids.exercise, sort_order: 1 })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  await ctx.db
+    .insertInto('plan_sets')
+    .values([
+      {
+        plan_exercise_id: other.id,
+        set_number: 1,
+        set_type: 'working',
+        target_reps: 5,
+        intensity_mode: 'rpe',
+        target_value: '9.00',
+        load_mode: 'pct',
+        pct_anchor: 'top_set',
+        target_pct: '92.0',
+      },
+      {
+        plan_exercise_id: other.id,
+        set_number: 2,
+        set_type: 'working',
+        target_reps: 5,
+        intensity_mode: null,
+        target_value: null,
+        load_mode: 'free_weight',
+        top_set_drop_kg: '10.0',
+      },
+    ])
+    .execute();
+  await ctx.db
+    .insertInto('set_logs')
+    .values({
+      student_id: ids.trainee,
+      plan_exercise_id: plan.planExerciseId,
+      exercise_id: ids.exercise,
+      weight_kg: '120.00',
+      reps: 5,
+      completed: true,
+      set_index: 0,
+      logged_date: '2026-05-01',
+    })
+    .execute();
+  const read = async (version: string) =>
+    (
+      await request(ctx.app)
+        .get('/plans/' + plan.planId)
+        .set(auth(ctx.traineeToken))
+        .set(version ? { 'X-MeetPR-Targets': version } : {})
+        .expect(200)
+    ).body as PlanWithChildrenResponse;
+  const old = await read('');
+  const second = await read('2');
+  await sql.raw(readFileSync('db/migrations/0111-reference-set.sql', 'utf8')).execute(ctx.db);
+  expect(await read('')).toStrictEqual(old);
+  expect(await read('2')).toStrictEqual(second);
+  for (const exercise of second.days.flatMap((day) => day.exercises)) {
+    exercise.row_key = exercise.id;
+    for (const set of exercise.sets)
+      Object.assign(set, {
+        ref_row_key: null,
+        ref_set_number: null,
+        pct_lift: null,
+        ref_actual_kg: null,
+      });
+  }
+  expect(await read('3')).toStrictEqual(second);
+});
+
+it('091 returns the exercise key and structured planned sets in coach stats for v3', async () => {
+  const { ctx, plan, batch } = await referencePlan();
+  const body = await batch([dayWith(1, { ...row, sets: [top, percent] })], [plan.dayId]).expect(
+    200,
+  );
+  const exercise = body.body.days[0].exercises[0];
+  await ctx.db
+    .insertInto('set_logs')
+    .values({
+      student_id: ids.trainee,
+      plan_exercise_id: exercise.id,
+      exercise_id: ids.exercise,
+      weight_kg: '120.00',
+      reps: 5,
+      completed: true,
+      set_index: 0,
+      logged_date: '2026-05-01',
+    })
+    .execute();
+  const path =
+    '/coach/students/' + ids.trainee + '/exercise-stats?exercise_id=' + ids.exercise + '&sets=2';
+  const stats = await request(ctx.app).get(path).set(auth(ctx.coachToken)).set(v3).expect(200);
+  for (const entries of [stats.body.filtered_sessions, stats.body.recent_bricks]) {
+    expect(entries[0]).toMatchObject({ row_key: rowKey, planned_sets: exercise.sets });
+  }
+  const legacy = await request(ctx.app).get(path).set(auth(ctx.coachToken)).expect(200);
+  expect(JSON.stringify(legacy.body)).not.toMatch(/row_key|ref_set_number|pct_lift/);
+});
+
+it('091 fills no inferred weight and uses an explicit fill as a later reference', async () => {
+  const { ctx, plan, batch, read } = await referencePlan();
+  const saved = await batch(
+    [
+      dayWith(1, { ...row, sets: [top, percent, dropRef] }),
+      dayWith(2, {
+        ...row,
+        row_key: otherKey,
+        sets: [
+          { ...percent, ref_set_number: 2 },
+          { ...dropRef, ref_set_number: 3 },
+        ],
+      }),
+    ],
+    [plan.dayId],
+  ).expect(200);
+  const day = saved.body.days[0];
+  const trainee = auth(ctx.traineeToken);
+  const fill = {
+    plan_exercise_id: day.exercises[0].id,
+    set_index: 2,
+    weight_kg: '123.50',
+    reps: 5,
+  };
+  await request(ctx.app)
+    .post('/plans/days/' + String(day.id) + '/complete')
+    .set(trainee)
+    .send({ fill: [fill], fill_remaining: true })
+    .expect(200);
+  const logs = await request(ctx.app)
+    .get('/students/' + ids.trainee + '/sets?from=2020-01-01&to=2100-01-01')
+    .set(trainee)
+    .set('x-meetpr-caps', 'set-weight-nullable')
+    .expect(200);
+  expect(logs.body.logs).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ set_index: 1, weight_kg: null, filled_by: 'hold' }),
+      expect.objectContaining({ ...fill, filled_by: 'hold' }),
+    ]),
+  );
+  expect((await read()).body.days[1].exercises[0].sets).toMatchObject([
+    { ref_actual_kg: null },
+    { ref_actual_kg: '123.50' },
+  ]);
 });
