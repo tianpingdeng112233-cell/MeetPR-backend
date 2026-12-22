@@ -3676,3 +3676,187 @@ it.each(['vip', 'vip_grace', 'legacy_free', 'trial'])(
     expect((await start(ids.trainee)).status).toBe(200);
   },
 );
+
+it('detailed imports forward both day options, count internal calls once and log only safe totals', async () => {
+  const logs: string[] = [];
+  const logger = pino({ level: 'info' }, { write: (line) => logs.push(line) });
+  const parseWeek = vi.fn<PlanImportModel['parseWeek']>(({ index, cells }, onUsage) => {
+    onUsage?.({ prompt_tokens: 2, completion_tokens: 1 });
+    if (index === 1) return Promise.reject(new PlanImportModelError('REGION_SUSPECT'));
+    if (index === 2) return Promise.reject(new PlanImportModelError('MODEL_BUSY', 402));
+    if (cells.some(([row]) => row === 6))
+      return Promise.reject(new PlanImportModelError('BAD_OUTPUT'));
+    const week = weekResult(index);
+    const exercise = week.days[0]?.exercises[0];
+    if (exercise && index === 0) exercise.name = '';
+    return Promise.resolve(week);
+  });
+  const ctx = await enabledContext(
+    { outline: vi.fn().mockResolvedValue(outline), parseWeek },
+    logger,
+  );
+  const created = await request(ctx.app)
+    .post('/coach/plan-imports')
+    .set(auth(ctx.coachToken))
+    .send(input);
+  const importId = String(created.body.import_id);
+  const cells = [
+    [1, 1, 'DAY1 周一'],
+    [2, 1, '合成推举'],
+    [5, 1, 'DAY2 周末'],
+    [6, 1, '合成硬拉'],
+  ];
+  const response = await request(ctx.app)
+    .post(`/coach/plan-imports/${importId}/weeks`)
+    .set(auth(ctx.coachToken))
+    .send({
+      detailed_failures: true,
+      header_cells: [],
+      weeks: [
+        { index: 0, cells, only_days: [1, 2] },
+        {
+          index: 1,
+          cells: [
+            [1, 1, 'WEEK 84'],
+            [2, 1, '合成推举'],
+            [3, 1, 'WEEK 85'],
+          ],
+        },
+        { index: 2, cells },
+        {
+          index: 3,
+          cells: [
+            [3, 1, '合成推举'],
+            [7, 1, '合成硬拉'],
+          ],
+          day_starts: { axis: 'row', at: [3, 7] },
+          only_days: [2],
+        },
+      ],
+    });
+  expect(response.status).toBe(200);
+  expect(response.body.weeks).toMatchObject([
+    {
+      days: [
+        { day_index: 1 },
+        { day_index: 2, failed: 'INCOMPLETE', label: { text: 'DAY2 周末' } },
+      ],
+      unreadable: [{ reason: 'MISSING_NAME' }],
+    },
+    { reason: 'REGION_SUSPECT', evidence: { text: 'WEEK 85' } },
+    { reason: 'SERVICE_UNAVAILABLE' },
+    { days: [{ day_index: 2 }] },
+  ]);
+  expect(parseWeek).toHaveBeenCalledTimes(7);
+  expect(parseWeek.mock.calls.find(([w]) => w.index === 3)?.[0].cells).toEqual([
+    [7, 1, '合成硬拉'],
+  ]);
+  expect(
+    await ctx.db
+      .selectFrom('plan_import_runs')
+      .select(['week_calls', 'prompt_tokens', 'completion_tokens'])
+      .where('id', '=', importId)
+      .executeTakeFirst(),
+  ).toEqual({ week_calls: 1, prompt_tokens: 14, completion_tokens: 7 });
+  const entries = logs.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      msg: 'plan_import',
+      import_id: importId,
+      split_weeks: 2,
+      week_failures: { REGION_SUSPECT: 1, SERVICE_UNAVAILABLE: 1 },
+      day_failures: { INCOMPLETE: 1 },
+      unreadable: { MISSING_NAME: 1 },
+      provider_status: 402,
+    }),
+  );
+  expect(entries).toContainEqual(expect.objectContaining({ level: 50, provider_status: 402 }));
+  expect(logs.join('')).not.toMatch(/DAY1|DAY2|周末|周一|合成推举|合成硬拉|深蹲|WEEK 8/);
+});
+
+it('rejects invalid detailed day options before claiming a call', async () => {
+  const model = {
+    outline: vi.fn().mockResolvedValue(outline),
+    parseWeek: vi.fn().mockResolvedValue(weekResult(0)),
+  };
+  const ctx = await enabledContext(model);
+  const created = await request(ctx.app)
+    .post('/coach/plan-imports')
+    .set(auth(ctx.coachToken))
+    .send(input);
+  const post = (options: object, flag: object = { detailed_failures: true }) =>
+    request(ctx.app)
+      .post(`/coach/plan-imports/${String(created.body.import_id)}/weeks`)
+      .set(auth(ctx.coachToken))
+      .send({
+        ...flag,
+        header_cells: [],
+        weeks: [{ index: 0, cells: [], ...options }],
+      });
+  expect((await post({ only_days: [2] }, {})).status).toBe(400);
+  expect((await post({ day_starts: { axis: 'row', at: [2] } }, {})).status).toBe(400);
+  expect((await post({ only_days: [2] }, { detailed_failures: false })).status).toBe(400);
+  for (const at of [[], [0], [1, 1], [1.5], [1, 2, 3, 4, 5, 6, 7, 8]]) {
+    expect((await post({ day_starts: { axis: 'col', at } })).status).toBe(400);
+    expect((await post({ only_days: at })).status).toBe(400);
+  }
+  expect((await post({ day_starts: { axis: 'row', at: [9, 2] } })).status).toBe(400);
+  expect((await post({ day_starts: { axis: 'other', at: [9] } })).status).toBe(400);
+  expect((await post({ only_days: [8] })).status).toBe(400);
+  expect((await post({}, { detailed_failures: false })).status).toBe(200);
+  expect(model.parseWeek).toHaveBeenCalledTimes(1);
+});
+
+it('logs provider refusals and never retries a 402 for outlines or legacy weeks', async () => {
+  const logs: string[] = [];
+  const logger = pino({ level: 'info' }, { write: (line) => logs.push(line) });
+  const fetch = vi.fn<typeof globalThis.fetch>(() =>
+    Promise.resolve(new Response('private billing text', { status: 402 })),
+  );
+  const model = createDeepSeekPlanImportModel({ apiKey: 'test-placeholder', fetch });
+  const ctx = await enabledContext(
+    { ...model, outline: vi.fn().mockResolvedValueOnce(outline).mockImplementation(model.outline) },
+    logger,
+  );
+  const post = () =>
+    request(ctx.app).post('/coach/plan-imports').set(auth(ctx.coachToken)).send(input);
+  const created = await post();
+  const weeks = await request(ctx.app)
+    .post(`/coach/plan-imports/${String(created.body.import_id)}/weeks`)
+    .set(auth(ctx.coachToken))
+    .send({ header_cells: [], weeks: [{ index: 0, cells: [] }] });
+  expect(weeks.body.weeks).toEqual([{ index: 0, error: 'PARSE_FAILED', reason: 'MODEL_BUSY' }]);
+  expect((await post()).body).toEqual({ error: 'PARSE_FAILED', reason: 'MODEL_BUSY' });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const refusals = logs
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((entry) => entry.provider_status === 402);
+  expect(refusals.filter((entry) => entry.level === 50)).toHaveLength(2);
+  expect(refusals.filter((entry) => entry.msg === 'plan_import')).toHaveLength(2);
+  expect(logs.join('')).not.toMatch(/private billing text|test-placeholder/);
+});
+
+it('retains a provider alert when another outline worker fails first', async () => {
+  const logs: string[] = [];
+  const logger = pino({ level: 'info' }, { write: (line) => logs.push(line) });
+  const model: PlanImportModel = {
+    parseWeek: vi.fn(),
+    outline: ({ sheets }) =>
+      Promise.reject(
+        sheets[0]?.name === 'A'
+          ? new PlanImportModelError('BAD_OUTPUT')
+          : new PlanImportModelError('MODEL_BUSY', 402),
+      ),
+  };
+  const ctx = await enabledContext(model, logger);
+  const result = await request(ctx.app)
+    .post('/coach/plan-imports')
+    .set(auth(ctx.coachToken))
+    .send({ ...input, sheets: ['A', 'B'].map((name) => ({ name, cells: [[1, 1, '合成推举']] })) });
+  expect(result.status).toBe(502);
+  const entries = logs.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(entries).toContainEqual(expect.objectContaining({ provider_status: 402, level: 50 }));
+  expect(entries).toContainEqual(
+    expect.objectContaining({ provider_status: 402, msg: 'plan_import' }),
+  );
+});

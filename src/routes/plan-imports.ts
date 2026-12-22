@@ -30,6 +30,12 @@ import {
 import { EntitlementRequired, currentEntitlement } from '../services/coach-entitlements';
 import { route } from './http';
 
+function countReasons(reasons: string[]) {
+  const counts: Record<string, number> = {};
+  for (const reason of reasons) counts[reason] = (counts[reason] ?? 0) + 1;
+  return counts;
+}
+
 export function planImportsRouter(deps: {
   config: Config;
   db: Kysely<Database>;
@@ -48,6 +54,23 @@ export function planImportsRouter(deps: {
           model: deps.config.DEEPSEEK_MODEL,
         })
       : undefined);
+  // Observe each provider call before multi-sheet aggregation or a discarded
+  // correction can hide a refusal. Only the numeric status leaves this layer.
+  function watchProvider(provider: PlanImportModel, coach_id: string, import_id?: string) {
+    const status: { provider_status?: number } = {};
+    function report(error: unknown): never {
+      if (error instanceof PlanImportModelError && error.providerStatus !== undefined) {
+        status.provider_status = error.providerStatus;
+        deps.logger.error({ coach_id, import_id, ...status }, 'plan_import_provider_error');
+      }
+      throw error;
+    }
+    const monitored: PlanImportModel = {
+      outline: (input, usage) => provider.outline(input, usage).catch(report),
+      parseWeek: (input, usage) => provider.parseWeek(input, usage).catch(report),
+    };
+    return { model: monitored, status };
+  }
   const safeRoute = (handler: (req: Request, res: Response) => Promise<void>) =>
     route(async (req, res) => {
       try {
@@ -122,9 +145,10 @@ export function planImportsRouter(deps: {
         return;
       }
       const usage = { prompt_tokens: 0, completion_tokens: 0 };
+      const provider = watchProvider(model, req.user.id);
       let result: BlocksOutline;
       try {
-        result = await outlineBlocks(model, trimmed.sheets, body.data.sheets, (tokens) => {
+        result = await outlineBlocks(provider.model, trimmed.sheets, body.data.sheets, (tokens) => {
           usage.prompt_tokens += tokens.prompt_tokens;
           usage.completion_tokens += tokens.completion_tokens;
         });
@@ -132,6 +156,7 @@ export function planImportsRouter(deps: {
         deps.logger.info(
           {
             coach_id: req.user.id,
+            ...provider.status,
             input_chars: inputChars,
             ...usage,
             duration_ms: Date.now() - startedAt,
@@ -225,11 +250,17 @@ export function planImportsRouter(deps: {
         return;
       }
       const usage = { prompt_tokens: 0, completion_tokens: 0 };
+      const provider = watchProvider(model, req.user.id, id.data);
+      let split_weeks = 0;
+      const dayFailures: string[] = [];
       const weeks = await parseWeeks(
-        model,
+        provider.model,
         body.data.weeks.map((week) => ({
           index: week.index,
           cells: week.cells,
+          ...(body.data.detailed_failures ? { detailed_failures: true } : {}),
+          ...(week.day_starts ? { day_starts: week.day_starts } : {}),
+          ...(week.only_days ? { only_days: week.only_days } : {}),
           ...(body.data.partial_weekdays ? { partial_weekdays: true } : {}),
           header_cells:
             (week.sheet &&
@@ -244,6 +275,13 @@ export function planImportsRouter(deps: {
           usage.prompt_tokens += tokens.prompt_tokens;
           usage.completion_tokens += tokens.completion_tokens;
         },
+        {
+          startedAt,
+          onSplit(days) {
+            split_weeks++;
+            for (const day of days) if (day.failed) dayFailures.push(day.failed);
+          },
+        },
       );
       await deps.db
         .updateTable('plan_import_runs')
@@ -257,6 +295,13 @@ export function planImportsRouter(deps: {
         {
           coach_id: req.user.id,
           import_id: id.data,
+          ...provider.status,
+          split_weeks,
+          week_failures: countReasons(weeks.flatMap((w) => ('error' in w ? [w.reason] : []))),
+          day_failures: countReasons(dayFailures),
+          unreadable: countReasons(
+            weeks.flatMap((w) => ('error' in w ? [] : w.unreadable.map((item) => item.reason))),
+          ),
           ...usage,
           input_chars: inputChars,
           duration_ms: Date.now() - startedAt,

@@ -1,59 +1,9 @@
+import { dayHeader, dayLabel, isoDate, monday, WEEK_LABEL } from './day-labels';
 import { ordinalHeaders } from './day-cycles';
 import { normalizeDateCells } from './input';
-import type { Cell, Exercise, WeekResult } from './model';
+import { parsedFields } from './validate-exercises';
+import type { Cell, CellText, Exercise, WeekResult } from './model';
 import { PlanImportModelError } from './retry';
-
-const DAY_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-const WEEKDAY =
-  /^(?:(?:周|星期)[一二三四五六日天]|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?$/i;
-const PARTIAL_DATE = /^(\d{1,2})(?:\/|月)(\d{1,2})日?$/;
-
-function isoDate(text: string): Date | undefined {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return undefined;
-  const date = new Date(`${text}T00:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === text
-    ? date
-    : undefined;
-}
-
-function monday(date: Date): string {
-  return new Date(date.getTime() - ((date.getUTCDay() + 6) % 7) * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-}
-
-function dayHeader(text: string, anchor?: string) {
-  const date = isoDate(text);
-  if (date) return { weekday: (date.getUTCDay() + 6) % 7, monday: monday(date) };
-  if (WEEKDAY.test(text)) {
-    const chinese = '一二三四五六日'.indexOf(
-      text
-        .replace(/\.$/, '')
-        .replace(/^(周|星期)/, '')
-        .replace('天', '日'),
-    );
-    return {
-      weekday: chinese >= 0 ? chinese : DAY_NAMES.indexOf(text.slice(0, 3).toLowerCase()),
-      monday: null,
-    };
-  }
-  const partial = PARTIAL_DATE.exec(text);
-  if (partial) {
-    const monthDay = `${String(Number(partial[1])).padStart(2, '0')}-${String(Number(partial[2])).padStart(2, '0')}`;
-    if (!isoDate(`2000-${monthDay}`)) return undefined;
-    // A yearless header is only grounded against an explicit date in the same source week.
-    if (anchor) {
-      const year = Number(anchor.slice(0, 4));
-      for (const candidateYear of [year - 1, year, year + 1]) {
-        const candidate = isoDate(`${String(candidateYear)}-${monthDay}`);
-        if (candidate && monday(candidate) === anchor)
-          return { weekday: (candidate.getUTCDay() + 6) % 7, monday: anchor };
-      }
-    }
-    return { weekday: null, monday: null };
-  }
-  return undefined;
-}
 
 function suspect(): never {
   throw new PlanImportModelError('REGION_SUSPECT');
@@ -110,15 +60,31 @@ const PRESCRIPTION = /(\d+(?:\.\d+)?)\s*(?:[*x×]\s*(\d+)|组(?:\s*[*x×]\s*(\d+
 const WEIGHT_LIST =
   /^\d+(?:\.\d+)?(?:\s*[*x×]\s*\d+)?(?:\s*\/\s*\d+(?:\.\d+)?(?:\s*[*x×]\s*\d+)?)+$/i;
 
-function prescriptions(text: string) {
-  return [...text.matchAll(PRESCRIPTION)].map((match) => ({
-    sets: Number(match[1]),
-    reps: match[2] ?? match[3],
-    explicitSets: match[0].includes('组'),
-  }));
+function prescriptions(text: string, detailed: boolean) {
+  return [...text.matchAll(PRESCRIPTION)].map((match) => {
+    const reps = match[2] ?? match[3];
+    const amrap = detailed && reps && text[match.index + match[0].length] === '+';
+    return {
+      sets: Number(match[1]),
+      reps: amrap ? reps + '+' : reps,
+      explicitSets: match[0].includes('组'),
+    };
+  });
 }
 
-function sourcePrescriptions(text: string, exercise: Exercise) {
+// Consecutive identical prescriptions can be returned as a single exercise.
+// Compare counts without expanding an untrusted number of sets.
+function setRuns(items: { sets: number; reps: string | undefined }[]) {
+  const runs: { sets: number; reps: string | undefined }[] = [];
+  for (const { sets, reps } of items) {
+    const last = runs.at(-1);
+    if (last && last.reps === reps) last.sets += sets;
+    else runs.push({ sets, reps });
+  }
+  return runs;
+}
+
+function sourcePrescriptions(text: string, exercise: Exercise, detailed: boolean) {
   const weights = new Set(exercise.weight_values.map(Number));
   // Slash-separated load/count lists are weights when each load is present in the output.
   // This avoids treating a slash-separated pair of genuine set prescriptions as weights.
@@ -128,7 +94,7 @@ function sourcePrescriptions(text: string, exercise: Exercise) {
   )
     return [];
   if (/^(?:rpe|rir|强度|百分比)/i.test(text)) return [];
-  return prescriptions(text).filter(({ sets, reps, explicitSets }) => {
+  return prescriptions(text, detailed).filter(({ sets, reps, explicitSets }) => {
     if (!Number.isInteger(sets)) return false;
     if (explicitSets) return true;
     if (sets === exercise.sets && (reps === undefined || reps === exercise.reps)) return true;
@@ -152,12 +118,13 @@ function coveredWeightRepeats(pairs: { weight: number; reps: string }[], exercis
   );
 }
 
-function groundExercises(
+export function groundExercises(
   week: WeekResult,
   cells: Cell[],
   blocks: ReturnType<typeof dayBlocks>,
   headerCells: Cell[],
   partial = false,
+  detailed = false,
 ): WeekResult {
   // The leftmost candidate is selected within each day block, not across the whole row.
   const normalized = normalizeDateCells(cells);
@@ -188,6 +155,7 @@ function groundExercises(
     if (
       block < 0 ||
       dayHeader(text) ||
+      (detailed && (dayLabel(text) || WEEK_LABEL.test(text))) ||
       text === '休息' ||
       !/\p{L}/u.test(text) ||
       /^(?:[\d\s.+*/×x%<>=≤≥@-]+|\d+\s*组.*|(?:rpe|rir)(?:\b|(?=[\d@<>=≤≥])).*)$/i.test(text)
@@ -228,22 +196,43 @@ function groundExercises(
       const nameRow =
         coveredNames.find(([, , name]) => name === exercise.name)?.[0] ??
         Math.min(...nameSources.map(([row]) => row));
-      const written = cells
-        .filter(([row, col]) => refs.has(`${String(row)}:${String(col)}`))
-        .flatMap(([, , text]) => sourcePrescriptions(text, exercise));
+      const sources = cells.filter(([row, col]) => refs.has(`${String(row)}:${String(col)}`));
+      if (detailed) sources.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const written = sources.flatMap(([, , text]) =>
+        sourcePrescriptions(text, exercise, detailed),
+      );
       const structured = written.findIndex(
         ({ sets, reps }) =>
           sets === exercise.sets && (reps === undefined || reps === exercise.reps),
       );
-      const noted = prescriptions(exercise.note);
-      const unstructuredSets =
+      const noted = prescriptions(exercise.note, detailed);
+      // An explicit group series is evidence even if the model silently
+      // dropped the later segments. Count siblings citing the same source.
+      const explicitSeries =
+        detailed &&
         written.length > 1 &&
-        written.reduce((sum, token) => sum + token.sets, 0) > exercise.sets &&
-        written.some(
-          (token, index) =>
-            index !== structured &&
-            noted.some((note) => note.sets === token.sets && note.reps === token.reps),
-        );
+        written.every((p) => p.explicitSets && p.reps !== undefined);
+      const siblings = explicitSeries
+        ? day.exercises.filter(
+            (item) =>
+              item.name === exercise.name &&
+              item.source_cells.some(([r, c]) =>
+                sources.some(([row, col, text]) => row === r && col === c && text.includes('组')),
+              ),
+          )
+        : [];
+      const coveredRuns = setRuns(siblings);
+      const unstructuredSets = explicitSeries
+        ? setRuns(written).some(
+            ({ sets, reps }, i) => coveredRuns[i]?.sets !== sets || coveredRuns[i].reps !== reps,
+          )
+        : written.length > 1 &&
+          written.reduce((sum, token) => sum + token.sets, 0) > exercise.sets &&
+          written.some(
+            (token, index) =>
+              index !== structured &&
+              noted.some((note) => note.sets === token.sets && note.reps === token.reps),
+          );
       // Interpret complete weight x reps cells only when one segment agrees
       // with the structured output, avoiding ordinary weight-repeat notation.
       const pairCells = cells
@@ -302,13 +291,23 @@ function groundExercises(
         (new Set(nameSources.map(([row]) => row)).size > 1 &&
           coveredNames.some(([row, , name]) => row !== nameRow && name !== exercise.name))
       ) {
-        unreadable.push({
+        const location = {
           day_index: day.day_index,
           weekday: day.weekday,
           source_cells: exercise.source_cells,
-          reason: 'OTHER',
-          detail: null,
-        });
+          ...(detailed ? { parsed: parsedFields(exercise) } : {}),
+        };
+        if (detailed && coveredNames.length > 1) {
+          const names: CellText[] = coveredNames
+            .sort((a, b) => a[0] - b[0])
+            .map(([r, c, text]) => ({ cell: [r, c], text }));
+          unreadable.push({ ...location, reason: 'MERGED_ROWS', detail: { names, exercises: [] } });
+        } else if (detailed && (unsplitPairs || unstructuredSets)) {
+          const segments = unsplitPairs
+            ? pairs.map(({ weight, reps }) => ({ sets: 1, reps, weight: String(weight) }))
+            : written.map(({ sets, reps }) => ({ sets, reps: reps ?? '', weight: null }));
+          unreadable.push({ ...location, reason: 'UNSPLIT_SETS', detail: { segments } });
+        } else unreadable.push({ ...location, reason: 'OTHER', detail: null });
         return false;
       }
       return true;
@@ -322,6 +321,7 @@ export function groundWeek(
   cells: Cell[],
   headerCells: Cell[] = [],
   mode: 'standard' | 'regroup' | 'partial' = 'standard',
+  detailed = false,
 ): WeekResult {
   const regroupDays = mode === 'regroup';
   const partial = mode === 'partial' && week.days.some((day) => day.weekday !== null);
@@ -355,7 +355,7 @@ export function groundWeek(
     return suspect();
   // Sibling prescriptions may have been split across model days. Recovery must
   // assemble their source day before checking the collective coverage.
-  if (!regroupDays) week = groundExercises(week, cells, blocks, headerCells, partial);
+  if (!regroupDays) week = groundExercises(week, cells, blocks, headerCells, partial, detailed);
   // Empty model slots have no source evidence; the importer fills absent weekdays as rest.
   const diagnosedDays = new Set(week.unreadable.map((item) => item.day_index));
   week = {
