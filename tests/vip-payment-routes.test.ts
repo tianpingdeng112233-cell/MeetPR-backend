@@ -509,23 +509,49 @@ it('does not create an order or disturb existing checkout when upgrade credit re
   ).toBe('pending');
   expect(await db.selectFrom('vip_orders').selectAll().execute()).toHaveLength(3);
 });
-it.each(['2026-12-01', '2026-11-18'])(
-  'starts a lower-tier renewal on the Shanghai payment day after expiry %s',
-  async (end) => {
+it.each([
+  ['2026-12-02', null, 'expired', 'renew'],
+  ['2026-11-18', null, 'expired', 'renew'],
+  ['2026-12-02', '2026-12-20', 'legacy_free', 'open'],
+] as const)(
+  'after VIP expiry on %s with free month until %s, quotes and settles %s as %s',
+  async (end, freeUntil, status, kind) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-02T16:01:00Z'));
     const { api, coach, db } = await setup();
     await db
       .updateTable('coach_entitlements')
-      .set({ vip_tier: 'growth', vip_student_limit: 25, vip_until: end })
+      .set({
+        vip_tier: 'growth',
+        vip_student_limit: 25,
+        vip_until: end,
+        legacy_free_until: freeUntil,
+      })
       .where('coach_user_id', '=', ids.coach)
       .execute();
+    expect.soft((await api.get('/coach/entitlement').set(coach)).body.status).toBe(status);
+    const quote = await api
+      .post(base + '/quote')
+      .set(coach)
+      .send({ kind, tier: 'starter' });
+    expect(quote.status, quote.text).toBe(200);
+    expect(quote.body).toMatchObject({
+      listCents: 24900,
+      creditCents: 0,
+      payableCents: 24900,
+      until: '2027-01-03',
+    });
     const order = await api
       .post(base + '/orders')
       .set(coach)
-      .send({ ...open, kind: 'renew' });
-    await api.post('/dev/vip/orders/' + String(order.body.orderId) + '/simulate-paid').set(coach);
+      .send({ ...open, kind });
+    expect([order.status, order.body.payableCents]).toEqual([201, 24900]);
+    const paid = await api
+      .post('/dev/vip/orders/' + String(order.body.orderId) + '/simulate-paid')
+      .set(coach);
+    expect(paid.body).toEqual({ status: 'paid', needsRefund: false });
     expect((await api.get('/coach/entitlement').set(coach)).body).toMatchObject({
+      status: 'vip',
       tier: 'starter',
       studentLimit: 10,
       until: '2027-01-03',
@@ -820,30 +846,6 @@ it('keeps legacy free entitlements and history intact until the first purchase a
   ).toBe(404);
   expect((await api.get('/coach/entitlement').set(coach)).body).toEqual(before.body);
   expect((await api.get(base + '/orders').set(coach)).body.orders).toEqual([]);
-});
-it('opens from a current legacy free month even when an older VIP has expired', async () => {
-  const { db, api, coach } = await setup();
-  await db
-    .updateTable('coach_entitlements')
-    .set({
-      vip_tier: 'starter',
-      vip_student_limit: 10,
-      vip_until: '2000-01-01',
-      legacy_free_until: '2099-01-01',
-    })
-    .where('coach_user_id', '=', ids.coach)
-    .execute();
-  expect((await api.get('/coach/entitlement').set(coach)).body.status).toBe('legacy_free');
-  const o = await api
-    .post(base + '/orders')
-    .set(coach)
-    .send(open);
-  expect(o.status, o.text).toBe(201);
-  expect(
-    (await api.post('/dev/vip/orders/' + String(o.body.orderId) + '/simulate-paid').set(coach)).body
-      .needsRefund,
-  ).toBe(false);
-  expect((await api.get('/coach/entitlement').set(coach)).body.tier).toBe('starter');
 });
 it('actively reconciles a superseded closed order if its callback was missed', async () => {
   let paid = false;
