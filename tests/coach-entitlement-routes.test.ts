@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
-import { afterEach, beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import {
   auth,
   createPublishedPlan,
@@ -48,6 +48,7 @@ type HttpClient = Record<
 >;
 const contexts: TestContext[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(contexts.splice(0).map((ctx) => ctx.db.destroy()));
 });
 async function setup(enforced = true) {
@@ -75,6 +76,24 @@ async function setup(enforced = true) {
   };
 }
 const adminPath = '/admin/coaches/' + ids.coach + '/entitlement';
+async function setupAfterVipExpiry() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-01T15:59:59Z'));
+  const ctx = await setup();
+  const saved = await ctx.api
+    .put(adminPath)
+    .set(ctx.admin)
+    .send({ vip_tier: 'growth', vip_until: '2026-12-01', note: 'VIP ending today' });
+  expect(saved.status).toBe(200);
+  expect((await ctx.api.get('/coach/entitlement').set(ctx.coach)).body).toMatchObject({
+    status: 'vip',
+    daysLeft: 0,
+    graceUntil: null,
+  });
+  vi.setSystemTime(new Date('2026-12-01T16:00:00Z'));
+  return ctx;
+}
+
 it.each([false, true])('reports billingEnforced=%s for an expired coach', async (enforced) => {
   const { api, coach } = await setup(enforced);
   const response = await api.get('/coach/entitlement').set(coach);
@@ -91,7 +110,7 @@ it('keeps trialImports null for a trial coach with billing enforced', async () =
   });
 });
 
-it('returns stored entitlement dates and tier even after the grace period ends', async () => {
+it('returns stored entitlement dates and tier after VIP expiry', async () => {
   const { api, coach, admin } = await setup();
   const read = () => api.get('/coach/entitlement').set(coach);
   const empty = await read();
@@ -165,8 +184,8 @@ it('returns resolved coach status with flag off and audits manual changes under 
     after: { trial_until: null, vip_until: '2099-12-31' },
   });
 });
-it('blocks expired plan writes at all public tree identifiers and preserves draft and saved revision through renewal', async () => {
-  const ctx = await setup();
+it('blocks plan writes the day after VIP expiry and preserves draft and saved revision through renewal', async () => {
+  const ctx = await setupAfterVipExpiry();
   const { planId, dayId, planExerciseId } = await createPublishedPlan(ctx);
   const set = await ctx.db
     .selectFrom('plan_sets')
@@ -241,10 +260,10 @@ it('blocks expired plan writes at all public tree identifiers and preserves draf
     revision,
   );
 });
-it.each(['trial', 'expired'])(
+it.each(['trial', 'expired', 'the day after VIP expiry'])(
   'keeps student training and videos accessible during %s and restores video links on renewal',
   async (status) => {
-    const ctx = await setup();
+    const ctx = status === 'the day after VIP expiry' ? await setupAfterVipExpiry() : await setup();
     if (status === 'trial')
       await ctx.api
         .put(adminPath)
@@ -364,8 +383,8 @@ it.each(['trial', 'expired'])(
     expect((await ctx.api.post('/coach/feedback').set(ctx.coach).send(feedback)).status).toBe(201);
   },
 );
-it('keeps a capped or expired application pending and accepts after unbinding or in trial at sixty', async () => {
-  const ctx = await setup();
+it('keeps an application pending the day after VIP expiry and at capacity, then accepts after unbinding or in trial at sixty', async () => {
+  const ctx = await setupAfterVipExpiry();
   await sql`ALTER TABLE bind_requests ADD COLUMN skip_reason text`.execute(ctx.db);
   async function bond(status: 'accepted' | 'pending') {
     const student = await ctx.db
@@ -483,18 +502,19 @@ it.each(['trial_until', 'legacy_free_until'] as const)(
     ]);
   },
 );
-const activeStatuses = ['trial', 'vip', 'vip_grace', 'legacy_free', 'off'] as const;
+const activeStatuses = ['trial', 'vip', 'legacy_free', 'off'] as const;
 async function setStatus(
   ctx: Awaited<ReturnType<typeof setup>>,
   status: (typeof activeStatuses)[number],
 ) {
   if (status === 'off') return;
-  const date = billingDay(new Date(Date.now() - (status === 'vip_grace' ? 86400000 : 0)));
-  const patch = status.startsWith('vip')
-    ? { vip_tier: 'starter' as const, vip_student_limit: 10, vip_until: date }
-    : status === 'trial'
-      ? { trial_until: date }
-      : { legacy_free_until: date };
+  const date = billingDay();
+  const patch =
+    status === 'vip'
+      ? { vip_tier: 'starter' as const, vip_student_limit: 10, vip_until: date }
+      : status === 'trial'
+        ? { trial_until: date }
+        : { legacy_free_until: date };
   await ctx.db
     .updateTable('coach_entitlements')
     .set(patch)

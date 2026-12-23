@@ -3533,7 +3533,7 @@ it.each([
   expect(result.body.blocks[0].sheets).toEqual([first, last]);
   expect(result.body.weeks).toEqual(result.body.blocks[0].weeks);
 });
-it('allows more than ten trial outlines across students and blocks imports at trial expiry', async () => {
+it.each(['trial', 'vip'])('allows 11 outlines across students until %s expiry', async (kind) => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
   const ctx = await enabledContext(
@@ -3547,7 +3547,11 @@ it('allows more than ten trial outlines across students and blocks imports at tr
   await sql.raw(readFileSync('db/migrations/0095-coach-entitlements.sql', 'utf8')).execute(ctx.db);
   await ctx.db
     .updateTable('coach_entitlements')
-    .set({ trial_until: '2026-12-01' })
+    .set(
+      kind === 'vip'
+        ? { vip_tier: 'growth', vip_student_limit: 25, vip_until: '2026-12-01' }
+        : { trial_until: '2026-12-01' },
+    )
     .where('coach_user_id', '=', ids.coach)
     .execute();
   const thirdStudent = '10000000-0000-4000-8000-000000000006';
@@ -3605,7 +3609,7 @@ it('allows more than ten trial outlines across students and blocks imports at tr
   expect((await status()).body).toMatchObject({ rule: 'blocked', remaining_today: 0 });
 });
 
-it.each(['vip', 'vip_grace', 'legacy_free', 'trial'])(
+it.each(['vip', 'legacy_free', 'trial'])(
   'allows five %s outlines per student and resets at Shanghai midnight',
   async (status) => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -3624,11 +3628,11 @@ it.each(['vip', 'vip_grace', 'legacy_free', 'trial'])(
     await ctx.db
       .updateTable('coach_entitlements')
       .set(
-        status.startsWith('vip')
+        status === 'vip'
           ? {
               vip_tier: 'growth',
               vip_student_limit: 25,
-              vip_until: status === 'vip' ? '2099-12-01' : '2026-11-30',
+              vip_until: '2099-12-01',
             }
           : status === 'trial'
             ? { trial_until: '2099-12-01' }

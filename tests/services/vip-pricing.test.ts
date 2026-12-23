@@ -21,11 +21,16 @@ it.each([37350, 37349])(
 it.each([
   ['open', '2027-01-31', null, '2027-02-28'],
   ['renew', '2026-12-03', '2026-12-10', '2027-01-10'],
-  ['renew', '2026-12-03', '2026-12-01', '2027-01-03'],
   ['renew', '2026-12-09', '2026-12-01', '2027-01-09'],
   ['upgrade', '2026-12-03', '2026-12-18', '2027-01-03'],
 ] as const)('dates %s paid on %s with prior end %s', (kind, today, end, until) => {
   expect(paymentPeriod(kind, today, end).until).toBe(until);
+});
+it('starts a renewal paid the day after VIP expiry on the payment date', () => {
+  expect(paymentPeriod('renew', '2026-12-03', '2026-12-02')).toEqual({
+    start: '2026-12-03',
+    until: '2027-01-03',
+  });
 });
 it.each([
   [0, 12450, 0, 32450],

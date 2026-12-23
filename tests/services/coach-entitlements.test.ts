@@ -13,13 +13,12 @@ for (const [field, status, limit, video, rule] of [
   ['legacy_free_until', 'legacy_free', 50, true, 'per_student_daily'],
   ['trial_until', 'trial', null, true, 'per_student_daily'],
 ] as const) {
-  const graceEnd = status === 'vip' ? '2026-12-04' : null;
   it.each([
     ['2026-11-30', status, 1],
     ['2026-12-01', status, 0],
-    ['2026-12-02', status === 'vip' ? 'vip_grace' : 'expired', status === 'vip' ? 2 : 0],
-    ['2026-12-03', status === 'vip' ? 'vip_grace' : 'expired', status === 'vip' ? 1 : 0],
-    ['2026-12-04', status === 'vip' ? 'vip_grace' : 'expired', 0],
+    ['2026-12-02', 'expired', 0],
+    ['2026-12-03', 'expired', 0],
+    ['2026-12-04', 'expired', 0],
     ['2026-12-05', 'expired', 0],
   ] as const)(field + ' on %s returns %s with %i days left', (today, expected, daysLeft) => {
     const result = resolveEntitlement(
@@ -30,6 +29,8 @@ for (const [field, status, limit, video, rule] of [
     expect(result).toMatchObject({ status: expected, daysLeft });
     if (expected === 'expired') {
       expect(result).toMatchObject({
+        tier: null,
+        studentLimit: null,
         until: null,
         graceUntil: null,
         canPlan: false,
@@ -43,7 +44,7 @@ for (const [field, status, limit, video, rule] of [
         canVideo: video,
         importRule: rule,
         until: '2026-12-01',
-        graceUntil: graceEnd,
+        graceUntil: null,
       });
     }
   });
@@ -67,21 +68,34 @@ it('falls back to a still-active trial the day after the free month ends', () =>
     canVideo: true,
   });
 });
-it('prefers VIP grace over free month and trial, and expires an empty row', () => {
-  expect(
-    resolveEntitlement(
-      {
-        ...empty,
-        vip_until: '2026-12-01',
-        vip_tier: 'starter',
-        vip_student_limit: 10,
-        legacy_free_until: '2026-12-30',
-        trial_until: '2026-12-31',
-      },
-      '2026-12-02',
-      0,
-    ).status,
-  ).toBe('vip_grace');
+it.each([
+  ['vip', '2026-12-01', '2026-12-30', 'starter', 10, '2026-12-01', 0],
+  ['legacy_free', '2026-12-02', '2026-12-30', null, 50, '2026-12-30', 28],
+  ['trial', '2026-12-02', null, null, null, '2026-12-31', 29],
+] as const)(
+  'uses %s on %s when VIP ends on Dec 1 and trial is active',
+  (status, today, freeUntil, tier, studentLimit, until, daysLeft) => {
+    const row = {
+      vip_until: '2026-12-01',
+      vip_tier: 'starter',
+      vip_student_limit: 10,
+      legacy_free_until: freeUntil,
+      trial_until: '2026-12-31',
+    } as const;
+    expect(resolveEntitlement(row, today, 0)).toEqual({
+      status,
+      tier,
+      studentLimit,
+      until,
+      graceUntil: null,
+      daysLeft,
+      canPlan: true,
+      canVideo: true,
+      importRule: 'per_student_daily',
+    });
+  },
+);
+it('expires an empty row', () => {
   expect(resolveEntitlement(empty, '2026-12-01', 0)).toMatchObject({
     status: 'expired',
     canVideo: false,
