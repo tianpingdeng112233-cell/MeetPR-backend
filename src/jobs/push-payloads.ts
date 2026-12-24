@@ -131,6 +131,7 @@ const PlanUpdatedSchema = z
   .object({
     coach_name: DisplayNameSchema,
     display_name_is_fallback: z.boolean().optional(),
+    training_extended: z.boolean().optional(),
     student_id: UuidSchema,
     plan_id: UuidSchema,
   })
@@ -324,8 +325,17 @@ export const PUSH_PAYLOAD_BUILDERS = {
   plan_updated: (payload, locale = 'zh') => {
     const value = PlanUpdatedSchema.parse(decodedPayload(payload));
     return {
-      alert:
-        locale === 'en'
+      alert: value.training_extended
+        ? locale === 'en'
+          ? {
+              title: 'Your coach added more training',
+              body: 'New sessions are ready. Take a look',
+            }
+          : {
+              title: copy(locale, '教练写好了后面的训练'),
+              body: copy(locale, '新的训练日已经排好，打开看看'),
+            }
+        : locale === 'en'
           ? {
               title: 'Your plan was updated',
               body: 'Your coach adjusted your current plan',

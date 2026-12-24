@@ -141,6 +141,12 @@ export const studentProps = z.discriminatedUnion('action', [
   }),
   z.strictObject({
     ...context,
+    action: z.literal('review'),
+    stage: z.enum(['shown', 'open']),
+    entry: z.enum(['reward', 'dock']),
+  }),
+  z.strictObject({
+    ...context,
     action: z.literal('message'),
     stage: z.enum([
       'shown',

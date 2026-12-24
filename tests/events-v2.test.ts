@@ -86,6 +86,28 @@ it('uses closed versioned operation schemas and refuses private or unrelated fie
       .success,
   ).toBe(false);
 });
+it.each([
+  ['shown', 'reward'],
+  ['shown', 'dock'],
+  ['open', 'reward'],
+  ['open', 'dock'],
+])('accepts review %s from %s with optional student context', (stage, entry) => {
+  const props = { action: 'review', stage, entry };
+  expect(EventSchema.safeParse(student(props)).success).toBe(true);
+  const withContext = { ...props, plan_day_id: randomUUID(), offset_min: -60 };
+  expect(EventSchema.parse(student(withContext)).props).toEqual(withContext);
+});
+it('rejects extra fields and invalid or missing review attributes', () => {
+  for (const fields of [
+    { stage: 'open', entry: 'dock', body: 'text' },
+    { stage: 'open', entry: 'coach' },
+    { stage: 'opened', entry: 'reward' },
+    { stage: 'shown' },
+    { entry: 'dock' },
+  ]) {
+    expect(EventSchema.safeParse(student({ action: 'review', ...fields })).success).toBe(false);
+  }
+});
 it('separates web public identity from authenticated coach events', async () => {
   const ctx = await makeContext();
   const coach = envelope('coach_action', {
