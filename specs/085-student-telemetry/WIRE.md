@@ -14,6 +14,7 @@
     album stage!:saved|denied|failed
     delivery stage!:confirm|linked|retry|removed|replaced|failed send_id! attachment_id
     feedback stage!:shown|click|opened|failed|visible_2s|marker|displayed|display_failed|dwell kind!:text|video|marker|annotation entry!:coach|replay feedback_id marker_id attachment_id open_id! duration_ms
+    review stage!:shown|open entry!:reward|dock
     message stage!:shown|open|exit|confirm|accepted|failed|retry|selected|coverage kind!:note|chat|share phase:before|during|after|unknown message_id client_id visit_id coverage:all|partial|none|no_records|load_failed attachment:none|included|pending|failed is_logged total visible
 
 completion 每次操作一次，set_result 每个结果一条（首次 method 不被后续修正覆盖），批量 operation_id 相同。计时器、相机每次会话复用 operation_id，start 开录与主动结果记 offset_min。delivery.confirm 每片一次，linked 持久上传回执取 attachment_id、set_log_id、同 send_id，自动重试不产生 confirm。album 不带任何上下文。feedback 一次打开同一 open_id，主动看文字用 opened，打点用 marker，图显示用 displayed。message 选组复用 visit_id；成功回执带 message_id 或业务 client_id。缺证据留未知，不生成业务假值。

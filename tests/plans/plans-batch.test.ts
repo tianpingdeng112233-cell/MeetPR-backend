@@ -27,7 +27,7 @@ function setBody(setNumber = 1, targetValue = '100') {
   } as const;
 }
 
-function upsertDay(weekNumber: number, dayOfWeek: number) {
+function upsertDay(weekNumber: number, dayOfWeek: number, weight = '100') {
   return {
     week_number: weekNumber,
     day_of_week: dayOfWeek,
@@ -38,7 +38,7 @@ function upsertDay(weekNumber: number, dayOfWeek: number) {
         is_main_lift: true,
         sort_order: 0,
         notes: null,
-        sets: [setBody()],
+        sets: [setBody(1, weight)],
       },
     ],
   };
@@ -151,6 +151,25 @@ function batch(ctx: TestContext, planId: string, body: object, token = ctx.coach
   return request(ctx.app).post(`/plans/${planId}/days/batch`).set(auth(token)).send(body);
 }
 
+async function expectPlanUpdate(ctx: TestContext, planId: string, extended: boolean) {
+  const rows = await ctx.db
+    .selectFrom('notification_outbox')
+    .select(['recipient_id', 'payload'])
+    .where('event_type', '=', 'plan_updated')
+    .execute();
+  expect(rows).toEqual([
+    {
+      recipient_id: ids.trainee,
+      payload: {
+        coach_name: 'Coach A',
+        student_id: ids.trainee,
+        plan_id: planId,
+        ...(extended && { training_extended: true }),
+      },
+    },
+  ]);
+}
+
 describe('POST /plans/:id/days/batch', () => {
   it('086 derives both flags in a batch and preserves a logged row in the plan', async () => {
     const ctx = await makeBatchContext();
@@ -252,9 +271,147 @@ describe('POST /plans/:id/days/batch', () => {
         coach_name: 'Coach A',
         student_id: ids.trainee,
         plan_id: plan.planId,
+        training_extended: true,
       },
     });
     expect(rows[0]?.aggregate_id).not.toBe(plan.planId);
+  });
+
+  it.each([
+    { change: 'edit earlier day', remove: [0], upsert_days: [upsertDay(1, 1, '120')] },
+    { change: 'rebuild last slot', remove: [1], upsert_days: [upsertDay(2, 1)] },
+    { change: 'delete last day', remove: [1], upsert_days: [] },
+    {
+      change: 'delete last and edit earlier day',
+      remove: [0, 1],
+      upsert_days: [upsertDay(1, 1, '120')],
+    },
+  ])('keeps the original plan_updated copy on $change', async ({ remove, upsert_days }) => {
+    const ctx = await makeBatchContext(true);
+    const { planId, dayId } = await createPublishedPlan(ctx);
+    const last = await addDayTree(ctx, planId, 2, 1);
+    const delete_day_ids = remove.map((index) => [dayId, last.dayId][index]);
+    const response = await batch(ctx, planId, { delete_day_ids, upsert_days });
+    expect(response.status).toBe(200);
+    await expectPlanUpdate(ctx, planId, false);
+  });
+
+  it('keeps the original copy when a retained placeholder is filled in the middle', async () => {
+    const ctx = await makeBatchContext(true);
+    const { planId } = await createPublishedPlan(ctx);
+    await addDayTree(ctx, planId, 3, 1);
+    const slot = await ctx.db
+      .insertInto('plan_days')
+      .values({
+        plan_id: planId,
+        week_number: 2,
+        day_of_week: 7,
+        sort_order: 0,
+        is_placeholder: true,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const response = await request(ctx.app)
+      .post(`/plans/${planId}/days/batch?allow_empty_training_days=true`)
+      .set(auth(ctx.coachToken))
+      .send({ delete_day_ids: [slot.id], upsert_days: [upsertDay(2, 7)] });
+    expect(response.status).toBe(200);
+    expect(response.body.days[1].id).toBe(slot.id);
+    await expectPlanUpdate(ctx, planId, false);
+  });
+
+  it('compares sort_order within the same weekday', async () => {
+    const ctx = await makeBatchContext(true);
+    const { planId } = await createPublishedPlan(ctx);
+    const response = await batch(ctx, planId, {
+      upsert_days: [{ ...upsertDay(1, 1), sort_order: 1 }],
+    });
+    expect(response.status).toBe(200);
+    await expectPlanUpdate(ctx, planId, true);
+  });
+
+  it('keeps the original copy when filling a legacy empty day without a placeholder flag', async () => {
+    const ctx = await makeBatchContext(true);
+    const { planId } = await createPublishedPlan(ctx);
+    const empty = await ctx.db
+      .insertInto('plan_days')
+      .values({
+        plan_id: planId,
+        week_number: 4,
+        day_of_week: 1,
+        sort_order: 0,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const response = await batch(ctx, planId, {
+      delete_day_ids: [empty.id],
+      upsert_days: [upsertDay(4, 1)],
+    });
+    expect(response.status).toBe(200);
+    await expectPlanUpdate(ctx, planId, false);
+  });
+
+  it('keeps the original copy when only restoring the last rest day', async () => {
+    const ctx = await makeContext(undefined, {
+      config: { PLAN_REST_DAYS_ENABLED: true, PUSH_ENABLED: true },
+    });
+    const { planId } = await createPublishedPlan(ctx);
+    const last = await addDayTree(ctx, planId, 2, 1);
+    await ctx.db
+      .updateTable('plan_days')
+      .set({ is_rest: true })
+      .where('id', '=', last.dayId)
+      .execute();
+    const response = await batch(ctx, planId, {
+      day_types: [{ day_id: last.dayId, is_rest: false }],
+    });
+    expect(response.status).toBe(200);
+    await expectPlanUpdate(ctx, planId, false);
+  });
+
+  it('keeps the original copy when there was no visible training day', async () => {
+    const ctx = await makeBatchContext(true);
+    const { planId, dayId } = await createPublishedPlan(ctx);
+    await ctx.db.updateTable('plan_days').set({ is_rest: true }).where('id', '=', dayId).execute();
+    const response = await batch(ctx, planId, { upsert_days: [upsertDay(2, 1)] });
+    expect(response.status).toBe(200);
+    await expectPlanUpdate(ctx, planId, false);
+  });
+
+  it('keeps the original copy when only a later rest day with exercises is added', async () => {
+    const ctx = await makeContext(undefined, {
+      config: { PLAN_REST_DAYS_ENABLED: true, PUSH_ENABLED: true },
+    });
+    const { planId } = await createPublishedPlan(ctx);
+    const response = await batch(ctx, planId, {
+      upsert_days: [{ ...upsertDay(1, 7), is_rest: true }],
+    });
+    expect(response.status).toBe(200);
+    await expectPlanUpdate(ctx, planId, false);
+  });
+
+  it('keeps the original copy when a new week only has a placeholder', async () => {
+    const ctx = await makeBatchContext(true);
+    const { planId } = await createPublishedPlan(ctx);
+    const response = await request(ctx.app)
+      .post(`/plans/${planId}/days/batch?allow_empty_training_days=true`)
+      .set(auth(ctx.coachToken))
+      .send({
+        plan_patch: { plan_weeks: 5 },
+        upsert_days: [{ ...upsertDay(5, 1), exercises: [] }],
+      });
+    expect(response.status).toBe(200);
+    await expectPlanUpdate(ctx, planId, false);
+  });
+
+  it.each([
+    { push: true, body: { plan_patch: { plan_weeks: 5 } } },
+    { push: false, body: { upsert_days: [upsertDay(2, 1)] } },
+  ])('preserves the enqueue gate for %j', async ({ push, body }) => {
+    const ctx = await makeBatchContext(push);
+    const { planId } = await createPublishedPlan(ctx);
+    expect((await batch(ctx, planId, body)).status).toBe(200);
+    expect(await ctx.db.selectFrom('notification_outbox').select('id').execute()).toEqual([]);
   });
 
   it('enqueues separate plan_updated rows for consecutive batches on one plan', async () => {
@@ -731,13 +888,7 @@ describe('POST /plans/:id/days/batch', () => {
         .where('id', '=', setLog.id)
         .executeTakeFirst(),
     ).toEqual(historyBefore);
-    expect(
-      await ctx.db
-        .selectFrom('notification_outbox')
-        .select(['event_type', 'recipient_id'])
-        .where('event_type', '=', 'plan_updated')
-        .execute(),
-    ).toEqual([{ event_type: 'plan_updated', recipient_id: ids.trainee }]);
+    await expectPlanUpdate(ctx, plan.planId, true);
   });
 
   it.each([
@@ -1062,7 +1213,9 @@ it('publishes prescribed days while retaining unfilled dates for the coach', asy
 });
 
 it('fills a retained empty date after partial publication and delivers it to the student', async () => {
-  const ctx = await makeContext(undefined, { config: { PLAN_REST_DAYS_ENABLED: true } });
+  const ctx = await makeContext(undefined, {
+    config: { PLAN_REST_DAYS_ENABLED: true, PUSH_ENABLED: true },
+  });
   try {
     const plan = await createDraftPlan(ctx);
     const stored = await batch(ctx, plan.id, {
@@ -1089,6 +1242,7 @@ it('fills a retained empty date after partial publication and delivers it to the
     ]);
     // Filling keeps the slot's calendar identity, so its shifts and links survive.
     expect(student.body.days[1].id).toBe(placeholderId);
+    await expectPlanUpdate(ctx, plan.id, true);
     const coach = await request(ctx.app)
       .get(`/plans/${plan.id}?include_rest_days=true`)
       .set(auth(ctx.coachToken));

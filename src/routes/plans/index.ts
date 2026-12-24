@@ -13,6 +13,7 @@ import {
   trainingProgress,
   visibleToLegacyStudent,
 } from '../../domain/plan-handoff';
+import { trainingExtended } from '../../domain/plan-notice';
 import {
   lockPlanShiftContext,
   lockPlanCalendarChange,
@@ -2170,6 +2171,14 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         const calendar = await lockPlanCalendarChange(trx, plan.id, user.id);
         if (!calendar) return { type: 'not-found' } as const;
+        let extended = false;
+        if (deps.pushEnabled && plan.status === 'published' && body.data.upsert_days.length) {
+          try {
+            extended = trainingExtended(calendar.days, body.data.upsert_days);
+          } catch {
+            deps.logger.warn({ planId: plan.id }, 'plan_notice_classification_failed');
+          }
+        }
         let currentPlan = calendar.plan;
         const planPatch =
           body.data.plan_patch && withPlanEndDate(currentPlan, body.data.plan_patch);
@@ -2589,6 +2598,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         return {
           type: 'batched',
+          extended,
           plan: currentPlan,
           daysDeleted: deletedDays.length,
           daysUpserted: body.data.upsert_days.length,
@@ -2663,6 +2673,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             ...(await pushDisplayNameFields(deps.db, user.id, 'coach_name')),
             student_id: plan.trainee_id,
             plan_id: plan.id,
+            ...(result.extended && { training_extended: true }),
           },
         }));
       }

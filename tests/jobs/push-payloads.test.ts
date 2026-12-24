@@ -137,31 +137,56 @@ describe('push payload builders', () => {
     expect(REGISTERED_PUSH_EVENT_TYPES).toContain('plan_shift_undone');
   });
 
-  it('builds the plan_updated contract in Chinese and English', () => {
-    const studentId = randomUUID();
-    const planId = randomUUID();
-    const payload = { coach_name: 'Coach A', student_id: studentId, plan_id: planId };
+  it.each([
+    {
+      locale: 'zh',
+      original: { title: '教练更新了你的计划', body: '教练调整了你正在练的计划，打开看看' },
+      extended: { title: '教练写好了后面的训练', body: '新的训练日已经排好，打开看看' },
+    },
+    {
+      locale: 'zh-Hant',
+      original: { title: '教練更新了你的課表', body: '教練調整了你正在練的課表，開啟看看' },
+      extended: { title: '教練寫好了後面的訓練', body: '新的訓練日已經排好，開啟看看' },
+    },
+    {
+      locale: 'en',
+      original: { title: 'Your plan was updated', body: 'Your coach adjusted your current plan' },
+      extended: {
+        title: 'Your coach added more training',
+        body: 'New sessions are ready. Take a look',
+      },
+    },
+  ] as const)(
+    'changes only the plan_updated alert for more training in $locale',
+    ({ locale, original, extended }) => {
+      const studentId = randomUUID();
+      const planId = randomUUID();
+      const payload = { coach_name: 'Coach A', student_id: studentId, plan_id: planId };
+      const routing = {
+        collapseId: `plan-updated-${planId}`,
+        threadId: 'plan_updated',
+        custom: { kind: 'plan_updated', student_id: studentId, plan_id: planId },
+      };
 
-    expect(buildPushPayload('plan_updated', payload)).toEqual({
-      alert: {
-        title: '教练更新了你的计划',
-        body: '教练调整了你正在练的计划，打开看看',
-      },
-      collapseId: `plan-updated-${planId}`,
-      threadId: 'plan_updated',
-      custom: { kind: 'plan_updated', student_id: studentId, plan_id: planId },
-    });
-    expect(buildPushPayload('plan_updated', payload, 'en')).toEqual({
-      alert: {
-        title: 'Your plan was updated',
-        body: 'Your coach adjusted your current plan',
-      },
-      collapseId: `plan-updated-${planId}`,
-      threadId: 'plan_updated',
-      custom: { kind: 'plan_updated', student_id: studentId, plan_id: planId },
-    });
-    expect(REGISTERED_PUSH_EVENT_TYPES).toContain('plan_updated');
-  });
+      expect(REGISTERED_PUSH_EVENT_TYPES).toContain('plan_updated');
+      expect(buildPushPayload('plan_updated', JSON.stringify(payload), locale)).toEqual({
+        ...routing,
+        alert: original,
+      });
+      expect(
+        buildPushPayload('plan_updated', { ...payload, training_extended: true }, locale),
+      ).toEqual({
+        ...routing,
+        alert: extended,
+      });
+      expect(
+        buildPushPayload('plan_updated', { ...payload, training_extended: false }, locale),
+      ).toEqual({
+        ...routing,
+        alert: original,
+      });
+    },
+  );
 
   it('builds the plan_published contract from the existing outbox payload', () => {
     const traineeId = randomUUID();
