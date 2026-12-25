@@ -150,7 +150,11 @@ async function withWritablePlanDay<T extends { id: string } | null>(
   studentId: string,
   dayId: string | null,
   write: (db: Kysely<Database>) => Promise<T>,
-  options: { requireCoach?: boolean; completionEnabled: boolean },
+  options: {
+    requireCoach?: boolean;
+    completionEnabled: boolean;
+    silentCompletionLeavesOpen: boolean;
+  },
 ): Promise<T> {
   if (!dayId) return write(db);
   return db.transaction().execute(async (trx) => {
@@ -197,7 +201,15 @@ async function withWritablePlanDay<T extends { id: string } | null>(
       student !== null && coachId !== null && !(await dayHasLoggedSets(trx, studentId, day.id));
     const saved = await write(trx);
     if (student && saved !== null)
-      await completeAfterSet(trx, studentId, coachId, day.id, student.timezone, first);
+      await completeAfterSet(
+        trx,
+        studentId,
+        coachId,
+        day.id,
+        student.timezone,
+        first,
+        options.silentCompletionLeavesOpen,
+      );
     return saved;
   });
 }
@@ -207,6 +219,7 @@ export async function upsertSetLog(
   studentId: string,
   input: SetLogInput,
   completionEnabled = false,
+  silentCompletionLeavesOpen = false,
 ): Promise<SetLogResult> {
   const failed = defaultFailed(input.failed);
 
@@ -300,7 +313,7 @@ export async function upsertSetLog(
         .returning(['id', 'logged_at'])
         .executeTakeFirstOrThrow();
     },
-    { requireCoach: input.is_warmup ?? false, completionEnabled },
+    { requireCoach: input.is_warmup ?? false, completionEnabled, silentCompletionLeavesOpen },
   );
 
   return {
@@ -354,8 +367,10 @@ export async function upsertAdhocSetLog(
   studentId: string,
   input: AdhocSetLogInput,
   completionEnabled = false,
+  silentCompletionLeavesOpen = false,
 ): Promise<SetLogResult> {
   const dayId = input.plan_day_id ?? null;
+  const options = { completionEnabled, silentCompletionLeavesOpen };
   try {
     return await withWritablePlanDay(
       db,
@@ -386,7 +401,7 @@ export async function upsertAdhocSetLog(
           .executeTakeFirstOrThrow();
         return { id: row.id, logged_at: timestamp(row.logged_at) };
       },
-      { completionEnabled },
+      options,
     );
   } catch (error: unknown) {
     if (!isUniqueViolation(error)) {
@@ -397,7 +412,7 @@ export async function upsertAdhocSetLog(
       studentId,
       input.plan_day_id ?? null,
       (lockedDb) => updateAdhocSetLog(lockedDb, studentId, input),
-      { completionEnabled },
+      options,
     );
     if (raced === null) {
       const existing = await db

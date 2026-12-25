@@ -187,6 +187,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     setsRouter({
       db: deps.db,
       completionEnabled: deps.config.DAY_COMPLETION_V2_ENABLED === true,
+      silentCompletionLeavesOpen: deps.config.SILENT_COMPLETION_LEAVES_OPEN === true,
       pushEnabled: deps.config.PUSH_ENABLED,
     }),
   );

@@ -30,6 +30,7 @@ interface SetsRouterDeps {
   db: Kysely<Database>;
   pushEnabled?: boolean;
   completionEnabled?: boolean;
+  silentCompletionLeavesOpen?: boolean;
 }
 
 const UuidSchema = z.string().uuid();
@@ -182,6 +183,7 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
               failed: body.data.failed,
             },
             deps.completionEnabled,
+            deps.silentCompletionLeavesOpen,
           );
         } catch (error: unknown) {
           if (error instanceof SetLogValidationError) {
@@ -248,6 +250,7 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
             failed: body.data.failed,
           },
           deps.completionEnabled,
+          deps.silentCompletionLeavesOpen,
         );
       } catch (error: unknown) {
         if (error instanceof PlanDayRestError) {
