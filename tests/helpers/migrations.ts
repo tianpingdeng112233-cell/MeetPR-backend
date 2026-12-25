@@ -164,3 +164,23 @@ export function createContactInboxDb() {
   );
   return mem;
 }
+
+export function registerJsonbFunctions(mem: ReturnType<typeof newDb>) {
+  const db = mem.public;
+  // pg-mem lacks these PostgreSQL JSONB functions.
+  db.registerFunction({
+    name: 'jsonb_typeof',
+    args: [DataType.jsonb],
+    returns: DataType.text,
+    implementation: (v: unknown) => (Array.isArray(v) ? 'array' : typeof v),
+  });
+  db.registerFunction({
+    name: 'jsonb_array_length',
+    args: [DataType.jsonb],
+    returns: DataType.integer,
+    implementation: (v: unknown) => {
+      if (!Array.isArray(v)) throw new Error('not an array');
+      return v.length;
+    },
+  });
+}

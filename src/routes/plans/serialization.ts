@@ -1,3 +1,4 @@
+import { formatTempo } from './tempo';
 import {
   bodyweightCoachNote,
   intensityState,
@@ -110,6 +111,9 @@ export interface PlanSetResponse {
 }
 
 export interface PlanExerciseResponse {
+  tempo?: PlanExerciseRow['tempo'];
+  tempo_label?: string | null;
+  tempo_text?: string | null;
   row_key?: string;
   id: string;
   plan_day_id: string;
@@ -299,15 +303,24 @@ export function toPlanExercise(
   sets: PlanSetResponse[] = [],
   hasLogs = false,
   version = 1,
+  tempoView: 'structured' | PreferredLocale = 'structured',
 ): PlanExerciseResponse {
+  const structured = tempoView === 'structured';
+  const formatted = row.tempo && formatTempo(row.tempo, structured ? undefined : tempoView);
+  const hint = !structured && formatted?.legacy_hint;
   return {
+    ...(structured && {
+      tempo: row.tempo ?? null,
+      tempo_label: formatted?.tempo_label ?? null,
+      tempo_text: formatted?.tempo_text ?? null,
+    }),
     ...(version >= 3 ? { row_key: row.row_key } : {}),
     id: row.id,
     plan_day_id: row.plan_day_id,
     exercise_id: row.exercise_id,
     is_main_lift: row.is_main_lift,
     sort_order: row.sort_order,
-    notes: row.notes,
+    notes: hint ? (row.notes ? hint + '\n' + row.notes : hint) : row.notes,
     target: row.target ?? null,
     has_logs: hasLogs,
     sets,

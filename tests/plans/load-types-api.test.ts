@@ -1,3 +1,4 @@
+import { invalidTempos } from './tempo-fixtures';
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
 import { supertestApp as request } from '../helpers/supertest';
@@ -1791,7 +1792,7 @@ it('091 creates stable plan-local keys and checks the final batch tree before de
 
 const ref = { ref_row_key: rowKey, ref_set_number: 1 };
 const percent = { ...baseSet(2), load_mode: 'pct', pct_anchor: 'top_set', target_pct: 92, ...ref };
-const dropRef = { ...baseSet(3), load_mode: 'free_weight', top_set_drop_kg: 10, ...ref };
+const dropRef = { ...baseSet(3), load_mode: 'free_weight', top_set_drop_kg: 10, ...ref } as const;
 it('091 writes references and lift overrides on create, patch and batch, clearing obsolete anchors', async () => {
   const { ctx, plan, coach, batch, read } = await referencePlan();
   const create = (data: object) => createSet(ctx, plan.planExerciseId, data).set(v3);
@@ -2288,4 +2289,548 @@ it('091 fills no inferred weight and uses an explicit fill as a later reference'
     { ref_actual_kg: null },
     { ref_actual_kg: '123.50' },
   ]);
+});
+
+const tempo = [
+  { seconds: 3, phase: '控制下降' },
+  { seconds: 0, phase: '底部暂停' },
+];
+const tempoFields = { tempo, tempo_label: '3-0', tempo_text: '控制下降3秒，底部不停' };
+const emptyTempo = { tempo: null, tempo_label: null, tempo_text: null };
+
+it('097 creates, reads and patches tempo, distinguishing omission from clearing', async () => {
+  const { ctx, plan, coach, read } = await referencePlan();
+  const created = await request(ctx.app)
+    .post('/plans/days/' + plan.dayId + '/exercises')
+    .set(coach)
+    .send({ ...row, tempo: [{ seconds: 3, phase: ' 控制下降 ' }, tempo[1]], notes: '备注' })
+    .expect(201);
+  expect(created.body).toMatchObject({ ...tempoFields, notes: '备注' });
+  const patch = (data: object) =>
+    request(ctx.app)
+      .patch('/plans/exercises/' + responseId(created))
+      .set(coach)
+      .send(data);
+  expect((await patch({ sort_order: 2 }).expect(200)).body).toMatchObject(tempoFields);
+  const named = { seconds: 60, phase: '🏋'.repeat(24) };
+  const unnamed = { seconds: 0, phase: null };
+  const edited = await patch({
+    tempo: [named, { seconds: 0, phase: '  ' }, unnamed, unnamed, unnamed],
+  }).expect(200);
+  expect(edited.body).toMatchObject({
+    tempo: [named, unnamed, unnamed, unnamed, unnamed],
+    tempo_label: '60-0-0-0-0',
+  });
+  expect((await read('3', ctx.coachToken)).body.days[0].exercises[1]).toMatchObject(edited.body);
+  expect((await patch({ tempo: null }).expect(200)).body).toMatchObject(emptyTempo);
+  expect((await read('3', ctx.coachToken)).body.days[0].exercises[1]).toMatchObject(emptyTempo);
+});
+
+it('097 rejects malformed tempo across create, patch and batch even without target fields', async () => {
+  const { ctx, plan, coach, batch } = await referencePlan();
+  for (const invalid of invalidTempos) {
+    await request(ctx.app)
+      .post('/plans/days/' + plan.dayId + '/exercises')
+      .set(coach)
+      .send({ ...row, tempo: invalid })
+      .expect(422);
+    await request(ctx.app)
+      .patch('/plans/exercises/' + plan.planExerciseId)
+      .set(coach)
+      .send({ tempo: invalid })
+      .expect(422);
+    await batch(
+      [dayWith(1, { exercise_id: ids.exercise, sort_order: 0, tempo: invalid, sets: [] })],
+      [plan.dayId],
+    ).expect(422);
+  }
+});
+
+it('097 rebuild preserves tempo only for the same row and exercise, refuses ambiguous writes atomically', async () => {
+  const { ctx, plan, batch, read } = await referencePlan();
+  const first = { ...row, sets: [top] };
+  const fresh = { ...first, row_key: otherKey, sort_order: 2 };
+  const saved = await batch([dayWith(1, { ...first, tempo })], [plan.dayId]).expect(200);
+  expect(saved.body.days[0].exercises[0]).toMatchObject(tempoFields);
+  const before = (await read('3', ctx.coachToken)).body;
+  const oldId = before.days[0].id as string;
+  const conflict = await batch(
+    [dayWith(1, first, { ...fresh, row_key: undefined })],
+    [oldId],
+    {},
+  ).expect(409);
+  expect(conflict.body).toEqual({ error: 'PLAN_TEMPO_REQUIRES_UPDATE' });
+  expect((await read('3', ctx.coachToken)).body).toStrictEqual(before);
+  const kept = await batch([dayWith(1, first, fresh)], [oldId]).expect(200);
+  expect(kept.body.days[0].exercises).toMatchObject([tempoFields, emptyTempo]);
+  const switched = await ctx.db
+    .insertInto('exercises')
+    .values({
+      name: 'Pause bench',
+      exercise_type: 'accessory',
+      muscle_groups: [],
+      equipment: [],
+      movement_pattern: [],
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const changed = await batch(
+    [dayWith(1, { ...first, exercise_id: switched.id }, { ...fresh, tempo })],
+    [kept.body.days[0].id],
+  ).expect(200);
+  expect(changed.body.days[0].exercises).toMatchObject([emptyTempo, tempoFields]);
+  const cleared = await batch(
+    [dayWith(1, { ...fresh, tempo: null }, { ...first, tempo })],
+    [changed.body.days[0].id],
+  ).expect(200);
+  expect(cleared.body.days[0].exercises).toMatchObject([tempoFields, emptyTempo]);
+  const removed = await batch([dayWith(1, fresh)], [cleared.body.days[0].id]).expect(200);
+  expect(removed.body.days[0].exercises).toMatchObject([{ ...emptyTempo, row_key: otherKey }]);
+});
+
+it('097 varies student responses by exact capabilities and never writes hints back through the coach', async () => {
+  const { ctx, plan, batch, read } = await referencePlan();
+  const saved = await batch(
+    [
+      dayWith(
+        1,
+        { ...row, notes: '原备注', tempo, sets: [top] },
+        {
+          ...row,
+          sort_order: 2,
+          row_key: otherKey,
+          tempo: [{ seconds: 2, phase: null }],
+          sets: [top],
+        },
+      ),
+    ],
+    [plan.dayId],
+  ).expect(200);
+  const old = await read('').set('X-MeetPR-Caps', 'set-weight-nullable, tempo-v2').expect(200);
+  expect(old.headers.vary).toContain('X-MeetPR-Caps');
+  expect(old.body.days[0].exercises).toMatchObject([
+    { notes: '节奏 3-0：控制下降3秒，底部不停\n原备注' },
+    { notes: '节奏 2 秒' },
+  ]);
+  expect(JSON.stringify(old.body)).not.toContain('"tempo');
+  const en = await read().set('X-MeetPR-Locale', 'en').expect(200);
+  expect(en.body.days[0].exercises[1].notes).toBe('Tempo 2s');
+  const modern = await read('').set('X-MeetPR-Caps', 'set-weight-nullable, tempo').expect(200);
+  expect(modern.headers.vary).toContain('X-MeetPR-Caps');
+  expect(modern.headers.etag).not.toBe(old.headers.etag);
+  expect(modern.body.days[0].exercises[0]).toMatchObject({ ...tempoFields, notes: '原备注' });
+  const detail = (await read('3', ctx.coachToken)).body.days[0];
+  expect(detail.exercises).toStrictEqual(saved.body.days[0].exercises);
+  expect(detail.exercises[0]).toMatchObject({ ...tempoFields, notes: '原备注' });
+  const again = await batch([detail], [detail.id]).expect(200);
+  expect(again.body.days[0].exercises[0]).toMatchObject({ ...tempoFields, notes: '原备注' });
+  expect(again.body.days[0].exercises[1].notes).toBeNull();
+});
+
+it('097 keeps every legacy field across migration for a logged published plan with a referenced drop', async () => {
+  const ctx = await makeContext(undefined, { beforeTempoMigration: true });
+  // Match pg's NUMERIC strings instead of pg-mem's numbers.
+  await sql`ALTER TABLE plan_sets ALTER COLUMN target_value TYPE TEXT`.execute(ctx.db);
+  await migrateDrops(ctx);
+  const plan = await createPublishedPlan(ctx);
+  await ctx.db
+    .updateTable('plan_exercises')
+    .set({ row_key: rowKey, notes: '节奏 310' })
+    .where('id', '=', plan.planExerciseId)
+    .execute();
+  const next = await ctx.db
+    .insertInto('plan_days')
+    .values({ plan_id: plan.planId, week_number: 2, day_of_week: 1 })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const backoff = await ctx.db
+    .insertInto('plan_exercises')
+    .values({ plan_day_id: next.id, exercise_id: ids.exercise, row_key: otherKey })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const dropSet = await ctx.db
+    .insertInto('plan_sets')
+    .values({
+      ...dropRef,
+      plan_exercise_id: backoff.id,
+      set_type: 'backoff',
+      intensity_mode: 'rpe',
+      target_value: '10',
+    })
+    .returning(['id', 'created_at'])
+    .executeTakeFirstOrThrow();
+  await ctx.db
+    .insertInto('set_logs')
+    .values({
+      student_id: ids.trainee,
+      plan_exercise_id: plan.planExerciseId,
+      exercise_id: ids.exercise,
+      weight_kg: '110',
+      reps: 5,
+      completed: true,
+      set_index: 0,
+      logged_date: '2026-05-01',
+    })
+    .execute();
+  const read = async (version: string, caps?: string) =>
+    (
+      await request(ctx.app)
+        .get('/plans/' + plan.planId)
+        .set(auth(ctx.traineeToken))
+        .set('X-MeetPR-Targets', version)
+        .set(caps ? { 'X-MeetPR-Caps': caps } : {})
+        .expect(200)
+    ).body as PlanWithChildrenResponse;
+
+  // Pre-097 student contract. Only generated IDs and timestamps come from the fixture.
+  const times = await ctx.db
+    .selectFrom('plans')
+    .select(['created_at', 'updated_at'])
+    .where('id', '=', plan.planId)
+    .executeTakeFirstOrThrow();
+  const firstSet = await ctx.db
+    .selectFrom('plan_sets')
+    .select(['id', 'created_at'])
+    .where('plan_exercise_id', '=', plan.planExerciseId)
+    .executeTakeFirstOrThrow();
+  const header = {
+    id: plan.planId,
+    coach_id: ids.coach,
+    trainee_id: ids.trainee,
+    name: 'Published Block',
+    // This pg-mem fixture returns DATEs at midnight UTC.
+    start_date: '2026-05-01T00:00:00.000Z',
+    end_date: '2026-05-28T00:00:00.000Z',
+    plan_weeks: 4,
+    source: 'coach',
+    source_template_id: null,
+    status: 'published',
+    kind: 'regular',
+    block_type: null,
+    mesocycle_phase: null,
+    training_max: null,
+    tm_set_at: null,
+    published_at: null,
+    anchor_weekday: null,
+    total_shift_days: 0,
+    latest_shift: null,
+    latest_shift_created_at: null,
+    actual_completion_date_enabled: true,
+    created_at: times.created_at.toISOString(),
+    updated_at: times.updated_at.toISOString(),
+  };
+  const day = {
+    plan_id: plan.planId,
+    day_of_week: 1,
+    sort_order: 0,
+    shifted_to_date: null,
+    completed_at: null,
+    actual_completion_date: null,
+    completion_source: null,
+    coach_date: null,
+  };
+  const logged = {
+    id: plan.planExerciseId,
+    plan_day_id: plan.dayId,
+    exercise_id: ids.exercise,
+    is_main_lift: true,
+    sort_order: 0,
+    notes: '节奏 310',
+    target: null,
+    has_logs: true,
+  };
+  const unlogged = {
+    id: backoff.id,
+    plan_day_id: next.id,
+    exercise_id: ids.exercise,
+    is_main_lift: false,
+    sort_order: 0,
+    notes: null,
+    target: null,
+    has_logs: false,
+  };
+  const working = {
+    ...newFieldDefaults,
+    id: firstSet.id,
+    plan_exercise_id: plan.planExerciseId,
+    set_number: 1,
+    target_reps: 5,
+    target_reps_max: null,
+    set_type: 'working',
+    intensity_mode: 'weight',
+    target_value: '100.00',
+    target_weight: '100.00',
+    rest_seconds: null,
+    coach_note: null,
+    created_at: firstSet.created_at.toISOString(),
+  };
+  const drop = {
+    ...newFieldDefaults,
+    id: dropSet.id,
+    plan_exercise_id: backoff.id,
+    set_number: 3,
+    target_reps: 5,
+    target_reps_max: null,
+    set_type: 'backoff',
+    load_mode: 'free_weight',
+    intensity_mode: 'rpe',
+    target_value: '10.00',
+    top_set_drop_kg: '10.0',
+    rest_seconds: null,
+    coach_note: 'W1 周一 Competition Squat 第 1 组 -10 kg',
+    created_at: dropSet.created_at.toISOString(),
+  };
+  const firstDay = { ...day, id: plan.dayId, week_number: 1 };
+  const secondDay = { ...day, id: next.id, week_number: 2 };
+  const legacy = {
+    ...header,
+    days: [
+      { ...firstDay, exercises: [{ ...logged, sets: [working] }] },
+      { ...secondDay, exercises: [{ ...unlogged, sets: [drop] }] },
+    ],
+  };
+  const workingV3 = {
+    ...working,
+    ref_actual_kg: null,
+    ref_row_key: null,
+    ref_set_number: null,
+    pct_lift: null,
+  };
+  const dropV3 = {
+    ...drop,
+    coach_note: null,
+    ref_actual_kg: '110.00',
+    ref_row_key: rowKey,
+    ref_set_number: 1,
+    pct_lift: null,
+  };
+  const references = {
+    ...header,
+    days: [
+      { ...firstDay, exercises: [{ ...logged, row_key: rowKey, sets: [workingV3] }] },
+      { ...secondDay, exercises: [{ ...unlogged, row_key: otherKey, sets: [dropV3] }] },
+    ],
+  };
+  expect(await read('1')).toStrictEqual(legacy);
+  expect(await read('3')).toStrictEqual(references);
+  await sql.raw(readFileSync('db/migrations/0113-plan-exercise-tempo.sql', 'utf8')).execute(ctx.db);
+  const withEmptyTempo = (expected: typeof legacy | typeof references) => ({
+    ...expected,
+    days: expected.days.map((planDay) => ({
+      ...planDay,
+      exercises: planDay.exercises.map((exercise) => ({ ...exercise, ...emptyTempo })),
+    })),
+  });
+  for (const [version, old] of [
+    ['1', legacy],
+    ['3', references],
+  ] as const) {
+    expect(await read(version)).toStrictEqual(old);
+    expect(await read(version, 'tempo')).toStrictEqual(withEmptyTempo(old));
+  }
+  await request(ctx.app)
+    .patch('/plans/exercises/' + plan.planExerciseId)
+    .set(auth(ctx.coachToken))
+    .set(v3)
+    .send({ tempo })
+    .expect(409);
+  await request(ctx.app)
+    .post('/plans/' + plan.planId + '/days/batch')
+    .set(auth(ctx.coachToken))
+    .set(v3)
+    .send({
+      delete_day_ids: [plan.dayId],
+      upsert_days: [dayWith(1, { ...row, tempo, sets: [top] })],
+    })
+    .expect(409);
+  expect(await read('3', 'tempo')).toStrictEqual(withEmptyTempo(references));
+});
+
+it('097 phase history is coach-only, newest named entry per exercise and length, ordered across plan statuses', async () => {
+  const ctx = await makeContext();
+  const history = (token = ctx.coachToken) =>
+    request(ctx.app).get('/coach/tempo-phases').set(auth(token));
+  await history(ctx.traineeToken).expect(403);
+  const examples = [
+    ['completed', ['旧', null]],
+    ['published', ['下降']],
+    ['draft', [null, '锁定']],
+    ['published', [null, null]],
+    ['completed', ['下降', '暂停', '站起']],
+  ] as const;
+  const plans = [];
+  for (const [index, [status, phases]] of examples.entries()) {
+    const plan = await createPublishedPlan(ctx);
+    plans.push(plan);
+    await ctx.db
+      .updateTable('plans')
+      .set({ status, updated_at: new Date(Date.UTC(2026, 0, index + 1)) })
+      .where('id', '=', plan.planId)
+      .execute();
+    await ctx.db
+      .updateTable('plan_exercises')
+      .set({ tempo: JSON.stringify(phases.map((phase) => ({ seconds: 1, phase }))) })
+      .where('id', '=', plan.planExerciseId)
+      .execute();
+  }
+  const own = [
+    { exercise_id: ids.exercise, count: 3, phases: ['下降', '暂停', '站起'] },
+    { exercise_id: ids.exercise, count: 2, phases: [null, '锁定'] },
+    { exercise_id: ids.exercise, count: 1, phases: ['下降'] },
+  ];
+  expect((await history().expect(200)).body).toStrictEqual({ items: own });
+  expect((await history(ctx.otherCoachToken).expect(200)).body).toStrictEqual({ items: [] });
+  const published = plans[1];
+  if (!published) throw new Error('Missing published plan');
+  await request(ctx.app)
+    .patch('/plans/exercises/' + published.planExerciseId)
+    .set(auth(ctx.coachToken))
+    .set(v3)
+    .send({ tempo: [{ seconds: 0, phase: '起身' }] })
+    .expect(200);
+  expect((await history()).body.items[0]).toStrictEqual({
+    exercise_id: ids.exercise,
+    count: 1,
+    phases: ['起身'],
+  });
+});
+
+it('097 returns at most 200 phase groups even when more exercises have named phases', async () => {
+  const ctx = await makeContext();
+  const plan = await createPublishedPlan(ctx);
+  const exercises = await ctx.db
+    .insertInto('exercises')
+    .values(
+      Array.from({ length: 41 }, (_, index) => ({
+        name: 'Pause ' + String(index),
+        exercise_type: 'accessory' as const,
+        muscle_groups: [],
+        equipment: [],
+        movement_pattern: [],
+      })),
+    )
+    .returning('id')
+    .execute();
+  await ctx.db
+    .insertInto('plan_exercises')
+    .values(
+      exercises.flatMap(({ id }) =>
+        Array.from({ length: 5 }, (_, index) => ({
+          plan_day_id: plan.dayId,
+          exercise_id: id,
+          tempo: JSON.stringify(
+            [...Array<null>(index).fill(null), '停留'].map((phase) => ({ seconds: 1, phase })),
+          ),
+        })),
+      ),
+    )
+    .execute();
+  const response = await request(ctx.app)
+    .get('/coach/tempo-phases')
+    .set(auth(ctx.coachToken))
+    .expect(200);
+  expect(response.body.items).toHaveLength(200);
+  expect(response.body.items[4]).toMatchObject({
+    count: 5,
+    phases: [null, null, null, null, '停留'],
+  });
+});
+
+it('097 advances the plan version even if the tempo writer started before the previous save', async () => {
+  const { ctx, plan, coach, read } = await referencePlan();
+  const previous = new Date('2099-01-01T00:00:00.000Z');
+  await ctx.db
+    .updateTable('plans')
+    .set({ updated_at: previous })
+    .where('id', '=', plan.planId)
+    .execute();
+  await request(ctx.app)
+    .patch('/plans/exercises/' + plan.planExerciseId)
+    .set(coach)
+    .send({ tempo })
+    .expect(200);
+  const current = (await read('3', ctx.coachToken)).body as PlanWithChildrenResponse;
+  expect(Date.parse(current.updated_at)).toBeGreaterThan(previous.getTime());
+});
+
+it('097 protects tempo on DELETE unless the coach sends the exact capability', async () => {
+  const { ctx, plan, coach, read } = await referencePlan();
+  const created = await request(ctx.app)
+    .post('/plans/days/' + plan.dayId + '/exercises')
+    .set(coach)
+    .send({ ...row, tempo })
+    .expect(201);
+  const remove = (id: string) =>
+    request(ctx.app)
+      .delete('/plans/exercises/' + id)
+      .set(coach);
+  const before = (await read('3', ctx.coachToken)).body;
+  const conflict = { error: 'PLAN_TEMPO_REQUIRES_UPDATE' };
+  await remove(responseId(created)).expect(409, conflict);
+  await remove(responseId(created)).set('X-MeetPR-Caps', 'tempo-v2').expect(409, conflict);
+  expect((await read('3', ctx.coachToken)).body).toStrictEqual(before);
+  await remove(responseId(created)).set('X-MeetPR-Caps', 'set-weight-nullable, tempo').expect(204);
+  await remove(plan.planExerciseId).expect(204);
+});
+
+it('097 clears omitted tempo only when PATCH changes the exercise identity', async () => {
+  const { ctx, plan, coach, read } = await referencePlan();
+  const otherId = 'abcdefab-1000-4000-8000-000000000001';
+  await ctx.db
+    .insertInto('exercises')
+    .values({
+      id: otherId,
+      name: 'Pause squat',
+      exercise_type: 'accessory',
+      muscle_groups: [],
+      equipment: [],
+      movement_pattern: [],
+    })
+    .execute();
+  const patch = (data: object) =>
+    request(ctx.app)
+      .patch('/plans/exercises/' + plan.planExerciseId)
+      .set(coach)
+      .send(data)
+      .expect(200);
+  expect((await patch({ exercise_id: otherId, tempo })).body).toMatchObject(tempoFields);
+  expect((await patch({ exercise_id: otherId })).body).toMatchObject(tempoFields);
+  expect((await patch({ exercise_id: otherId.toUpperCase() })).body).toMatchObject(tempoFields);
+  const before = (await read('3', ctx.coachToken)).body.updated_at as string;
+  expect((await patch({ exercise_id: ids.exercise })).body).toMatchObject(emptyTempo);
+  const after = (await read('3', ctx.coachToken)).body as PlanWithChildrenResponse;
+  expect(after.days[0]?.exercises[0]).toMatchObject({ exercise_id: ids.exercise, ...emptyTempo });
+  expect(Date.parse(after.updated_at)).toBeGreaterThan(Date.parse(before));
+});
+
+it('097 advances updated_at only for a different tempo value, ignoring JSON key order', async () => {
+  const { ctx, plan, coach, read } = await referencePlan();
+  // PostgreSQL JSONB can return keys in a different order from the parsed PATCH.
+  await ctx.db
+    .updateTable('plan_exercises')
+    .set({
+      tempo: JSON.stringify([
+        { phase: '控制下降', seconds: 3 },
+        { phase: '底部暂停', seconds: 0 },
+      ]),
+    })
+    .where('id', '=', plan.planExerciseId)
+    .execute();
+  const version = async () =>
+    Date.parse((await read('3', ctx.coachToken)).body.updated_at as string);
+  const save = async (data: object) => {
+    await request(ctx.app)
+      .patch('/plans/exercises/' + plan.planExerciseId)
+      .set(coach)
+      .send(data)
+      .expect(200);
+    return version();
+  };
+  const initial = await version();
+  expect(await save({ tempo, notes: '备注' })).toBe(initial);
+  const changed = await save({ tempo: [{ seconds: 3, phase: '下降' }, tempo[1]] });
+  expect(changed).toBeGreaterThan(initial);
+  const cleared = await save({ tempo: null });
+  expect(cleared).toBeGreaterThan(changed);
+  expect(await save({ tempo: null })).toBe(cleared);
 });

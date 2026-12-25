@@ -1,3 +1,4 @@
+import { invalidTempos } from './tempo-fixtures';
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
 import { supertestApp as request } from '../helpers/supertest';
@@ -376,4 +377,91 @@ it('091 hides template keys on old reads and prevents a lossy overwrite or delet
     .expect(409, { error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
   await request(ctx.app).delete(url).set(old).expect(409, { error: 'PLAN_TARGETS_REQUIRE_UPDATE' });
   await request(ctx.app).delete(url).set(old).set('X-MeetPR-Targets', '3').expect(204);
+});
+
+it('097 round-trips tempo and rejects invalid template phases', async () => {
+  const tempo = [{ seconds: 2, phase: '底部暂停' }];
+  const saved = await post({ ...body, content: withExercises([{ ...exercise, tempo }]) }).expect(
+    201,
+  );
+  const url = path + '/' + String(saved.body.id);
+  expect((await request(ctx.app).get(url).set(auth(ctx.coachToken))).body.content).toStrictEqual(
+    withExercises([{ ...exercise, tempo }]),
+  );
+  for (const invalid of invalidTempos) {
+    const bad = { ...body, content: withExercises([{ ...exercise, tempo: invalid }]) };
+    await post(bad).expect(422);
+    await request(ctx.app).put(url).set(auth(ctx.coachToken)).send(bad).expect(422);
+  }
+});
+
+it('097 blocks keyless replacement of a tempo template, preserves keyed omissions and accepts explicit clears', async () => {
+  const tempo = [{ seconds: 2, phase: '底部暂停' }];
+  const keyed = { ...exercise, row_key: ids.exercise };
+  const headers = { ...auth(ctx.coachToken), 'X-MeetPR-Targets': '3' };
+  const payload = (item: object) => ({ name: 'Pause', content: withExercises([item]) });
+  const created = await post(payload({ ...keyed, tempo }))
+    .set(headers)
+    .expect(201);
+  const url = path + '/' + String(created.body.id);
+  const conflict = await request(ctx.app)
+    .put(url)
+    .set(auth(ctx.coachToken))
+    .send(payload(exercise))
+    .expect(409);
+  expect(conflict.body).toEqual({ error: 'PLAN_TEMPO_REQUIRES_UPDATE' });
+  expect((await request(ctx.app).get(url).set(headers)).body).toStrictEqual(created.body);
+  const replace = (item: object) =>
+    request(ctx.app).put(url).set(headers).send(payload(item)).expect(200);
+  expect((await replace(keyed)).body.content).toStrictEqual(created.body.content);
+  const edited = await replace({ ...keyed, tempo: [{ seconds: 3, phase: '  ' }] });
+  expect(edited.body.content).toStrictEqual(
+    withExercises([{ ...keyed, tempo: [{ seconds: 3, phase: null }] }]),
+  );
+  expect((await replace({ ...keyed, tempo: null })).body.content).toStrictEqual(
+    withExercises([{ ...keyed, tempo: null }]),
+  );
+});
+
+it('097 assigns distinct template keys on POST and PUT before a keyed legacy save', async () => {
+  const headers = { ...auth(ctx.coachToken), 'X-MeetPR-Targets': '3' };
+  const timed = { ...exercise, tempo: [{ seconds: 2, phase: '暂停' }] };
+  const keyed = { ...timed, row_key: ids.exercise };
+  const plain = { ...exercise, tempo: null };
+  const payload = {
+    ...body,
+    content: {
+      weeks: [
+        { days: [{ ...day, exercises: [timed, plain] }] },
+        { days: [{ ...day, exercises: [timed, keyed] }] },
+      ],
+    },
+  };
+  const saved = await post(payload).set(headers).expect(201);
+  const url = path + '/' + String(saved.body.id);
+  const replace = (data: object) => request(ctx.app).put(url).set(headers).send(data);
+  const checkKeys = async (expected: unknown) => {
+    const stored = (await request(ctx.app).get(url).set(headers).expect(200)).body;
+    expect(stored).toStrictEqual(expected);
+    const [first, second] = stored.content.weeks;
+    const a = first.days[0].exercises[0].row_key as string;
+    const b = second.days[0].exercises[0].row_key as string;
+    for (const key of [a, b])
+      expect(key).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    expect(new Set([a, b, ids.exercise]).size).toBe(3);
+    expect(first.days[0].exercises[1]).toStrictEqual(plain);
+    expect(second.days[0].exercises[1]).toStrictEqual(keyed);
+    return a;
+  };
+  await checkKeys(saved.body);
+  await replace({ ...body, content: withExercises([timed, exercise]) }).expect(409, {
+    error: 'PLAN_TEMPO_REQUIRES_UPDATE',
+  });
+  const updated = await replace(payload).expect(200);
+  const key = await checkKeys(updated.body);
+  const legacy = await replace({
+    ...body,
+    content: withExercises([{ ...exercise, row_key: key }]),
+  }).expect(200);
+  expect(legacy.body.content).toStrictEqual(withExercises([{ ...timed, row_key: key }]));
 });

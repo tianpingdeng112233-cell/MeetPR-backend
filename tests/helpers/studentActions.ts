@@ -1,3 +1,4 @@
+import { registerJsonbFunctions } from './migrations';
 import fs from 'node:fs';
 
 import { randomUUID } from 'node:crypto';
@@ -597,6 +598,7 @@ export async function makeContext(
   logger = pino({ level: 'silent' }),
   extras: {
     beforeReferenceMigration?: boolean;
+    beforeTempoMigration?: boolean;
     oss?: OssService;
     hub?: RealtimeHub;
     afterQuery?: (sql: string, rowCount: number) => Promise<void>;
@@ -605,6 +607,7 @@ export async function makeContext(
 ): Promise<TestContext> {
   const mem = newDb();
   registerPgMemFunctions(mem);
+  registerJsonbFunctions(mem);
   createSchema(mem);
   mem.public.none(fs.readFileSync('db/migrations/0112-student-week-dates.sql', 'utf8'));
   // Fixtures use text status; exercise the remaining production 0082 schema verbatim.
@@ -628,6 +631,8 @@ export async function makeContext(
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   if (!extras.beforeReferenceMigration)
     mem.public.none(fs.readFileSync('db/migrations/0111-reference-set.sql', 'utf8'));
+  if (!extras.beforeTempoMigration)
+    mem.public.none(fs.readFileSync('db/migrations/0113-plan-exercise-tempo.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {

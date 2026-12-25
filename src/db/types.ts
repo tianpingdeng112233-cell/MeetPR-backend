@@ -429,7 +429,10 @@ export interface PlanDayShiftsTable {
   created_at: TimestampColumn;
 }
 
+export type Tempo = { seconds: number; phase: string | null }[];
+
 export interface PlanExercisesTable {
+  tempo: NullableJsonColumn<Tempo>;
   row_key: Generated<string>;
   id: Generated<string>;
   plan_day_id: string;

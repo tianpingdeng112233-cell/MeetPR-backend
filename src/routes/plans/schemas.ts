@@ -229,7 +229,21 @@ export const CreatePlanDayBodySchema = z.object({
 
 export const PatchPlanDayBodySchema = CreatePlanDayBodySchema.partial();
 
+const TempoPhaseSchema = z
+  .object({
+    seconds: z.number().int().min(0).max(60),
+    phase: z
+      .string()
+      .regex(/^[^\p{Cc}\p{Cs}]*$/u)
+      .trim()
+      .refine((value) => Array.from(value).length <= 24)
+      .nullish()
+      .transform((value) => (value === '' ? null : (value ?? null))),
+  })
+  .strict();
+
 const PlanExerciseSchema = z.object({
+  tempo: z.array(TempoPhaseSchema).min(1).max(5).nullable().optional(),
   row_key: RowKeySchema.optional(),
   exercise_id: UuidSchema,
   is_main_lift: z.boolean(),
@@ -243,6 +257,23 @@ const PlanExerciseSchema = z.object({
     .nullable()
     .optional(),
 });
+
+type TempoRow = Pick<z.infer<typeof PlanExerciseSchema>, 'exercise_id' | 'row_key' | 'tempo'>;
+
+// Only fill omissions on parsed input, never the stored rows. An unkeyed old
+// editor cannot tell us which prescription it meant to keep.
+export function restoreOmittedTempos(previous: TempoRow[], incoming: TempoRow[]): boolean {
+  const withTempo = previous.filter((row) => row.tempo != null);
+  if (!withTempo.length) return true;
+  const byKey = new Map(withTempo.map((row) => [row.row_key, row]));
+  for (const row of incoming) {
+    if (row.tempo !== undefined) continue;
+    if (!row.row_key) return false;
+    const old = byKey.get(row.row_key);
+    if (old?.exercise_id.toLowerCase() === row.exercise_id.toLowerCase()) row.tempo = old.tempo;
+  }
+  return true;
+}
 
 // Legacy clients still send the flag. Only the catalog determines the stored value.
 export const CreatePlanExerciseBodySchema = PlanExerciseSchema.extend({
