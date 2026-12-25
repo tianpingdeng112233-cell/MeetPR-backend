@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { VIDEO_POSTER_PROCESS } from '../src/services/oss';
 
 import { auth, createPublishedPlan, ids, makeContext } from './helpers/studentActions';
-import { makeFakeOss, makeUploadsContext } from './helpers/uploads';
+import { logAdhocSet, makeFakeOss, makeUploadsContext } from './helpers/uploads';
 
 async function seedSetLog(ctx: Awaited<ReturnType<typeof makeUploadsContext>>): Promise<string> {
   const fixture = await createPublishedPlan(ctx);
@@ -49,6 +49,152 @@ async function uploadReadyVideo(
   expect(complete.status).toBe(200);
   return attachmentId;
 }
+
+describe('student-added exercise videos', () => {
+  async function uploadAddedVideo() {
+    const ctx = await makeUploadsContext({ pushEnabled: true });
+    await createPublishedPlan(ctx, ids.otherCoach);
+    const plan = await createPublishedPlan(ctx);
+    const { setLogId, exerciseId } = await logAdhocSet(ctx, plan.dayId);
+    const videoId = await uploadReadyVideo(ctx, setLogId);
+    return { ctx, plan, setLogId, exerciseId, videoId };
+  }
+
+  it('links the video to the training day’s plan and notifies only its coach', async () => {
+    const { ctx, plan, setLogId, videoId } = await uploadAddedVideo();
+    const attachment = await ctx.db
+      .selectFrom('attachments')
+      .select(['set_log_id', 'source_plan_id', 'source_coach_id', 'is_unlinked_explicit'])
+      .where('id', '=', videoId)
+      .executeTakeFirstOrThrow();
+    expect(attachment).toEqual({
+      set_log_id: setLogId,
+      source_plan_id: plan.planId,
+      source_coach_id: ids.coach,
+      is_unlinked_explicit: false,
+    });
+    const pushes = await ctx.db
+      .selectFrom('notification_outbox')
+      .select(['recipient_id', 'payload'])
+      .where('event_type', '=', 'video_pending')
+      .execute();
+    expect(pushes).toEqual([
+      {
+        recipient_id: ids.coach,
+        payload: expect.objectContaining({ video_id: videoId, exercise_name: 'Front Squat' }),
+      },
+    ]);
+  });
+
+  it('shows the named video and playback URL only to the student and source coach', async () => {
+    const { ctx, setLogId, videoId } = await uploadAddedVideo();
+    const wall = (token: string) =>
+      request(ctx.app).get(`/students/${ids.trainee}/videos`).set(auth(token));
+    const playback = (token: string) =>
+      request(ctx.app).get(`/uploads/${videoId}/url`).set(auth(token));
+    for (const token of [ctx.traineeToken, ctx.coachToken]) {
+      const res = await wall(token);
+      expect(res.status).toBe(200);
+      expect(res.body.videos).toMatchObject([
+        {
+          id: videoId,
+          set_log_id: setLogId,
+          plan_exercise_id: null,
+          exercise_name: 'Front Squat',
+        },
+      ]);
+      const url = await playback(token);
+      expect(url.status).toBe(200);
+      expect(url.body.url).toEqual(expect.any(String));
+    }
+    const hidden = await wall(ctx.otherCoachToken);
+    expect(hidden.status).toBe(200);
+    expect(hidden.body.videos).toEqual([]);
+    expect((await playback(ctx.otherCoachToken)).status).toBe(404);
+  });
+
+  it('keeps the ready video linked on the student’s sets and blocks deleting the attached set', async () => {
+    const { ctx, plan, setLogId, videoId } = await uploadAddedVideo();
+    const deletion = await request(ctx.app).delete(`/sets/${setLogId}`).set(auth(ctx.traineeToken));
+    expect(deletion.status).toBe(409);
+    expect(deletion.body).toEqual({ error: 'SET_HAS_ATTACHMENT' });
+    const sets = await request(ctx.app)
+      .get(`/students/${ids.trainee}/sets?scope=all&from=2026-05-15&to=2026-05-16`)
+      .set(auth(ctx.traineeToken));
+    expect(sets.status).toBe(200);
+    expect(sets.body.logs).toMatchObject([
+      {
+        id: setLogId,
+        adhoc: true,
+        plan_day_id: plan.dayId,
+        ready_video_id: videoId,
+      },
+    ]);
+  });
+
+  it('counts the pending video only for the source coach until they mark it viewed', async () => {
+    const { ctx, videoId } = await uploadAddedVideo();
+    const viewed = (token: string) =>
+      request(ctx.app).post(`/videos/${videoId}/viewed`).set(auth(token));
+    const checkCount = async (token: string, count: number) => {
+      const roster = await request(ctx.app).get('/coach/students').set(auth(token));
+      expect(roster.status).toBe(200);
+      expect(roster.body.students).toContainEqual(
+        expect.objectContaining({
+          id: ids.trainee,
+          pending_video_count: count,
+        }),
+      );
+    };
+    expect((await viewed(ctx.otherCoachToken)).status).toBe(404);
+    await checkCount(ctx.otherCoachToken, 0);
+    await checkCount(ctx.coachToken, 1);
+    expect((await viewed(ctx.coachToken)).status).toBe(200);
+    await checkCount(ctx.coachToken, 0);
+  });
+
+  it('lets the source coach add markers and the student read them', async () => {
+    const { ctx, videoId } = await uploadAddedVideo();
+    const path = `/videos/${videoId}/markers`;
+    const mark = (token: string) =>
+      request(ctx.app).post(path).set(auth(token)).send({ time_ms: 1250 });
+    const read = (token: string) => request(ctx.app).get(path).set(auth(token));
+    expect((await mark(ctx.otherCoachToken)).status).toBe(404);
+    expect((await mark(ctx.coachToken)).status).toBe(201);
+    expect((await read(ctx.otherCoachToken)).status).toBe(404);
+    for (const token of [ctx.traineeToken, ctx.coachToken]) {
+      const res = await read(token);
+      expect(res.status).toBe(200);
+      expect(res.body.markers).toMatchObject([
+        { video_id: videoId, time_ms: 1250, coach_id: ids.coach },
+      ]);
+    }
+  });
+
+  it('allows only the source coach to give feedback without a plan exercise', async () => {
+    const { ctx, videoId } = await uploadAddedVideo();
+    const feedback = (token: string) =>
+      request(ctx.app)
+        .post('/coach/feedback')
+        .set(auth(token))
+        .send({ student_id: ids.trainee, video_id: videoId, text: 'Good depth' });
+    const denied = await feedback(ctx.otherCoachToken);
+    expect(denied.status).toBe(400);
+    expect(denied.body).toEqual({ error: 'FEEDBACK_VIDEO_NOT_OWNED' });
+    const saved = await feedback(ctx.coachToken);
+    expect(saved.status).toBe(201);
+    expect(saved.body).toMatchObject({ video_id: videoId, plan_exercise_id: null });
+  });
+
+  it('keeps student-added sets out of prescription-based exercise history (spec 051)', async () => {
+    const { ctx, exerciseId } = await uploadAddedVideo();
+    const res = await request(ctx.app)
+      .get(`/coach/students/${ids.trainee}/exercise-stats?exercise_id=${exerciseId}&sets=1`)
+      .set(auth(ctx.coachToken));
+    expect(res.status).toBe(200);
+    expect(res.body.filtered_sessions).toEqual([]);
+  });
+});
 
 describe('POST /uploads/initiate set_log_id linkage (spec 007)', () => {
   it('links a set_video to the uploader own set log and serializes it', async () => {

@@ -120,6 +120,32 @@ export async function makeUploadsContext(options: FakeOssOptions = {}): Promise<
   return { ...ctx, oss };
 }
 
+export async function logAdhocSet(ctx: UploadsContext, planDayId?: string) {
+  // Use a different exercise from the one prescribed by createPublishedPlan.
+  const exercise = await ctx.db
+    .insertInto('exercises')
+    .values({
+      name: 'Front Squat',
+      exercise_type: 'main_lift',
+      main_lift_family: 'squat',
+      muscle_groups: ['quad'],
+      equipment: ['barbell'],
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const saved = await request(ctx.app).post('/sets/log').set(auth(ctx.traineeToken)).send({
+    exercise_id: exercise.id,
+    plan_day_id: planDayId,
+    logged_date: '2026-05-15',
+    set_index: 0,
+    weight_kg: '60.00',
+    reps: 10,
+    completed: true,
+  });
+  if (saved.status !== 201) throw new Error(`sets/log failed: ${String(saved.status)}`);
+  return { setLogId: saved.body.id as string, exerciseId: exercise.id };
+}
+
 export const validInitiateBody = {
   kind: 'set_video',
   content_type: 'video/mp4',

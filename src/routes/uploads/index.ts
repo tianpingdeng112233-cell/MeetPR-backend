@@ -283,8 +283,10 @@ export function uploadsRouter(deps: UploadsRouterDeps): ExpressRouter {
       if (body.data.set_log_id !== undefined) {
         const ownedLog = await db
           .selectFrom('set_logs as sl')
-          .innerJoin('plan_exercises as pe', 'pe.id', 'sl.plan_exercise_id')
-          .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
+          .leftJoin('plan_exercises as pe', 'pe.id', 'sl.plan_exercise_id')
+          .innerJoin('plan_days as pd', (join) =>
+            join.on((eb) => eb('pd.id', '=', eb.fn.coalesce('pe.plan_day_id', 'sl.plan_day_id'))),
+          )
           .innerJoin('plans as p', 'p.id', 'pd.plan_id')
           .select([
             'sl.id as id',
