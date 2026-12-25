@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 
 import type { Database } from '../db/types';
@@ -48,6 +48,56 @@ export function coachRouter(deps: CoachRouterDeps): Router {
   router.get('/dashboard', (_req, res) => {
     notImplemented(res, 'GET /coach/dashboard');
   });
+
+  router.get(
+    '/tempo-phases',
+    requireRole('coach'),
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+
+      // Only plans have an update timestamp. Break ties within a plan by
+      // prescription order, keeping unnamed rows out before choosing a winner.
+      const count = sql<number>`jsonb_array_length(pe.tempo)`;
+      const latest = deps.db
+        .selectFrom('plans as p')
+        .innerJoin('plan_days as d', 'd.plan_id', 'p.id')
+        .innerJoin('plan_exercises as pe', 'pe.plan_day_id', 'd.id')
+        .where('p.coach_id', '=', req.user.id)
+        .where('pe.tempo', 'is not', null)
+        .where(
+          sql<boolean>`coalesce(pe.tempo -> 0 ->> 'phase', pe.tempo -> 1 ->> 'phase',
+          pe.tempo -> 2 ->> 'phase', pe.tempo -> 3 ->> 'phase', pe.tempo -> 4 ->> 'phase') is not null`,
+        )
+        .select(['pe.exercise_id', 'pe.tempo', 'p.updated_at', count.as('count')])
+        .distinctOn(['pe.exercise_id', count])
+        .orderBy('pe.exercise_id')
+        .orderBy(count)
+        .orderBy('p.updated_at', 'desc')
+        .orderBy('d.week_number', 'desc')
+        .orderBy('d.day_of_week', 'desc')
+        .orderBy('pe.sort_order', 'desc')
+        .orderBy('pe.id')
+        .as('latest');
+      const rows = await deps.db
+        .selectFrom(latest)
+        .selectAll()
+        .orderBy('updated_at', 'desc')
+        .orderBy('exercise_id')
+        .orderBy('count')
+        .limit(200)
+        .execute();
+      res.json({
+        items: rows.map(({ exercise_id, count, tempo }) => ({
+          exercise_id,
+          count,
+          phases: tempo?.map((item) => item.phase),
+        })),
+      });
+    }),
+  );
 
   router.get(
     '/roster-stats',

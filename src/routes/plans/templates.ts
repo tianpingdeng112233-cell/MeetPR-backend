@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import type { Kysely } from 'kysely';
 import type { Database } from '../../db/types';
@@ -6,6 +7,7 @@ import { visibleExercisesForCoach } from '../exercises';
 import { route } from '../http';
 import { hasReferences, supportsReferences } from './target-compatibility';
 import {
+  restoreOmittedTempos,
   IdParamSchema,
   PlanTemplateBodySchema,
   ReplacePlanTemplateBodySchema,
@@ -24,14 +26,12 @@ function coachRoute(handler: (req: Request, res: Response, coachId: string) => P
   });
 }
 
+function templateExercises(content: PlanTemplateContent) {
+  return content.weeks.flatMap((week) => week.days.flatMap((day) => day.exercises));
+}
+
 async function validExercises(db: Kysely<Database>, coachId: string, content: PlanTemplateContent) {
-  const ids = new Set(
-    content.weeks.flatMap((week) =>
-      week.days.flatMap((day) =>
-        day.exercises.map((exercise) => exercise.exercise_id.toLowerCase()),
-      ),
-    ),
-  );
+  const ids = new Set(templateExercises(content).map((row) => row.exercise_id.toLowerCase()));
   return (await visibleExercisesForCoach(db, [...ids], coachId)).size === ids.size;
 }
 
@@ -57,6 +57,16 @@ function matchesVersion(expected: string, previous: number) {
 }
 
 function templateValues(name: string, content: PlanTemplateContent) {
+  // Assign keys only after checking the original request for ambiguous omissions.
+  const rows = templateExercises(content);
+  const used = new Set(rows.map((row) => row.row_key));
+  for (const row of rows) {
+    if (!row.tempo || row.row_key) continue;
+    let key = randomUUID();
+    while (used.has(key)) key = randomUUID();
+    row.row_key = key;
+    used.add(key);
+  }
   return { name, weeks_count: content.weeks.length, content: JSON.stringify(content) };
 }
 
@@ -174,6 +184,8 @@ export function planTemplatesRouter(db: Kysely<Database>) {
         const parsed = ReplacePlanTemplateBodySchema.safeParse(req.body);
         if (!parsed.success) return { status: 422, body: { error: 'VALIDATION_ERROR' } };
         const { name, content, expected_updated_at } = parsed.data;
+        if (!restoreOmittedTempos(templateExercises(current.content), templateExercises(content)))
+          return { status: 409, body: { error: 'PLAN_TEMPO_REQUIRES_UPDATE' } };
         const previous = current.updated_at.getTime();
         if (expected_updated_at !== undefined && !matchesVersion(expected_updated_at, previous))
           return { status: 409, body: { error: 'template_conflict' } };

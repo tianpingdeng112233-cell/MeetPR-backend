@@ -1,8 +1,10 @@
+import type { ZodError } from 'zod';
 import { slotKey } from '../../handlers/day-completion-sets';
 import { requirePlan } from '../../services/coach-entitlements';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
-import { Router, type Router as ExpressRouter } from 'express';
+import { Router, type Request, type Router as ExpressRouter } from 'express';
 import type { Kysely, Selectable, Transaction, Updateable } from 'kysely';
 import { sql } from 'kysely';
 
@@ -49,6 +51,7 @@ import {
   manuallyCompletePlanDay,
   undoPlanDayCompletion,
 } from '../../handlers/plan-day-completions';
+import type { PreferredLocale } from '../../i18n/locale';
 import type { Logger } from '../../logger';
 import { requireRole } from '../../middleware/auth';
 import { notifyPlanPublished } from '../../services/notifications';
@@ -83,6 +86,7 @@ import {
 } from './target-compatibility';
 import { isPurePlanExtension, withPlanEndDate } from './plan-extension';
 import {
+  restoreOmittedTempos,
   ExerciseIdParamSchema,
   BatchDaysBodySchema,
   CoachPlanShiftBodySchema,
@@ -189,6 +193,19 @@ interface ImportedHistoryCandidate {
 
 function validationIssue(path: string[], message: string) {
   return { error: 'VALIDATION_ERROR', issues: [{ path, message }] };
+}
+
+function supportsTempo(req: Request): boolean {
+  return (
+    req
+      .get('X-MeetPR-Caps')
+      ?.split(',')
+      .some((cap) => cap.trim() === 'tempo') ?? false
+  );
+}
+
+function exerciseValidationStatus(error: ZodError) {
+  return error.issues.some(({ path }) => path[0] === 'row_key' || path[0] === 'tempo') ? 422 : 400;
 }
 
 interface AuthenticatedUser {
@@ -324,6 +341,7 @@ export async function getPlanWithChildren(
   studentView = false,
   version = 1,
   studentWeekDatesEnabled = false,
+  tempoView: 'structured' | PreferredLocale = studentView ? 'zh-Hans' : 'structured',
 ): Promise<PlanWithChildrenResponse> {
   const dayRows = await db
     .selectFrom('plan_days as pd')
@@ -408,6 +426,7 @@ export async function getPlanWithChildren(
         setsByExercise.get(exercise.id) ?? [],
         loggedExerciseIds.has(exercise.id),
         version,
+        tempoView,
       ),
     );
     exercisesByDay.set(exercise.plan_day_id, exercises);
@@ -1249,10 +1268,21 @@ async function duplicateRowKey(
   return existing !== undefined;
 }
 
+// Phase history uses the parent plan clock. Batch writes already advance it.
+async function touchPlanForTempo(trx: Transaction<Database>, planId: string) {
+  await trx
+    .updateTable('plans')
+    .set({
+      updated_at: sql<Date>`greatest(clock_timestamp(), updated_at + interval '1 millisecond')`,
+    })
+    .where('id', '=', planId)
+    .execute();
+}
+
 async function lockPlanExercise(db: Transaction<Database>, exerciseId: string) {
   return db
     .selectFrom('plan_exercises')
-    .select(['exercise_id', 'row_key'])
+    .select(['exercise_id', 'row_key', 'tempo'])
     .where('id', '=', exerciseId)
     .forUpdate()
     .executeTakeFirst();
@@ -1636,6 +1666,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       }
 
       const includeRestDays = user.role === 'coach' && req.query.include_rest_days === 'true';
+      if (user.role !== 'coach') res.vary('X-MeetPR-Caps').vary('X-MeetPR-Locale');
       const response = await getPlanWithChildren(
         deps.db,
         plan,
@@ -1643,6 +1674,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         user.role !== 'coach',
         targetsVersion(req),
         user.role === 'coached_student' && deps.studentWeekDatesEnabled === true,
+        user.role === 'coach' || supportsTempo(req) ? 'structured' : (req.locale ?? 'zh-Hans'),
       );
       res.status(200).json(
         user.role === 'coach'
@@ -2130,7 +2162,12 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const body = BatchDaysBodySchema.safeParse(req.body);
       if (!body.success) {
         res
-          .status(batchUsesNewIntensityShape(req.body) ? 422 : 400)
+          .status(
+            batchUsesNewIntensityShape(req.body) ||
+              body.error.issues.some((issue) => issue.path.includes('tempo'))
+              ? 422
+              : 400,
+          )
           .json(validationEnvelope(body.error));
         return;
       }
@@ -2359,11 +2396,19 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'day-history-immutable', dayIds: immutableDayIds } as const;
         }
 
+        const incoming = body.data.upsert_days.flatMap((day) => day.exercises);
+        if (replacedExerciseIds.length && incoming.some((row) => row.tempo === undefined)) {
+          const previous = await trx
+            .selectFrom('plan_exercises')
+            .select(['row_key', 'exercise_id', 'tempo'])
+            .where('id', 'in', replacedExerciseIds)
+            .where('tempo', 'is not', null)
+            .execute();
+          if (!restoreOmittedTempos(previous, incoming)) return { type: 'tempo-conflict' } as const;
+        }
         await assertEditableReferences(trx, req, plan.id, replacedExerciseIds);
         await assertEditableTargets(trx, req, replacedExerciseIds);
-        const keys = body.data.upsert_days.flatMap((day) =>
-          day.exercises.map((exercise) => exercise.row_key),
-        );
+        const keys = incoming.map((row) => row.row_key);
         if (await duplicateRowKey(trx, plan.id, keys, replacedExerciseIds))
           return { type: 'duplicate-key' } as const;
 
@@ -2547,6 +2592,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
                 exercise_id: exercise.exercise_id,
                 is_main_lift: flags.get(exercise.exercise_id) === true,
                 sort_order: exercise.sort_order,
+                tempo: exercise.tempo ? JSON.stringify(exercise.tempo) : null,
                 notes: exercise.notes ?? null,
                 target: exercise.target ?? null,
               })
@@ -2607,6 +2653,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         } as const;
       });
 
+      if (result.type === 'tempo-conflict') {
+        res.status(409).json({ error: 'PLAN_TEMPO_REQUIRES_UPDATE' });
+        return;
+      }
       if (result.type === 'duplicate-key') {
         res.status(422).json(validationIssue(['row_key'], 'Duplicate row_key in plan'));
         return;
@@ -3167,9 +3217,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
       if (!body.success) {
-        res
-          .status(body.error.issues.some((issue) => issue.path[0] === 'row_key') ? 422 : 400)
-          .json(validationEnvelope(body.error));
+        res.status(exerciseValidationStatus(body.error)).json(validationEnvelope(body.error));
         return;
       }
 
@@ -3194,10 +3242,12 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           if (await duplicateRowKey(trx, planId, [body.data.row_key]))
             return 'duplicate-key' as const;
         }
+        if (body.data.tempo) await touchPlanForTempo(trx, planId);
         return trx
           .insertInto('plan_exercises')
           .values({
             plan_day_id: params.data.dayId,
+            ...(body.data.tempo && { tempo: JSON.stringify(body.data.tempo) }),
             ...(body.data.row_key && { row_key: body.data.row_key }),
             exercise_id: id,
             is_main_lift: isMainLift,
@@ -3241,9 +3291,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
       if (!body.success) {
-        res
-          .status(body.error.issues.some((issue) => issue.path[0] === 'row_key') ? 422 : 400)
-          .json(validationEnvelope(body.error));
+        res.status(exerciseValidationStatus(body.error)).json(validationEnvelope(body.error));
         return;
       }
 
@@ -3254,6 +3302,14 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const replacementFlags = replacement
           ? await lockVisibleMainLiftFlags(trx, [replacement], user.id)
           : undefined;
+        // Take the parent lock before the exercise, as in batch replacements.
+        if (body.data.tempo !== undefined || replacement !== undefined)
+          await trx
+            .selectFrom('plans')
+            .select('id')
+            .where('id', '=', planId)
+            .forUpdate()
+            .executeTakeFirst();
         const current = await lockPlanExercise(trx, params.data.exerciseId);
         if (!current) return { type: 'not-found' } as const;
         if (await planExerciseHasLogs(trx, params.data.exerciseId)) {
@@ -3269,6 +3325,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (replacement !== undefined) patch.exercise_id = replacement;
         if (body.data.sort_order !== undefined) patch.sort_order = body.data.sort_order;
         if (body.data.notes !== undefined) patch.notes = body.data.notes;
+        const switched =
+          replacement !== undefined && replacement !== current.exercise_id.toLowerCase();
+        const tempo = switched ? (body.data.tempo ?? null) : body.data.tempo;
+        if (tempo !== undefined) patch.tempo = tempo === null ? null : JSON.stringify(tempo);
         if (body.data.target !== undefined) patch.target = body.data.target;
 
         const planExercise = await trx
@@ -3277,6 +3337,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', params.data.exerciseId)
           .returningAll()
           .executeTakeFirstOrThrow();
+        if (!isDeepStrictEqual(current.tempo, planExercise.tempo))
+          await touchPlanForTempo(trx, planId);
         return { type: 'updated', planId, planExercise } as const;
       });
 
@@ -3324,9 +3386,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const result = await deps.db.transaction().execute(async (trx) => {
         const planId = await planIdForExercise(trx, params.data.exerciseId, user.id);
         if (!planId) return { type: 'not-found' } as const;
-        if (!(await lockPlanExercise(trx, params.data.exerciseId))) {
-          return { type: 'not-found' } as const;
-        }
+        const current = await lockPlanExercise(trx, params.data.exerciseId);
+        if (!current) return { type: 'not-found' } as const;
+        if (current.tempo && !supportsTempo(req)) return { type: 'tempo-conflict' } as const;
         if (await planExerciseHasLogs(trx, params.data.exerciseId)) {
           return { type: 'history-immutable' } as const;
         }
@@ -3337,6 +3399,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return { type: 'deleted', planId } as const;
       });
 
+      if (result.type === 'tempo-conflict') {
+        res.status(409).json({ error: 'PLAN_TEMPO_REQUIRES_UPDATE' });
+        return;
+      }
       if (result.type === 'not-found') {
         res.status(404).json({ error: 'PLAN_EXERCISE_NOT_FOUND' });
         return;

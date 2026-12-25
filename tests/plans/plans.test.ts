@@ -5,6 +5,7 @@ import type { Kysely } from 'kysely';
 import { DataType, newDb } from 'pg-mem';
 import pino from 'pino';
 import { request, type InMemoryResponse as Response } from '../helpers/inMemoryRequest';
+import { registerJsonbFunctions } from '../helpers/migrations';
 import { describe, expect, it } from 'vitest';
 
 import { createApp } from '../../src/app';
@@ -295,6 +296,8 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   mem.public.none(fs.readFileSync('db/migrations/0111-reference-set.sql', 'utf8'));
+  registerJsonbFunctions(mem);
+  mem.public.none(fs.readFileSync('db/migrations/0113-plan-exercise-tempo.sql', 'utf8'));
   const db = createDb(pool);
 
   await db
