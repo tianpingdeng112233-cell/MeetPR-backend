@@ -1,0 +1,398 @@
+[
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 1,
+        "phase": "底部暂停"
+      },
+      {
+        "seconds": 0,
+        "phase": "站起"
+      }
+    ],
+    "tempo_label": "3-1-0",
+    "tempo_text": "控制下降3秒，底部暂停1秒，站起",
+    "legacy_hint": "节奏 3-1-0：控制下降3秒，底部暂停1秒，站起"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 5,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 0,
+        "phase": "底部暂停"
+      },
+      {
+        "seconds": 0,
+        "phase": "站起"
+      }
+    ],
+    "tempo_label": "5-0-0",
+    "tempo_text": "控制下降5秒，底部不停，站起",
+    "legacy_hint": "节奏 5-0-0：控制下降5秒，底部不停，站起"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 0,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 2,
+        "phase": "底部暂停"
+      },
+      {
+        "seconds": 0,
+        "phase": "站起"
+      }
+    ],
+    "tempo_label": "0-2-0",
+    "tempo_text": "下降，底部暂停2秒，站起",
+    "legacy_hint": "节奏 0-2-0：下降，底部暂停2秒，站起"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 1,
+        "phase": "底部暂停"
+      },
+      {
+        "seconds": 1,
+        "phase": "站起"
+      }
+    ],
+    "tempo_label": "3-1-1",
+    "tempo_text": "控制下降3秒，底部暂停1秒，站起1秒",
+    "legacy_hint": "节奏 3-1-1：控制下降3秒，底部暂停1秒，站起1秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 0,
+        "phase": "触胸暂停"
+      },
+      {
+        "seconds": 1,
+        "phase": "推起"
+      }
+    ],
+    "tempo_label": "3-0-1",
+    "tempo_text": "控制下降3秒，触胸不停，推起1秒",
+    "legacy_hint": "节奏 3-0-1：控制下降3秒，触胸不停，推起1秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 2,
+        "phase": "触胸暂停"
+      }
+    ],
+    "tempo_label": "2",
+    "tempo_text": "触胸暂停2秒",
+    "legacy_hint": "触胸暂停2秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 5,
+        "phase": "控制下降"
+      }
+    ],
+    "tempo_label": "5",
+    "tempo_text": "控制下降5秒",
+    "legacy_hint": "控制下降5秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 2,
+        "phase": "不碰胸暂停"
+      }
+    ],
+    "tempo_label": "2",
+    "tempo_text": "不碰胸暂停2秒",
+    "legacy_hint": "不碰胸暂停2秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 2,
+        "phase": "下降到一半暂停"
+      }
+    ],
+    "tempo_label": "2",
+    "tempo_text": "下降到一半暂停2秒",
+    "legacy_hint": "下降到一半暂停2秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "离地到膝盖"
+      },
+      {
+        "seconds": 0,
+        "phase": "快速锁定"
+      },
+      {
+        "seconds": 0,
+        "phase": "下降"
+      }
+    ],
+    "tempo_label": "3-0-0",
+    "tempo_text": "离地到膝盖3秒，快速锁定，下降",
+    "legacy_hint": "节奏 3-0-0：离地到膝盖3秒，快速锁定，下降"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "离地到膝盖"
+      },
+      {
+        "seconds": 0,
+        "phase": "锁定"
+      },
+      {
+        "seconds": 0,
+        "phase": "下降"
+      },
+      {
+        "seconds": 1,
+        "phase": "落地停"
+      }
+    ],
+    "tempo_label": "3-0-0-1",
+    "tempo_text": "离地到膝盖3秒，锁定，下降，落地停1秒",
+    "legacy_hint": "节奏 3-0-0-1：离地到膝盖3秒，锁定，下降，落地停1秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "离地到膝盖"
+      },
+      {
+        "seconds": 0,
+        "phase": "锁定"
+      },
+      {
+        "seconds": 0,
+        "phase": "下降"
+      },
+      {
+        "seconds": 0,
+        "phase": "落地停"
+      }
+    ],
+    "tempo_label": "3-0-0-0",
+    "tempo_text": "离地到膝盖3秒，锁定，下降，落地不停",
+    "legacy_hint": "节奏 3-0-0-0：离地到膝盖3秒，锁定，下降，落地不停"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 10,
+        "phase": "膝下暂停"
+      }
+    ],
+    "tempo_label": "10",
+    "tempo_text": "膝下暂停10秒",
+    "legacy_hint": "膝下暂停10秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 0,
+        "phase": "膝下停顿"
+      }
+    ],
+    "tempo_label": "0",
+    "tempo_text": "膝下不停",
+    "legacy_hint": "膝下不停"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 0,
+        "phase": "控制"
+      }
+    ],
+    "tempo_label": "0",
+    "tempo_text": "控制",
+    "legacy_hint": "控制"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 1,
+        "phase": null
+      },
+      {
+        "seconds": 0,
+        "phase": "站起"
+      }
+    ],
+    "tempo_label": "3-1-0",
+    "tempo_text": "控制下降3秒，站起",
+    "legacy_hint": "节奏 3-1-0：控制下降3秒，站起"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": null
+      },
+      {
+        "seconds": 1,
+        "phase": null
+      },
+      {
+        "seconds": 0,
+        "phase": null
+      }
+    ],
+    "tempo_label": "3-1-0",
+    "tempo_text": null,
+    "legacy_hint": "节奏 3-1-0"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 2,
+        "phase": null
+      }
+    ],
+    "tempo_label": "2",
+    "tempo_text": null,
+    "legacy_hint": "节奏 2 秒"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 0,
+        "phase": "底部暫停"
+      },
+      {
+        "seconds": 0,
+        "phase": "站起"
+      }
+    ],
+    "tempo_label": "3-0-0",
+    "tempo_text": "控制下降3秒，底部不停，站起",
+    "legacy_hint": "节奏 3-0-0：控制下降3秒，底部不停，站起"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 0,
+        "phase": "控制下降"
+      },
+      {
+        "seconds": 0,
+        "phase": "膝下停頓"
+      }
+    ],
+    "tempo_label": "0-0",
+    "tempo_text": "下降，膝下不停",
+    "legacy_hint": "节奏 0-0：下降，膝下不停"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "Controlled descent"
+      },
+      {
+        "seconds": 1,
+        "phase": "Pause at the bottom"
+      },
+      {
+        "seconds": 0,
+        "phase": "Stand up"
+      }
+    ],
+    "tempo_label": "3-1-0",
+    "tempo_text": "Controlled descent 3s, Pause at the bottom 1s, Stand up",
+    "legacy_hint": "Tempo 3-1-0: Controlled descent 3s, Pause at the bottom 1s, Stand up"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 5,
+        "phase": "Controlled descent"
+      },
+      {
+        "seconds": 0,
+        "phase": "Pause at the bottom"
+      },
+      {
+        "seconds": 0,
+        "phase": "Stand up"
+      }
+    ],
+    "tempo_label": "5-0-0",
+    "tempo_text": "Controlled descent 5s, no pause at the bottom, Stand up",
+    "legacy_hint": "Tempo 5-0-0: Controlled descent 5s, no pause at the bottom, Stand up"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 0,
+        "phase": "Controlled descent"
+      },
+      {
+        "seconds": 2,
+        "phase": "Pause on the chest"
+      },
+      {
+        "seconds": 0,
+        "phase": "Press up"
+      }
+    ],
+    "tempo_label": "0-2-0",
+    "tempo_text": "descent, Pause on the chest 2s, Press up",
+    "legacy_hint": "Tempo 0-2-0: descent, Pause on the chest 2s, Press up"
+  },
+  {
+    "tempo": [
+      {
+        "seconds": 3,
+        "phase": "floor to knee"
+      },
+      {
+        "seconds": 0,
+        "phase": "锁定"
+      },
+      {
+        "seconds": 0,
+        "phase": "下降"
+      }
+    ],
+    "tempo_label": "3-0-0",
+    "tempo_text": "floor to knee3秒，锁定，下降",
+    "legacy_hint": "节奏 3-0-0：floor to knee3秒，锁定，下降"
+  }
+]
