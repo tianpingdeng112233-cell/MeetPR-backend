@@ -91,6 +91,7 @@ export const ConfigSchema = z
       .default('false')
       .transform((v) => v === 'true'),
     DAY_COMPLETION_V2_ENABLED: BooleanEnvSchema.default('false'),
+    SILENT_COMPLETION_LEAVES_OPEN: BooleanEnvSchema.default('false'),
     PLAN_REST_DAYS_ENABLED: BooleanEnvSchema,
     STUDENT_WEEK_DATES_ENABLED: BooleanEnvSchema.default('false'),
     COACH_PLAN_SHIFT_ENABLED: z
@@ -396,6 +397,7 @@ export type Config = Omit<
   | 'COACH_PLAN_SHIFT_ENABLED'
   | 'COACH_SELF_SIGNUP_ENABLED'
   | 'DAY_COMPLETION_V2_ENABLED'
+  | 'SILENT_COMPLETION_LEAVES_OPEN'
   | 'COACH_BILLING_ENFORCED'
   | 'INJURY_CONSENT_ENFORCED'
   | 'GOOGLE_CLIENT_IDS'
@@ -417,6 +419,7 @@ export type Config = Omit<
   STORAGE_BACKEND?: ParsedConfig['STORAGE_BACKEND'];
   COACH_SELF_SIGNUP_ENABLED?: boolean;
   DAY_COMPLETION_V2_ENABLED?: boolean;
+  SILENT_COMPLETION_LEAVES_OPEN?: boolean;
   COACH_BILLING_ENFORCED?: boolean;
   INJURY_CONSENT_ENFORCED?: boolean;
   STUDENT_WEEK_DATES_ENABLED?: boolean;

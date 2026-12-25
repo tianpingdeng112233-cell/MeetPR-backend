@@ -165,3 +165,77 @@ it('on the first coached write finishes every earlier started day in the bond an
   expect(unrelated.body.days[0].completion_source).toBeNull();
   await ctx.db.destroy();
 });
+
+it.each([
+  { trigger: 'planned', enabled: true },
+  { trigger: 'added', enabled: true },
+  { trigger: 'planned', enabled: false },
+])(
+  'leaves open sets across plans on the first $trigger log only (V2 $enabled)',
+  async ({ trigger, enabled }) => {
+    const ctx = await makeContext(undefined, {
+      config: { DAY_COMPLETION_V2_ENABLED: enabled, SILENT_COMPLETION_LEAVES_OPEN: true },
+    });
+    const earlier = await createPublishedPlan(ctx);
+    const later = await createPublishedPlan(ctx);
+    await ctx.db
+      .updateTable('plans')
+      .set({ start_date: '2026-06-01', end_date: '2026-06-28' })
+      .where('id', '=', later.planId)
+      .execute();
+    const untouched = await ctx.db
+      .insertInto('plan_days')
+      .values({ plan_id: earlier.planId, week_number: 1, day_of_week: 2 })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const app = request(ctx.app);
+    const headers = auth(ctx.traineeToken);
+    const log = (body: object) =>
+      app
+        .post('/sets/log')
+        .set(headers)
+        .send({ weight_kg: null, reps: 3, set_index: 0, completed: true, ...body });
+    const added = { exercise_id: ids.exercise, logged_date: '2026-06-01' };
+    const first = await log({ ...added, plan_day_id: earlier.dayId });
+    expect(first.status).toBe(201);
+    // 03:59:59 in Shanghai still belongs to the previous training day.
+    const at = new Date('2026-06-01T19:59:59Z');
+    await ctx.db
+      .updateTable('set_logs')
+      .set({ logged_at: at })
+      .where('id', '=', first.body.id)
+      .execute();
+    const planned = { plan_exercise_id: later.planExerciseId, logged_date: '2026-06-02' };
+    const adhoc = { ...added, logged_date: '2026-06-02', plan_day_id: later.dayId };
+    const [start, second] =
+      trigger === 'planned' ? ([planned, adhoc] as const) : ([adhoc, planned] as const);
+    expect((await log(start)).status).toBe(201);
+    const days = async () => {
+      const response = await app.get('/plans/' + earlier.planId).set(headers);
+      expect(response.status).toBe(200);
+      return response.body.days as PlanDayResponse[];
+    };
+    expect(await days()).toMatchObject([
+      {
+        id: earlier.dayId,
+        completion_source: enabled ? 'silent' : null,
+        completed_at: enabled ? at.toISOString() : null,
+        actual_completion_date: enabled ? '2026-06-01' : null,
+      },
+      { id: untouched.id, completed_at: null },
+    ]);
+    const prescribedLogs = await ctx.db
+      .selectFrom('set_logs')
+      .select('id')
+      .where('plan_exercise_id', '=', earlier.planExerciseId)
+      .execute();
+    expect(prescribedLogs).toEqual([]);
+
+    expect((await log({ ...added, plan_day_id: untouched.id, set_index: 1 })).status).toBe(201);
+    expect((await log(second)).status).toBe(201);
+    expect((await days())[1]?.completed_at).toBeNull();
+    const next = await app.get('/plans/' + later.planId).set(headers);
+    expect(next.body.days[0].completion_source).toBe(enabled ? 'auto' : null);
+    await ctx.db.destroy();
+  },
+);

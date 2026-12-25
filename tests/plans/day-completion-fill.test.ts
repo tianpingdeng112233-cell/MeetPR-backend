@@ -1,13 +1,169 @@
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import type { SetLogResponse } from '../../src/handlers/sets-fetch';
 import { request } from '../helpers/inMemoryRequest';
-import { auth, createPublishedPlan, ids, makeContext } from '../helpers/studentActions';
+import {
+  auth,
+  createPublishedPlan,
+  ids,
+  makeContext,
+  signToken,
+  type TestContext,
+} from '../helpers/studentActions';
 
-it.each([false, true])(
-  'fills only unresolved slots and keeps edited sets on undo (gate %s)',
-  async (enabled) => {
-    const ctx = await makeContext(undefined, { config: { DAY_COMPLETION_V2_ENABLED: enabled } });
+const completionConfigs = [
+  { DAY_COMPLETION_V2_ENABLED: false },
+  { DAY_COMPLETION_V2_ENABLED: true },
+  { DAY_COMPLETION_V2_ENABLED: false, SILENT_COMPLETION_LEAVES_OPEN: true },
+  { DAY_COMPLETION_V2_ENABLED: true, SILENT_COMPLETION_LEAVES_OPEN: true },
+];
+
+async function addSecondSet(ctx: TestContext, planExerciseId: string) {
+  await ctx.db
+    .insertInto('plan_sets')
+    .values({
+      plan_exercise_id: planExerciseId,
+      set_number: 2,
+      target_reps: 3,
+      intensity_mode: 'weight',
+      target_value: '80',
+      set_type: 'working',
+      rest_seconds: null,
+    })
+    .execute();
+}
+
+it.each(['absent', 'unchecked'])(
+  'logs an %s slot the next day without repeating completion or changing the current plan',
+  async (state) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-05-28T08:00:00Z') });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const ctx = await makeContext(undefined, {
+      config: {
+        DAY_COMPLETION_V2_ENABLED: true,
+        SILENT_COMPLETION_LEAVES_OPEN: true,
+        PUSH_ENABLED: true,
+      },
+    });
+    onTestFinished(() => ctx.db.destroy());
+    const plan = await createPublishedPlan(ctx);
+    const next = await createPublishedPlan(ctx);
+    await ctx.db
+      .updateTable('bind_requests')
+      .set({ status: 'ended' })
+      .where('coach_id', '=', ids.otherCoach)
+      .execute();
+    await ctx.db
+      .updateTable('plans')
+      .set({ start_date: '2026-05-29', end_date: '2026-06-25' })
+      .where('id', '=', next.planId)
+      .execute();
+    await ctx.db
+      .updateTable('plan_days')
+      .set({ day_of_week: 2 })
+      .where('id', '=', plan.dayId)
+      .execute();
+    const earlier = await ctx.db
+      .insertInto('plan_days')
+      .values({ plan_id: plan.planId, week_number: 1, day_of_week: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await addSecondSet(ctx, plan.planExerciseId);
+
+    const app = request(ctx.app);
+    const headers = () => auth(signToken(ids.trainee, 'coached_student'));
+    const log = (body: object) =>
+      app
+        .post('/sets/log')
+        .set(headers())
+        .send({
+          weight_kg: null,
+          reps: 3,
+          set_index: 0,
+          completed: true,
+          ...body,
+        });
+    const planned = { plan_exercise_id: plan.planExerciseId, logged_date: '2026-05-28' };
+    expect((await log(planned)).status).toBe(201);
+    const unchecked =
+      state === 'unchecked' ? await log({ ...planned, set_index: 1, completed: false }) : null;
+    if (unchecked) expect(unchecked.status).toBe(201);
+    const complete = await app.post('/plans/days/' + plan.dayId + '/complete').set(headers());
+    expect(complete.status).toBe(200);
+    expect(complete.body.source).toBe('manual');
+    const logs = async () => {
+      const response = await app
+        .get('/students/' + ids.trainee + '/sets?from=2026-05-28&to=2026-05-30')
+        .set(headers());
+      expect(response.status).toBe(200);
+      return response.body.logs as SetLogResponse[];
+    };
+    const initial = await logs();
+    expect(initial).toHaveLength(unchecked ? 2 : 1);
+    if (unchecked) {
+      expect(initial).toContainEqual(
+        expect.objectContaining({
+          id: unchecked.body.id,
+          completed: false,
+          logged_date: '2026-05-28',
+          filled_by: null,
+        }),
+      );
+    }
+
+    // Start the earlier day last so a repeated first-set check would silently finish it.
+    for (const dayId of [next.dayId, earlier.id]) {
+      const added = await log({
+        plan_day_id: dayId,
+        exercise_id: ids.exercise,
+        logged_date: '2026-05-28',
+        set_index: dayId === next.dayId ? 0 : 1,
+      });
+      expect(added.status).toBe(201);
+    }
+    const currentPlan = async () => {
+      const response = await app.get('/students/' + ids.trainee + '/plan-handoff').set(headers());
+      expect(response.status).toBe(200);
+      return response.body.current_plan_id as string | null;
+    };
+    const completions = () => ctx.db.selectFrom('plan_day_completions').selectAll().execute();
+    const before = await completions();
+    expect(before).toMatchObject([{ plan_day_id: plan.dayId, source: 'manual' }]);
+    expect(await currentPlan()).toBe(next.planId);
+
+    vi.setSystemTime(new Date('2026-05-29T08:00:00Z'));
+    const saved = await log({ ...planned, set_index: 1, logged_date: '2026-05-29' });
+    expect(saved.status).toBe(201);
+    if (unchecked) expect(saved.body.id).toBe(unchecked.body.id);
+    const results = await logs();
+    expect(results).toHaveLength(2);
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        id: saved.body.id,
+        set_index: 1,
+        completed: true,
+        logged_date: '2026-05-29',
+        filled_by: null,
+      }),
+    );
+    expect(await completions()).toEqual(before);
+    expect(await currentPlan()).toBe(next.planId);
+    expect(await ctx.db.selectFrom('notification_outbox').selectAll().execute()).toHaveLength(0);
+    const events = await app
+      .get('/coach/students/' + ids.trainee + '/events?from=2026-05-28&to=2026-05-30')
+      .set(auth(signToken(ids.coach, 'coach')));
+    expect(events.status).toBe(200);
+    expect(events.body.events).toEqual([]);
+  },
+);
+
+it.each(completionConfigs)(
+  'fills only unresolved slots and keeps edited sets on undo (%j)',
+  async (config) => {
+    const ctx = await makeContext(undefined, { config });
     const p = await createPublishedPlan(ctx);
     for (const n of [2, 3, 4]) {
       await ctx.db
@@ -145,10 +301,10 @@ it('counts a filled day in coach progress while excluding its weight from e1RM a
   await ctx.db.destroy();
 });
 
-it.each([false, true])(
-  'overview keeps failed sets and gates missing-set reminders (gate %s)',
-  async (enabled) => {
-    const ctx = await makeContext(undefined, { config: { DAY_COMPLETION_V2_ENABLED: enabled } });
+it.each(completionConfigs)(
+  'overview keeps failed sets and gates missing-set reminders (%j)',
+  async (config) => {
+    const ctx = await makeContext(undefined, { config });
     const p = await createPublishedPlan(ctx),
       today = new Date().toISOString().slice(0, 10);
     await ctx.db
@@ -156,18 +312,7 @@ it.each([false, true])(
       .set({ start_date: today, end_date: today })
       .where('id', '=', p.planId)
       .execute();
-    await ctx.db
-      .insertInto('plan_sets')
-      .values({
-        plan_exercise_id: p.planExerciseId,
-        set_number: 2,
-        target_reps: 3,
-        intensity_mode: 'weight',
-        target_value: '80',
-        set_type: 'working',
-        rest_seconds: null,
-      })
-      .execute();
+    await addSecondSet(ctx, p.planExerciseId);
     const app = request(ctx.app);
     const headers = auth(ctx.traineeToken);
     expect(
@@ -182,14 +327,37 @@ it.each([false, true])(
         })
       ).status,
     ).toBe(201);
-    expect((await app.post('/plans/days/' + p.dayId + '/complete').set(headers)).status).toBe(200);
+    if (config.DAY_COMPLETION_V2_ENABLED && config.SILENT_COMPLETION_LEAVES_OPEN) {
+      const next = await ctx.db
+        .insertInto('plan_days')
+        .values({ plan_id: p.planId, week_number: 1, day_of_week: 2 })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const start = await app.post('/sets/log').set(headers).send({
+        plan_day_id: next.id,
+        exercise_id: ids.exercise,
+        logged_date: today,
+        set_index: 0,
+        completed: true,
+        weight_kg: null,
+        reps: 3,
+      });
+      expect(start.status).toBe(201);
+      const plan = await app.get('/plans/' + p.planId).set(headers);
+      expect(plan.body.days[0].completion_source).toBe('silent');
+      expect(plan.body.days[0].exercises[0].sets[1]).not.toHaveProperty('filled_by');
+    } else {
+      expect((await app.post('/plans/days/' + p.dayId + '/complete').set(headers)).status).toBe(
+        200,
+      );
+    }
     await sql
       .raw(readFileSync('db/migrations/0079-coach-student-plan-views.sql', 'utf8'))
       .execute(ctx.db);
     const response = await app.get('/coach/overview-alerts').set(auth(ctx.coachToken));
     expect(response.status).toBe(200);
     expect(response.body.training[0].items.map((i: { reason: string }) => i.reason).sort()).toEqual(
-      enabled ? ['failed'] : ['failed', 'missing'],
+      config.DAY_COMPLETION_V2_ENABLED ? ['failed'] : ['failed', 'missing'],
     );
     await ctx.db.destroy();
   },

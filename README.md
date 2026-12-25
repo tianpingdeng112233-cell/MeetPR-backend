@@ -40,6 +40,8 @@ The service implements authentication, coach/student workflows, plans, set logs,
 
 Coach plan shifting extends the existing `POST/DELETE /plans/:id/shift` routes. Its `COACH_PLAN_SHIFT_ENABLED` gate defaults to `false`; the legacy student path remains compatible. Before enabling the coach path, follow [spec 045](specs/045-coach-plan-shift/SPEC.md) and the [0070 verification and rollout notes](docs/verification-0070-pg17-2026-09-14.md). Actual backup, migration, image, and gate evidence for the 2026-09-16 rollout lives in the [deployment record](docs/deployment-045-web101-53-2026-09-16.md).
 
+With `DAY_COMPLETION_V2_ENABLED=true`, [spec 096](specs/096-finish-later/SPEC.md) adds `SILENT_COMPLETION_LEAVES_OPEN` (default `false`). When enabled, silent completion leaves unchecked sets open. Explicit `fill_remaining: true` still fills them. Deploy with the new flag off until both iOS and Android ship spec 135 and David approves activation. Turning it off restores automatic filling for future silent completions only. No migration or backfill is needed.
+
 `staging` is the integration branch. A merge does not apply database migrations or deploy an image. Deployment requires the exact SHA image to exist in the registry and the required migrations to be applied; [`deploy-staging.yml`](.github/workflows/deploy-staging.yml) then rolls that image. Record actual migration and deployment results in [`db/MIGRATIONS-APPLIED.md`](db/MIGRATIONS-APPLIED.md); the [global ledger](db/MIGRATIONS-APPLIED-GLOBAL.md) tracks its environment separately.
 
 ### Outbound mail

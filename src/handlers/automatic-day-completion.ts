@@ -43,6 +43,7 @@ async function completeEarlierDays(
   coachId: string,
   dayId: string,
   timezone: string,
+  silentCompletionLeavesOpen: boolean,
 ) {
   const rows = await db
     .selectFrom('plan_days as d')
@@ -100,7 +101,7 @@ async function completeEarlierDays(
       .onConflict((oc) => oc.column('plan_day_id').doNothing())
       .returning('id')
       .executeTakeFirst();
-    if (inserted)
+    if (inserted && !silentCompletionLeavesOpen)
       await fillDaySets(db, {
         studentId,
         dayId: day.id,
@@ -120,9 +121,10 @@ export async function completeAfterSet(
   dayId: string,
   timezone: string,
   first: boolean,
+  silentCompletionLeavesOpen: boolean,
 ) {
   if (first && coachId && (await hasAcceptedBond(db, coachId, studentId))) {
-    await completeEarlierDays(db, studentId, coachId, dayId, timezone);
+    await completeEarlierDays(db, studentId, coachId, dayId, timezone, silentCompletionLeavesOpen);
   }
   const existing = await db
     .selectFrom('plan_day_completions')
