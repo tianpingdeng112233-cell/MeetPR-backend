@@ -1,13 +1,45 @@
-import request from 'supertest';
+import { request } from './helpers/inMemoryRequest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AttachmentStatus } from '../src/db/types';
-import { auth, ids, signToken } from './helpers/studentActions';
-import { initiateUpload, makeUploadsContext, type UploadsContext } from './helpers/uploads';
+import { auth, createPublishedPlan, ids, signToken } from './helpers/studentActions';
+import {
+  initiateUpload,
+  logAdhocSet,
+  makeUploadsContext,
+  type UploadsContext,
+} from './helpers/uploads';
 
 const MB = 1024 * 1024;
 
 describe('POST /uploads/initiate', () => {
+  it.each(['another student', 'no training day', 'deleted training day'])(
+    'refuses an adhoc set with %s before starting an upload',
+    async (reason) => {
+      const ctx = await makeUploadsContext();
+      const plan = await createPublishedPlan(ctx);
+      const { setLogId } = await logAdhocSet(
+        ctx,
+        reason === 'no training day' ? undefined : plan.dayId,
+      );
+      if (reason === 'deleted training day') {
+        await ctx.db.deleteFrom('plan_days').where('id', '=', plan.dayId).execute();
+        const log = await ctx.db
+          .selectFrom('set_logs')
+          .select('plan_day_id')
+          .where('id', '=', setLogId)
+          .executeTakeFirstOrThrow();
+        expect(log.plan_day_id).toBeNull();
+      }
+      const token = reason === 'another student' ? ctx.otherStudentToken : ctx.traineeToken;
+      const res = await initiateUpload(ctx, token, { set_log_id: setLogId });
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'SET_LOG_NOT_FOUND' });
+      expect(ctx.oss.calls.initiate).toHaveLength(0);
+      expect(await ctx.db.selectFrom('attachments').select('id').execute()).toEqual([]);
+    },
+  );
+
   it('initiates a set_video upload and returns one presigned URL per part', async () => {
     const ctx = await makeUploadsContext();
 
