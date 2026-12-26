@@ -9,9 +9,17 @@ import {
   boundStudents,
   changeEntitlement,
   entitlementRow,
-  lockCoach,
   resolveEntitlement,
 } from '../coach-entitlements';
+import { findReferrer, acceptReferral } from '../referral/codes';
+import {
+  purchaseHistory,
+  offerForCoach,
+  recordReward,
+  lockQuota,
+  quotaClock,
+  quotaUsed,
+} from '../referral/ledger';
 import { createAlipay } from './alipay';
 import { createWechat } from './wechat';
 import { ChannelFailure, type Channel, type Receipt } from './channel';
@@ -57,17 +65,18 @@ const stubAlipay: Channel = {
   },
 };
 const nullableDay = (day: string | null) => (day === null ? null : normalizeDateOnly(day));
+// Serialize all VIP writers without blocking a referral FK's KEY SHARE on another
+// purchaser. FOR UPDATE here could invert the lock order with the global quota lock.
+function purchaserRow(trx: Trx, id: string) {
+  return trx.selectFrom('users').select('role').where('id', '=', id).forNoKeyUpdate();
+}
 // Orders retain their purchaser even if that account changes role later.
 export function lockPurchaser(trx: Trx, id: string) {
-  return trx
-    .selectFrom('users')
-    .select('role')
-    .where('id', '=', id)
-    .forUpdate()
-    .executeTakeFirstOrThrow();
+  return purchaserRow(trx, id).executeTakeFirstOrThrow();
 }
 async function requireCoach(trx: Trx, id: string) {
-  if (!(await lockCoach(trx, id))) throw new VipError('COACH_NOT_FOUND', 404);
+  if ((await purchaserRow(trx, id).executeTakeFirst())?.role !== 'coach')
+    throw new VipError('COACH_NOT_FOUND', 404);
 }
 async function couponUsage(db: DB, couponId: string, coach: string) {
   const usage = db.selectFrom('vip_coupon_redemptions').where('coupon_id', '=', couponId);
@@ -129,29 +138,38 @@ async function periodsForCredit(db: DB, coach: string, tier: Tier, end: string, 
   }
   return periods;
 }
-async function calculate(db: DB, coach: string, selection: Selection, today: string) {
+async function validCoupon(db: DB, coach: string, code: string, today: string) {
+  const coupon = await db
+    .selectFrom('vip_coupons')
+    .selectAll()
+    .where('code', '=', code)
+    .executeTakeFirst();
+  if (
+    !coupon ||
+    coupon.disabled_at ||
+    normalizeDateOnly(coupon.valid_from) > today ||
+    normalizeDateOnly(coupon.valid_until) < today
+  )
+    return;
+  const usage = await couponUsage(db, coupon.id, coach);
+  if (usage.own || (coupon.max_uses !== null && usage.total >= coupon.max_uses)) return;
+  return coupon;
+}
+async function calculate(
+  db: DB,
+  coach: string,
+  selection: Selection,
+  today: string,
+  config: Config,
+  quotaNow?: Date,
+) {
   const row = await entitlementRow(db, coach);
   const current = row?.vip_tier ?? null,
     until = row?.vip_until ?? null;
   const coupon = selection.coupon
-    ? await db
-        .selectFrom('vip_coupons')
-        .selectAll()
-        .where('code', '=', selection.coupon)
-        .executeTakeFirst()
+    ? await validCoupon(db, coach, selection.coupon, today)
     : undefined;
-  if (selection.coupon) {
-    if (
-      !coupon ||
-      coupon.disabled_at ||
-      normalizeDateOnly(coupon.valid_from) > today ||
-      normalizeDateOnly(coupon.valid_until) < today
-    )
-      throw new VipError('INVALID_COUPON');
-    const usage = await couponUsage(db, coupon.id, coach);
-    if (usage.own || (coupon.max_uses !== null && usage.total >= coupon.max_uses))
-      throw new VipError('INVALID_COUPON');
-  }
+  if (selection.coupon && !coupon) throw new VipError('INVALID_COUPON');
   const periods =
     selection.kind === 'upgrade' && current && current !== 'custom' && until
       ? await periodsForCredit(db, coach, current, until, today)
@@ -159,6 +177,13 @@ async function calculate(db: DB, coach: string, selection: Selection, today: str
   const bound = await boundStudents(db, coach);
   const { status } = resolveEntitlement(row, today, bound);
   const free = status === 'trial' || status === 'legacy_free';
+  const offer = await offerForCoach(
+    db,
+    coach,
+    config.REFERRAL_ENABLED === true,
+    config.REFERRAL_QUOTA ?? 20,
+    quotaNow,
+  );
   const quote = quotePrice(
     selection,
     today,
@@ -167,9 +192,11 @@ async function calculate(db: DB, coach: string, selection: Selection, today: str
     bound,
     periods,
     coupon?.percent_off ?? 0,
+    offer.referralPercentOff,
+    config.VIP_KEEP_FREE_DAYS ? row : undefined,
   );
   return {
-    quote: { ...quote, couponPercentOff: coupon?.percent_off ?? null },
+    quote: { ...quote, ...offer, couponPercentOff: coupon?.percent_off ?? null },
     current,
     until,
     coupon,
@@ -245,6 +272,9 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
       const { creditCents } = upgradeCredit(quoteDay, periods, Infinity);
       needsRefund = creditCents < order.credit_cents;
     }
+    if (!needsRefund && order.referral_percent_off === 10) {
+      needsRefund = !(await purchaseHistory(trx, coach)).firstDiscount;
+    }
     if (order.coupon_id && !needsRefund) {
       const coupon = await trx
         .selectFrom('vip_coupons')
@@ -255,7 +285,21 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
       const use = await couponUsage(trx, order.coupon_id, coach);
       needsRefund = use.own || (coupon.max_uses !== null && use.total >= coupon.max_uses);
     }
-    const period = paymentPeriod(order.kind, paidDay, before?.vip_until ?? null);
+    if (!needsRefund && order.referral_percent_off === 20) {
+      const now = await lockQuota(trx);
+      // Serialize the pending-to-paid transition across expiry. A live reservation
+      // already owns its place, even if the quota has since been reduced.
+      if (order.status !== 'pending' || order.expires_at <= now) {
+        needsRefund =
+          (await quotaUsed(trx, { order: order.id }, now)) >= (config.REFERRAL_QUOTA ?? 20);
+      }
+    }
+    const period = paymentPeriod(
+      order.kind,
+      paidDay,
+      before?.vip_until ?? null,
+      config.VIP_KEEP_FREE_DAYS ? before : undefined,
+    );
     const updated = await trx
       .updateTable('vip_orders')
       .set({
@@ -272,6 +316,7 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
     if (order.status === 'closed' || needsRefund)
       logger.warn({ orderId: order.id, needsRefund }, 'vip_late_or_unfulfillable_payment');
     if (!needsRefund) {
+      await recordReward(trx, order, paidDay);
       await changeEntitlement(
         trx,
         coach,
@@ -306,6 +351,10 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
       .returningAll()
       .executeTakeFirstOrThrow();
   }
+  async function expired(trx: Trx, order: Order) {
+    const now = order.referral_percent_off === 20 ? await quotaClock(trx) : new Date();
+    return order.expires_at <= now;
+  }
   async function own(trx: Trx, coach: string, id: string) {
     await requireCoach(trx, coach);
     const order = await trx
@@ -320,19 +369,33 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
   return {
     wx,
     ali,
-    async quote(coach: string, s: Selection) {
-      return (await calculate(db, coach, s, billingDay())).quote;
+    async code(coach: string, code: string, source: 'link' | 'code') {
+      return db.transaction().execute(async (trx) => {
+        await requireCoach(trx, coach);
+        const owner = config.REFERRAL_ENABLED ? await findReferrer(trx, code) : undefined;
+        if (owner) {
+          await acceptReferral(trx, coach, owner.id, source);
+          return { type: 'referral', referrerName: owner.name };
+        }
+        const coupon =
+          source === 'code' ? await validCoupon(trx, coach, code, billingDay()) : undefined;
+        if (!coupon) throw new VipError('INVALID_CODE');
+        return { type: 'coupon', couponPercentOff: coupon.percent_off };
+      });
     },
-    async create(coach: string, s: Selection, pay: PayChannel) {
+    async quote(coach: string, s: Selection) {
+      return (await calculate(db, coach, s, billingDay(), config)).quote;
+    },
+    async create(coach: string, s: Selection, pay: PayChannel, expected?: number) {
       const checkout = await db.transaction().execute(async (trx) => {
         await requireCoach(trx, coach);
         const now = new Date();
         const {
-          quote: q,
+          quote: initial,
           coupon,
           current,
           until,
-        } = await calculate(trx, coach, s, billingDay(now));
+        } = await calculate(trx, coach, s, billingDay(now), config);
         const old = await trx
           .selectFrom('vip_orders')
           .selectAll()
@@ -340,6 +403,27 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
           .where('status', '=', 'pending')
           .executeTakeFirst();
         if (old && (await refresh(trx, old, true)).status === 'paid') return null;
+        let q = initial;
+        let reservedAt = now;
+        if (initial.referralPercentOff === 20) {
+          if (coupon)
+            await trx
+              .selectFrom('vip_coupons')
+              .select('id')
+              .where('id', '=', coupon.id)
+              .forUpdate()
+              .executeTakeFirstOrThrow();
+          reservedAt = await lockQuota(trx);
+          try {
+            q = (await calculate(trx, coach, s, billingDay(now), config, reservedAt)).quote;
+          } catch (error) {
+            // Commit the channel close before surfacing a rejected replacement.
+            if (old && error instanceof VipError) return error;
+            throw error;
+          }
+        }
+        // Preserve a successful channel close even if the client must request a new quote.
+        if (expected !== undefined && expected !== q.payableCents) return 'changed';
         await trx
           .updateTable('vip_orders')
           .set({ superseded: true })
@@ -361,21 +445,33 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
             list_cents: q.listCents,
             credit_cents: q.creditCents,
             discount_cents: q.discountCents,
+            referral_discount_cents: q.referralDiscountCents,
+            referral_percent_off: q.referralPercentOff,
             payable_cents: q.payableCents,
             coupon_id: coupon?.id ?? null,
             quoted_vip_tier: current,
             quoted_vip_until: until,
-            expires_at: new Date(now.getTime() + 900000),
+            expires_at: new Date(reservedAt.getTime() + 900000),
           })
           .returning('id')
           .executeTakeFirstOrThrow();
-        return { orderId: order.id, couponPercentOff: q.couponPercentOff };
+        return {
+          orderId: order.id,
+          couponPercentOff: q.couponPercentOff,
+          nth: q.nth,
+          quotaLeft: q.quotaLeft,
+          referralPercentOff: q.referralPercentOff,
+          referralDiscountCents: q.referralDiscountCents,
+          referralState: q.referralState,
+        };
       });
+      if (checkout instanceof VipError) throw checkout;
+      if (checkout === 'changed') throw new VipError('QUOTE_CHANGED', 409);
       if (!checkout) throw new VipError('PAYMENT_ALREADY_RECEIVED', 409);
       // Persist the reference before a remote call that can succeed despite a timeout.
       return db.transaction().execute(async (trx) => {
         const pending = await own(trx, coach, checkout.orderId);
-        if (pending.status !== 'pending' || pending.expires_at.getTime() <= Date.now())
+        if (pending.status !== 'pending' || (await expired(trx, pending)))
           throw new VipError('ORDER_CLOSED', 409);
         const urls = await callChannel(pending, 'create', (client) =>
           client.create({
@@ -395,10 +491,10 @@ export function createVipOrders({ db, config, logger, fetchImpl = fetch }: VipDe
     async get(coach: string, id: string, active: boolean) {
       return db.transaction().execute(async (trx) => {
         const order = await own(trx, coach, id),
-          expired = order.expires_at.getTime() <= Date.now();
+          isExpired = await expired(trx, order);
         if (order.status === 'closed' && active) return refresh(trx, order, false);
-        return order.status === 'pending' && (active || expired)
-          ? refresh(trx, order, expired)
+        return order.status === 'pending' && (active || isExpired)
+          ? refresh(trx, order, isExpired)
           : order;
       });
     },
