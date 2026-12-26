@@ -20,11 +20,17 @@ export function adminReferralRouter(
     route(async (req, res) => {
       const row = await db
         .selectFrom('referral_payouts')
-        .select('object_key')
+        .select(['object_key', 'type', 'real_name'])
         .where('user_id', '=', vipId.parse(req.params.userId))
         .executeTakeFirst();
       if (!row) throw new VipError('PAYOUT_NOT_FOUND', 404);
-      res.set('Cache-Control', 'no-store').json({ url: await signedPayout(oss, row.object_key) });
+      // The code, its type and the name come from one row, so the admin never
+      // compares a replaced image with the previous owner details.
+      res.set('Cache-Control', 'no-store').json({
+        url: await signedPayout(oss, row.object_key),
+        type: row.type,
+        realName: row.real_name,
+      });
     }),
   );
   router.get(

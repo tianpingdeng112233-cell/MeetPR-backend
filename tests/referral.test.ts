@@ -501,7 +501,7 @@ it('keeps private payout data out of request, operation and error logs and delet
     .get(image)
     .set(admin)
     .expect('Cache-Control', 'no-store')
-    .expect(200, { url: 'https://private.invalid/download' });
+    .expect(200, { url: 'https://private.invalid/download', ...details });
   await api.put(payout).set(student).send({ type: 'wechat', realName: '   ' }).expect(422);
   await api
     .put(payout)
