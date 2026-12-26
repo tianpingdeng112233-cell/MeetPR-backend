@@ -26,6 +26,7 @@ import { mountRoutes } from './routes';
 import { redirectToCoach } from './routes/coach-onboarding-pages';
 import { contactRequestsCors, contactRequestsPath } from './routes/contact-requests';
 import { inviteLandingPagesRouter } from './routes/invite-landing-pages';
+import { referralPagesRouter } from './routes/referral-pages';
 import type { OssService } from './services/oss';
 import type { PlanImportModel } from './services/plan-import/model';
 import { planImportJson } from './services/plan-import/json';
@@ -184,6 +185,7 @@ export function createApp(deps: AppDeps): Express {
   app.get(/^\/$/, redirectToCoach);
   app.use(express.static(webDir));
   app.use(inviteLandingPagesRouter(webDir, deps.db));
+  app.use(referralPagesRouter(webDir, deps.db, config));
   app.use((req, res, next) => {
     if (req.method !== 'GET' || req.accepts(['json', 'html']) !== 'html') {
       next();

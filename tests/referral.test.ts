@@ -998,9 +998,91 @@ it.each([me, '/referral', '/r/AB23CD'])(
       .set('Accept', 'text/html,application/xhtml+xml,*/*;q=0.8')
       .expect(200)
       .expect('Content-Type', /text\/html/);
-    expect(page.text).toBe(readFileSync('web/index.html', 'utf8'));
+    expect(page.text).toContain('<div id="root"></div>');
   },
 );
+
+const browser = { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
+function shared(html: string) {
+  const meta = (attribute: string) =>
+    new RegExp(`<meta ${attribute} content="([^"]*)">`).exec(html)?.[1];
+  const title = /<title>(.*?)<\/title>/s.exec(html)?.[1];
+  const description = meta('name="description"');
+  expect([meta('property="og:title"'), meta('property="og:description"')]).toEqual([
+    title,
+    description,
+  ]);
+  expect(html.match(/<title>/g)).toHaveLength(1);
+  return { title, description };
+}
+const trialCard = {
+  title: '带学员练力量举，先免费用 30 天',
+  description: '试用 30 天 ¥0，之后每月 ¥249 起',
+};
+it.each(['/referral', '/referral/me'])('shares the campaign from %s', async (path) => {
+  const on = await setup().api.get(path).set(browser).expect(200);
+  expect(shared(on.text)).toEqual({
+    title: '推荐教练用 MeetPR，他付费，你拿 10%',
+    description: '教练第 1 次付费 8 折，第 2 次付费 9 折',
+  });
+  const off = await setup({ REFERRAL_ENABLED: false }).api.get(path).set(browser).expect(200);
+  expect(shared(off.text).title).toBe('MeetPR');
+  expect(off.text).not.toMatch(/折|10%|返现/);
+});
+it('shares a referral link with the escaped referrer name while places remain', async () => {
+  const { api, coach, mem } = setup();
+  const name = `阿<b>"凯"$&'`;
+  mem.public.none(
+    `update coach_profiles set display_name='${name.replaceAll("'", "''")}' where user_id='${ids.coach}'`,
+  );
+  const code = String((await api.get(me).set(coach)).body.code);
+  const page = await api
+    .get('/r/' + code.toLowerCase())
+    .set(browser)
+    .expect(200);
+  expect(shared(page.text)).toEqual({
+    title: '阿&lt;b&gt;&quot;凯&quot;$&amp;&#39; 推荐你用 MeetPR',
+    description: '免费用 30 天，第 1 次付费 8 折，第 2 次付费 9 折',
+  });
+  expect(page.text).toContain('<div id="root"></div>');
+  mem.public.none(`delete from coach_profiles where user_id='${ids.coach}'`);
+  const unnamed = await api
+    .get('/r/' + code)
+    .set(browser)
+    .expect(200);
+  expect(shared(unnamed.text).title).toBe('你的朋友 推荐你用 MeetPR');
+});
+it('promises no discount on a full, unknown or closed referral link', async () => {
+  const full = setup({ REFERRAL_QUOTA: 0 });
+  const code = String((await full.api.get(me).set(full.coach)).body.code);
+  const page = await full.api
+    .get('/r/' + code)
+    .set(browser)
+    .expect(200);
+  expect(shared(page.text)).toEqual({
+    title: trialCard.title,
+    description: '🚀fixture 推荐你用 MeetPR',
+  });
+  const unknown = await setup().api.get('/r/ZZZZZZ').set(browser).expect(200);
+  expect(shared(unknown.text)).toEqual(trialCard);
+  const closed = setup({ REFERRAL_ENABLED: false });
+  expect(
+    shared(
+      (
+        await closed.api
+          .get('/r/' + code)
+          .set(browser)
+          .expect(200)
+      ).text,
+    ),
+  ).toEqual(trialCard);
+});
+it('still serves the page when its share details cannot be read', async () => {
+  const { api, mem } = setup();
+  mem.public.none('alter table referral_codes rename to unavailable');
+  const page = await api.get('/r/AB23CD').set(browser).expect(200);
+  expect(page.text).toBe(readFileSync('web/index.html', 'utf8'));
+});
 
 it.each(['*/*', 'application/json', 'application/json, text/html;q=0.5'])(
   'protects the referral JSON API for %s and merges Vary',
@@ -1033,7 +1115,7 @@ it('only bypasses referral authentication for GET when HTML is preferred', async
     .set(student)
     .set('Accept', 'application/json;q=0.2, text/html')
     .expect(200);
-  expect(page.text).toBe(readFileSync('web/index.html', 'utf8'));
+  expect(page.text).toContain('<div id="root"></div>');
   await api.get(payout).set('Accept', 'text/html').expect(401);
   await api.post(me).set('Accept', 'text/html').expect(401);
   await api.head(me).set('Accept', 'text/html').expect(401);
