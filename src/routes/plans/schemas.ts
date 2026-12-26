@@ -565,6 +565,50 @@ export const ReplacePlanTemplateBodySchema = PlanTemplateBodySchema.extend({
 });
 export type PlanTemplateContent = z.infer<typeof PlanTemplateBodySchema>['content'];
 
+function warmupText(limit: number, required = false, trim = false) {
+  return z
+    .string()
+    .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value))
+    .transform((value) => (trim ? value.trim() : value))
+    .refine((value) => (!required || value.length > 0) && Array.from(value).length <= limit);
+}
+
+const warmupItem = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('heading'), text: warmupText(40, true) }).strict(),
+  z
+    .object({
+      kind: z.literal('exercise'),
+      exercise_id: UuidSchema.toLowerCase(),
+      volume: warmupText(40),
+      note: warmupText(120)
+        .nullish()
+        .transform((value) => (value === '' ? null : (value ?? null))),
+    })
+    .strict(),
+]);
+
+const warmupTemplate = z
+  .object({
+    name: warmupText(60, true, true),
+    families: z
+      .array(z.enum([...LIFT_FAMILIES, 'all']))
+      .max(3)
+      .refine(
+        (values) =>
+          new Set(values).size === values.length &&
+          (!values.includes('all') || values.length === 1),
+      ),
+    content: z.object({ items: z.array(warmupItem).max(60) }).strict(),
+  })
+  .strict();
+export const CreateWarmupTemplate = warmupTemplate.extend({
+  id: UuidSchema.toLowerCase().optional(),
+});
+export const ReplaceWarmupTemplate = warmupTemplate.extend({
+  expected_updated_at: z.string().datetime({ offset: true }),
+});
+export type WarmupTemplateInput = z.infer<typeof warmupTemplate>;
+
 const BatchExerciseSchema = CreatePlanExerciseBodySchema.extend({
   sets: z.array(CreatePlanSetBodySchema).max(MAX_SETS_PER_EXERCISE),
 }).refine(
@@ -572,7 +616,24 @@ const BatchExerciseSchema = CreatePlanExerciseBodySchema.extend({
   'A set cannot reference itself',
 );
 
+const warmupIds = z
+  .array(UuidSchema.toLowerCase())
+  .max(100)
+  .refine((ids) => new Set(ids).size === ids.length);
+const warmupOverrides = z
+  .object({
+    added: warmupIds,
+    removed: warmupIds,
+    order: warmupIds.nullable(),
+  })
+  .strict()
+  .transform((value) =>
+    value.added.length || value.removed.length || value.order?.length ? value : null,
+  )
+  .nullable();
+
 const BatchDaySchema = z.object({
+  warmup_overrides: warmupOverrides.optional(),
   reset_date: z.boolean().optional(),
   is_rest: z.boolean().optional(),
   week_number: WeekNumberSchema,
@@ -594,12 +655,17 @@ const BatchPlanPatchSchema = z
 export const BatchDaysBodySchema = z
   .object({
     expected_updated_at: z.string().datetime({ offset: true }).optional(),
+    day_warmups: z
+      .array(
+        z.object({ day_id: UuidSchema.toLowerCase(), warmup_overrides: warmupOverrides }).strict(),
+      )
+      .optional(),
     day_types: z
       .array(z.object({ day_id: UuidSchema, is_rest: z.boolean() }).strict())
       .max(MAX_UPSERT_DAYS)
       .optional(),
     plan_patch: BatchPlanPatchSchema.optional(),
-    delete_day_ids: z.array(UuidSchema).max(MAX_DELETE_IDS).default([]),
+    delete_day_ids: z.array(UuidSchema.toLowerCase()).max(MAX_DELETE_IDS).default([]),
     upsert_days: z.array(BatchDaySchema).max(MAX_UPSERT_DAYS).default([]),
   })
   .strict();

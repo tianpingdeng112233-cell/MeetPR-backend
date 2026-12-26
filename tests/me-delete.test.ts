@@ -99,6 +99,10 @@ it('DELETE /me erases a coached student with a published plan, video, chat and r
       VALUES ('${dayId}', '${trainee}', '${batch}', '2026-05-02');
     INSERT INTO set_logs(id, student_id, plan_exercise_id, exercise_id, set_index, weight_kg, reps, completed, logged_date)
       VALUES ('${log}', '${trainee}', '${planExerciseId}', '${exercise}', 0, 100, 5, true, '2026-05-02');
+    INSERT INTO warmup_templates(coach_id,name,families,content)
+      VALUES ('${coach}', 'Prep', ARRAY['all'], '{"items":[]}');
+    INSERT INTO plan_day_warmups(plan_day_id,frozen,frozen_at,done_at)
+      VALUES ('${dayId}', '[{"name":"Prep","items":[]}]', now(), now());
     INSERT INTO plan_day_completions(plan_day_id, student_id, source) VALUES ('${dayId}', '${trainee}', 'auto');
     INSERT INTO attachments(id, owner_id, kind, oss_key, content_type, size_bytes, status, set_log_id, source_plan_id, source_coach_id)
       VALUES ('${video}', '${trainee}', 'set_video', 'set.mp4', 'video/mp4', 200, 'ready', '${log}', '${planId}', '${coach}'),
@@ -171,6 +175,7 @@ it('DELETE /me erases a coached student with a published plan, video, chat and r
     'plan_pending_revisions',
     'plan_import_runs',
     'plan_days',
+    'plan_day_warmups',
     'plan_exercises',
     'plan_sets',
     'set_logs',
@@ -236,6 +241,7 @@ it('DELETE /me erases a coached student with a published plan, video, chat and r
       .execute(),
   ).toEqual([]);
   for (const table of owned) expect(await count(table), table).toBe(0);
+  expect(await count('warmup_templates')).toBe(1);
   expect(await db.selectFrom('events').select(['user_id', 'name']).execute()).toEqual([
     { user_id: null, name: 'app_open' },
   ]);

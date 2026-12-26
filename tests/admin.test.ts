@@ -230,7 +230,8 @@ function makeContext(): TestContext {
     CREATE TABLE set_logs (
       is_warmup BOOLEAN NOT NULL DEFAULT FALSE,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      plan_exercise_id UUID REFERENCES plan_exercises(id)
+      plan_exercise_id UUID REFERENCES plan_exercises(id),
+      plan_day_id UUID REFERENCES plan_days(id)
     );
     CREATE TABLE exercises (
       id UUID PRIMARY KEY,
@@ -288,6 +289,7 @@ function makeContext(): TestContext {
 
   mem.public.none(fs.readFileSync('db/migrations/0078-exercise-adoption.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const db = createDb(new Pool());
   return {
@@ -661,11 +663,25 @@ describe('admin read-only API', () => {
         delete item.exercise_name;
       });
     });
-    // Spec 044: the coach detail carries the coach-only pending-revision marker;
-    // the admin read-only view reuses everything else.
+    // Specs 044 and 098 add editor fields to coach detail only.
     const { pending_revision_saved_at: _pendingRevision, ...coachShape } =
       coachResponse.body as Record<string, unknown>;
-    expect(stripNames).toEqual(coachShape);
+    expect(stripNames).not.toHaveProperty('warmup_contents');
+    for (const day of stripNames.days) {
+      expect(day).not.toHaveProperty('warmup');
+      expect(day).not.toHaveProperty('warmup_overrides');
+      expect(day).not.toHaveProperty('warmup_frozen');
+    }
+    expect(coachShape).toEqual({
+      ...stripNames,
+      warmup_contents: {},
+      days: stripNames.days.map((day) => ({
+        ...day,
+        warmup: null,
+        warmup_overrides: null,
+        warmup_frozen: false,
+      })),
+    });
     expect(adminResponse.body.days[0].exercises[0].exercise_name).toBe('竞技深蹲');
     expect(coachResponse.body.days[0].exercises[0].exercise_name).toBeUndefined();
     expect(adminResponse.body.days[0].exercises[0].sets[0]).toMatchObject({

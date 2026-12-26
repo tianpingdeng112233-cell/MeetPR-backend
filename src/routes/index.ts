@@ -40,6 +40,7 @@ import { coachMeetResultsRouter, meetErrors, studentMeetResultsRouter } from './
 import { bodyWeightsRouter } from './body-weights';
 import { coachOneRmRouter, studentOnboardingRouter } from './onboarding';
 import { studentVideosRouter } from './videos';
+import { warmupTemplatesRouter } from './plans/warmup-templates';
 import { planTemplatesRouter } from './plans/templates';
 import { planGroupsRouter } from './plans/groups';
 import { plansRouter, studentPlansRouter } from './plans';
@@ -213,6 +214,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     }),
   );
   app.use('/coach/entitlement', deps.requireAuth, coachEntitlementRouter(deps.db, billingEnforced));
+  app.use('/warmup-templates', deps.requireAuth, warmupTemplatesRouter(deps.db));
   app.use('/coach/plan-templates', deps.requireAuth, planTemplatesRouter(deps.db));
   app.use('/coach/plan-imports', deps.requireAuth, planImportsRouter(deps));
   app.use(

@@ -1,3 +1,4 @@
+import type { WarmupContent, WarmupOverrides } from '../../domain/warmups';
 import { formatTempo } from './tempo';
 import {
   bodyweightCoachNote,
@@ -127,6 +128,9 @@ export interface PlanExerciseResponse {
 }
 
 export interface PlanDayResponse {
+  warmup?: { keys: string[]; done_at: string | null } | null;
+  warmup_overrides?: WarmupOverrides | null;
+  warmup_frozen?: boolean;
   /** Present only on the owning coach's opt-in editor projection. */
   is_rest?: boolean;
   is_placeholder?: boolean;
@@ -164,6 +168,7 @@ export interface PlanShiftSummaryResponse {
 }
 
 export interface PlanWithChildrenResponse extends PlanResponse, PlanShiftSummaryResponse {
+  warmup_contents?: Record<string, WarmupContent>;
   days: (PlanDayResponse & { coach_date: string | null })[];
   week_date_options?: { week_number: number; dates: string[] }[];
   date_window?: { from: string; to: string | null };

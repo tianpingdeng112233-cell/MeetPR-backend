@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 import jwt from 'jsonwebtoken';
@@ -189,6 +190,7 @@ async function makeContext(configOverride: Partial<Config> = {}): Promise<TestCo
     );
 
     CREATE TABLE set_logs (
+      plan_day_id UUID REFERENCES plan_days(id) ON DELETE SET NULL,
       is_warmup BOOLEAN NOT NULL DEFAULT FALSE,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -248,6 +250,7 @@ async function makeContext(configOverride: Partial<Config> = {}): Promise<TestCo
   `);
 
   mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
+  mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);

@@ -1,3 +1,4 @@
+import { freezeWarmup, pendingWarmup } from './warmups';
 import { fillDaySets, type CompletionFill } from './day-completion-sets';
 import type { Selectable, Transaction } from 'kysely';
 
@@ -71,6 +72,7 @@ export async function manuallyCompletePlanDay(
   actualCompletionDate?: string,
   fill: readonly CompletionFill[] = [],
   fillRemaining = false,
+  warmupCapable = false,
 ): Promise<
   | { type: 'completed'; completion: PlanDayCompletionRow }
   | {
@@ -97,6 +99,10 @@ export async function manuallyCompletePlanDay(
     }
   }
 
+  const snapshot =
+    warmupCapable && !existing
+      ? await pendingWarmup(db, context.plan.coach_id, context.day)
+      : undefined;
   if (fill.length || fillRemaining) {
     const at = existing?.completed_at ?? new Date();
     const date = existing
@@ -130,6 +136,7 @@ export async function manuallyCompletePlanDay(
     .onConflict((oc) => oc.column('plan_day_id').doNothing())
     .returningAll()
     .executeTakeFirst();
+  if (inserted && snapshot) await freezeWarmup(db, context.day.id, snapshot);
   const completion =
     inserted ??
     (await db

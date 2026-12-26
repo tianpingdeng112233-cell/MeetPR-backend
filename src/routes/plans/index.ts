@@ -1,4 +1,11 @@
 import type { ZodError } from 'zod';
+import {
+  applyWarmupOverrides,
+  validWarmupReferences,
+  completeWarmup,
+  planWarmups,
+  supportsWarmup,
+} from '../../handlers/warmups';
 import { slotKey } from '../../handlers/day-completion-sets';
 import { requirePlan } from '../../services/coach-entitlements';
 import { randomUUID } from 'node:crypto';
@@ -48,6 +55,7 @@ import {
 } from '../../domain/plan-calendar';
 import { hasActiveEvaluation } from '../../handlers/evaluations';
 import {
+  lockCompletionContext,
   manuallyCompletePlanDay,
   undoPlanDayCompletion,
 } from '../../handlers/plan-day-completions';
@@ -342,6 +350,7 @@ export async function getPlanWithChildren(
   version = 1,
   studentWeekDatesEnabled = false,
   tempoView: 'structured' | PreferredLocale = studentView ? 'zh-Hans' : 'structured',
+  includeWarmups = false,
 ): Promise<PlanWithChildrenResponse> {
   const dayRows = await db
     .selectFrom('plan_days as pd')
@@ -432,6 +441,9 @@ export async function getPlanWithChildren(
     exercisesByDay.set(exercise.plan_day_id, exercises);
   }
 
+  const warmups = includeWarmups
+    ? await planWarmups(db, plan.coach_id, dayRows, studentView)
+    : null;
   const dated = planDayDates(plan, dayRows, shiftRows);
   const options =
     studentWeekDatesEnabled && studentView && plan.status === 'published' && plan.coach_id != null
@@ -449,7 +461,9 @@ export async function getPlanWithChildren(
     ...toPlan(plan),
     ...shiftSummary,
     ...options,
+    ...(warmups && { warmup_contents: warmups.warmup_contents }),
     days: dated.map(({ day, effectiveDate, coachDate }) => ({
+      ...warmups?.byDay.get(day.id),
       coach_date: coachDate === effectiveDate ? null : coachDate,
       ...(includeRestDays ? { is_rest: day.is_rest } : {}),
       ...(!studentView && day.is_placeholder ? { is_placeholder: true } : {}),
@@ -1675,6 +1689,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         targetsVersion(req),
         user.role === 'coached_student' && deps.studentWeekDatesEnabled === true,
         user.role === 'coach' || supportsTempo(req) ? 'structured' : (req.locale ?? 'zh-Hans'),
+        user.role === 'coach' || supportsWarmup(req.get('X-MeetPR-Caps')),
       );
       res.status(200).json(
         user.role === 'coach'
@@ -2164,7 +2179,12 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         res
           .status(
             batchUsesNewIntensityShape(req.body) ||
-              body.error.issues.some((issue) => issue.path.includes('tempo'))
+              body.error.issues.some((issue) =>
+                issue.path.some(
+                  (field) =>
+                    field === 'tempo' || field === 'day_warmups' || field === 'warmup_overrides',
+                ),
+              )
               ? 422
               : 400,
           )
@@ -2196,6 +2216,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         body.data.plan_patch?.start_date !== undefined ||
         body.data.plan_patch?.end_date !== undefined ||
         body.data.plan_patch?.plan_weeks !== undefined;
+      const warmupEdits = new Map(
+        body.data.day_warmups?.map((row) => [row.day_id, row.warmup_overrides]),
+      );
+      const hasWarmupEdits = warmupEdits.size > 0;
       const hasTreeMutation =
         body.data.delete_day_ids.length > 0 ||
         body.data.upsert_days.length > 0 ||
@@ -2208,6 +2232,16 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         const calendar = await lockPlanCalendarChange(trx, plan.id, user.id);
         if (!calendar) return { type: 'not-found' } as const;
+        const owned = new Set(calendar.days.map((day) => day.id));
+        if ([...warmupEdits.keys()].some((id) => !owned.has(id)))
+          return { type: 'not-found' } as const;
+        if (
+          !(await validWarmupReferences(trx, user.id, [
+            ...(body.data.day_warmups ?? []),
+            ...body.data.upsert_days,
+          ]))
+        )
+          return { type: 'invalid-warmup' } as const;
         let extended = false;
         if (deps.pushEnabled && plan.status === 'published' && body.data.upsert_days.length) {
           try {
@@ -2263,7 +2297,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         // GET serializes to milliseconds. A successful conditional write must retire its token,
         // even if the transaction started during the same millisecond as the prior change.
         const nextUpdatedAt =
-          expectedVersion === undefined
+          expectedVersion === undefined && !hasWarmupEdits
             ? sql<Date>`now()`
             : sql<Date>`greatest(now(), ${new Date(currentPlan.updated_at.getTime() + 1)}::timestamptz)`;
 
@@ -2355,12 +2389,17 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           }
         }
 
+        // A legacy rebuild must not erase completion-only history or detach
+        // the only student-added log, making the new day look unstarted.
+        const replacementSlots = new Set(
+          body.data.upsert_days.map((day) => [day.week_number, day.day_of_week].join(':')),
+        );
         const ownedDeleteDays =
           body.data.delete_day_ids.length === 0
             ? []
             : await trx
                 .selectFrom('plan_days')
-                .select('id')
+                .select(['id', 'week_number', 'day_of_week'])
                 .where('plan_id', '=', plan.id)
                 .where('id', 'in', body.data.delete_day_ids)
                 .orderBy('id', 'asc')
@@ -2370,15 +2409,19 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         for (const deleteDay of ownedDeleteDays) {
           const lockedDay = await lockPlanDayTree(trx, deleteDay.id);
           if (lockedDay) replacedExerciseIds.push(...lockedDay.exerciseIds);
+          const checkHistory =
+            includesRestDays ||
+            allowEmptyDays ||
+            replacementSlots.has([deleteDay.week_number, deleteDay.day_of_week].join(':'));
           const completed =
-            (includesRestDays || allowEmptyDays) &&
+            checkHistory &&
             (await trx
               .selectFrom('plan_day_completions')
               .select('id')
               .where('plan_day_id', '=', deleteDay.id)
               .executeTakeFirst());
           const added =
-            (includesRestDays || allowEmptyDays) &&
+            checkHistory &&
             (await trx
               .selectFrom('set_logs')
               .select('id')
@@ -2436,25 +2479,43 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         // Keep the old calendar identity during validation. The replacement
         // gets a new physical id below, after all checks have passed.
         const dateSources = new Map<(typeof body.data.upsert_days)[number], string>();
-        const shiftedIds = new Set(calendar.shifts.map((row) => row.plan_day_id));
         const replacedTraining = calendar.days.filter(
-          (day) =>
-            deletedIds.has(day.id) && !day.is_rest && !day.is_placeholder && shiftedIds.has(day.id),
+          (day) => deletedIds.has(day.id) && !day.is_rest && !day.is_placeholder,
         );
-        for (const upsert of body.data.upsert_days) {
-          if (
-            refills.has(upsert) ||
-            upsert.is_rest ||
-            (allowEmptyDays && currentPlan.status === 'published' && !upsert.exercises.length)
-          )
-            continue;
-          const index = replacedTraining.findIndex(
+        const trainingUpserts = body.data.upsert_days.filter(
+          (day) =>
+            !refills.has(day) &&
+            !day.is_rest &&
+            !(allowEmptyDays && currentPlan.status === 'published' && !day.exercises.length),
+        );
+        const shiftedIds = new Set(calendar.shifts.map((row) => row.plan_day_id));
+        const shiftedDays = replacedTraining.filter((day) => shiftedIds.has(day.id));
+        for (const upsert of trainingUpserts) {
+          const index = shiftedDays.findIndex(
             (day) =>
               day.week_number === upsert.week_number && day.day_of_week === upsert.day_of_week,
           );
           if (index < 0) continue;
-          const [source] = replacedTraining.splice(index, 1);
+          const [source] = shiftedDays.splice(index, 1);
           if (source && !upsert.reset_date) dateSources.set(upsert, source.id);
+        }
+
+        // A weekday may have multiple sessions. Reserve exact matches first,
+        // then pair reordered sessions independently of shifts and reset_date.
+        const warmupSources = new Map<(typeof body.data.upsert_days)[number], string>();
+        for (const exact of [true, false]) {
+          for (const upsert of trainingUpserts) {
+            if (warmupSources.has(upsert)) continue;
+            const index = replacedTraining.findIndex(
+              (day) =>
+                day.week_number === upsert.week_number &&
+                day.day_of_week === upsert.day_of_week &&
+                (!exact || day.sort_order === upsert.sort_order),
+            );
+            if (index < 0) continue;
+            const [source] = replacedTraining.splice(index, 1);
+            if (source) warmupSources.set(upsert, source.id);
+          }
         }
         const dayTypes = new Map(
           (body.data.day_types ?? []).map((day) => [day.day_id, day.is_rest]),
@@ -2583,6 +2644,20 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               .execute();
           }
 
+          const warmupSource = warmupSources.get(day);
+          if (warmupSource) {
+            await trx
+              .updateTable('plan_day_warmups')
+              .set({ plan_day_id: createdDay.id })
+              .where('plan_day_id', '=', warmupSource)
+              .execute();
+            if (warmupEdits.has(warmupSource))
+              warmupEdits.set(createdDay.id, warmupEdits.get(warmupSource) ?? null);
+            warmupEdits.delete(warmupSource);
+          }
+          if (day.warmup_overrides !== undefined)
+            warmupEdits.set(createdDay.id, day.warmup_overrides);
+
           for (const exercise of day.exercises) {
             const createdExercise = await trx
               .insertInto('plan_exercises')
@@ -2633,7 +2708,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
                 .returning('id')
                 .execute();
 
-        if (hasTreeMutation && !planPatch) {
+        await applyWarmupOverrides(trx, warmupEdits);
+        if ((hasTreeMutation || hasWarmupEdits) && !planPatch) {
           currentPlan = await trx
             .updateTable('plans')
             .set({ updated_at: nextUpdatedAt })
@@ -2653,6 +2729,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         } as const;
       });
 
+      if (result.type === 'invalid-warmup') {
+        res.status(422).json({ error: 'VALIDATION_ERROR' });
+        return;
+      }
       if (result.type === 'tempo-conflict') {
         res.status(409).json({ error: 'PLAN_TEMPO_REQUIRES_UPDATE' });
         return;
@@ -2734,6 +2814,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           includesRestDays || req.query.include_rest_days === 'true',
           false,
           targetsVersion(req),
+          false,
+          'structured',
+          true,
         )),
         ...(includesRestDays || req.query.include_rest_days === 'true'
           ? {
@@ -2930,6 +3013,32 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
   );
 
   router.post(
+    '/days/:dayId/warmup/complete',
+    requireRole('coached_student'),
+    route(async (req, res) => {
+      const user = ensureUser(req);
+      if (!user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const params = DayIdParamSchema.safeParse(req.params);
+      if (!params.success) {
+        res.status(400).json(validationEnvelope(params.error));
+        return;
+      }
+      const result = await deps.db.transaction().execute(async (trx) => {
+        const context = await lockCompletionContext(trx, params.data.dayId, user.id);
+        if (context.type === 'error') return context;
+        return completeWarmup(trx, context.plan.coach_id, context.day);
+      });
+      if (!result) res.status(409).json({ error: 'WARMUP_NOT_AVAILABLE' });
+      else if ('error' in result)
+        res.status(result.error === 'NOT_PLAN_STUDENT' ? 403 : 409).json({ error: result.error });
+      else res.json(result);
+    }),
+  );
+
+  router.post(
     '/days/:dayId/complete',
     requireRole('coached_student'),
     route(async (req, res) => {
@@ -2959,6 +3068,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             body.data.actual_completion_date,
             body.data.fill,
             body.data.fill_remaining,
+            supportsWarmup(req.get('X-MeetPR-Caps')),
           ),
         );
       if (result.type === 'error') {
