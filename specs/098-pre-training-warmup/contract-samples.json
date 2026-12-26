@@ -1,0 +1,366 @@
+{
+  "note": "templates 按 created_at, id 升序；exercise_families 每项对应当天一个动作的 main_lift_family，辅助项为 null",
+  "templates": [
+    {
+      "id": "g",
+      "families": [
+        "all"
+      ]
+    },
+    {
+      "id": "s",
+      "families": [
+        "squat"
+      ]
+    },
+    {
+      "id": "b",
+      "families": [
+        "bench"
+      ]
+    },
+    {
+      "id": "d",
+      "families": [
+        "deadlift"
+      ]
+    },
+    {
+      "id": "sb",
+      "families": [
+        "squat",
+        "bench"
+      ]
+    },
+    {
+      "id": "m",
+      "families": []
+    }
+  ],
+  "cases": [
+    {
+      "name": "深蹲日，含辅助项",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "squat",
+          "squat",
+          null
+        ]
+      },
+      "overrides": null,
+      "expected": [
+        "g",
+        "s",
+        "sb"
+      ]
+    },
+    {
+      "name": "一天两族都带",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "deadlift",
+          "bench",
+          null
+        ]
+      },
+      "overrides": null,
+      "expected": [
+        "g",
+        "b",
+        "d",
+        "sb"
+      ]
+    },
+    {
+      "name": "只有辅助项：只带通用",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          null,
+          null
+        ]
+      },
+      "overrides": null,
+      "expected": [
+        "g"
+      ]
+    },
+    {
+      "name": "休息日没有",
+      "day": {
+        "is_rest": true,
+        "is_placeholder": false,
+        "exercise_families": []
+      },
+      "overrides": null,
+      "expected": []
+    },
+    {
+      "name": "占位日没有",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": true,
+        "exercise_families": []
+      },
+      "overrides": null,
+      "expected": []
+    },
+    {
+      "name": "没有动作的训练日没有",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": []
+      },
+      "overrides": null,
+      "expected": []
+    },
+    {
+      "name": "休息日有手动添加也没有",
+      "day": {
+        "is_rest": true,
+        "is_placeholder": false,
+        "exercise_families": []
+      },
+      "overrides": {
+        "added": [
+          "m"
+        ],
+        "removed": [],
+        "order": null
+      },
+      "expected": []
+    },
+    {
+      "name": "手动加不自动的模板",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "bench"
+        ]
+      },
+      "overrides": {
+        "added": [
+          "m"
+        ],
+        "removed": [],
+        "order": null
+      },
+      "expected": [
+        "g",
+        "b",
+        "sb",
+        "m"
+      ]
+    },
+    {
+      "name": "手动加别族的模板，按模板顺序",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "bench"
+        ]
+      },
+      "overrides": {
+        "added": [
+          "s"
+        ],
+        "removed": [],
+        "order": null
+      },
+      "expected": [
+        "g",
+        "s",
+        "b",
+        "sb"
+      ]
+    },
+    {
+      "name": "摘掉自动带上的",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "squat"
+        ]
+      },
+      "overrides": {
+        "added": [],
+        "removed": [
+          "g"
+        ],
+        "order": null
+      },
+      "expected": [
+        "s",
+        "sb"
+      ]
+    },
+    {
+      "name": "同时在添加与摘掉里：摘掉优先",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "squat"
+        ]
+      },
+      "overrides": {
+        "added": [
+          "m"
+        ],
+        "removed": [
+          "m"
+        ],
+        "order": null
+      },
+      "expected": [
+        "g",
+        "s",
+        "sb"
+      ]
+    },
+    {
+      "name": "全部摘掉",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "bench"
+        ]
+      },
+      "overrides": {
+        "added": [],
+        "removed": [
+          "g",
+          "b",
+          "sb"
+        ],
+        "order": null
+      },
+      "expected": []
+    },
+    {
+      "name": "调先后",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "squat"
+        ]
+      },
+      "overrides": {
+        "added": [],
+        "removed": [],
+        "order": [
+          "sb",
+          "s",
+          "g"
+        ]
+      },
+      "expected": [
+        "sb",
+        "s",
+        "g"
+      ]
+    },
+    {
+      "name": "先后里没列到的接在后面",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "squat"
+        ]
+      },
+      "overrides": {
+        "added": [
+          "m"
+        ],
+        "removed": [],
+        "order": [
+          "m"
+        ]
+      },
+      "expected": [
+        "m",
+        "g",
+        "s",
+        "sb"
+      ]
+    },
+    {
+      "name": "先后里有不存在和没带上的：忽略",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "bench"
+        ]
+      },
+      "overrides": {
+        "added": [],
+        "removed": [],
+        "order": [
+          "gone",
+          "d",
+          "b"
+        ]
+      },
+      "expected": [
+        "b",
+        "g",
+        "sb"
+      ]
+    },
+    {
+      "name": "添加了不存在的模板：忽略",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "bench"
+        ]
+      },
+      "overrides": {
+        "added": [
+          "gone"
+        ],
+        "removed": [],
+        "order": null
+      },
+      "expected": [
+        "g",
+        "b",
+        "sb"
+      ]
+    },
+    {
+      "name": "摘掉后换了动作，摘掉仍有效",
+      "day": {
+        "is_rest": false,
+        "is_placeholder": false,
+        "exercise_families": [
+          "deadlift"
+        ]
+      },
+      "overrides": {
+        "added": [],
+        "removed": [
+          "g"
+        ],
+        "order": null
+      },
+      "expected": [
+        "d"
+      ]
+    }
+  ]
+}
