@@ -599,6 +599,7 @@ export async function makeContext(
   extras: {
     beforeReferenceMigration?: boolean;
     beforeTempoMigration?: boolean;
+    beforeWarmupMigration?: boolean;
     oss?: OssService;
     hub?: RealtimeHub;
     afterQuery?: (sql: string, rowCount: number) => Promise<void>;
@@ -633,6 +634,8 @@ export async function makeContext(
     mem.public.none(fs.readFileSync('db/migrations/0111-reference-set.sql', 'utf8'));
   if (!extras.beforeTempoMigration)
     mem.public.none(fs.readFileSync('db/migrations/0113-plan-exercise-tempo.sql', 'utf8'));
+  if (!extras.beforeWarmupMigration)
+    mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {

@@ -1,3 +1,4 @@
+import type { WarmupContent, WarmupOverrides } from '../domain/warmups';
 import type { PlanTemplateContent } from '../routes/plans/schemas';
 import type { ExerciseRefV1 } from '../domain/exercise-ref';
 import type {
@@ -327,6 +328,25 @@ export interface ExercisesTable {
   fatigue_tier: NullableColumn<string>;
   overload_modality: NullableColumn<string>;
   required_equipment: NullableColumn<string[]>;
+}
+
+export interface WarmupTemplatesTable {
+  id: Generated<string>;
+  coach_id: string;
+  name: string;
+  families: (LiftFamily | 'all')[];
+  content: ColumnType<Pick<WarmupContent, 'items'>, string, string>;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
+  deleted_at: NullableColumn<Date>;
+}
+
+export interface PlanDayWarmupsTable {
+  plan_day_id: string;
+  overrides: NullableJsonColumn<WarmupOverrides>;
+  frozen: NullableJsonColumn<WarmupContent[]>;
+  frozen_at: NullableColumn<Date>;
+  done_at: NullableColumn<Date>;
 }
 
 export interface PlanTemplatesTable {
@@ -1184,6 +1204,8 @@ export interface Database {
   sessions: SessionsTable;
   exercises: ExercisesTable;
   plan_groups: PlanGroupsTable;
+  warmup_templates: WarmupTemplatesTable;
+  plan_day_warmups: PlanDayWarmupsTable;
   plan_templates: PlanTemplatesTable;
   plans: PlansTable;
   plan_pending_revisions: PlanPendingRevisionsTable;

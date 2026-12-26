@@ -1,3 +1,4 @@
+import { supportsWarmup } from '../handlers/warmups';
 import { SetResultFields } from './set-result-fields';
 import { hasAcceptedBond } from '../db/bonds';
 import { fetchWeightSuggestions } from '../handlers/weight-suggestions';
@@ -184,6 +185,7 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
             },
             deps.completionEnabled,
             deps.silentCompletionLeavesOpen,
+            supportsWarmup(req.get('X-MeetPR-Caps')),
           );
         } catch (error: unknown) {
           if (error instanceof SetLogValidationError) {
@@ -251,6 +253,7 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
           },
           deps.completionEnabled,
           deps.silentCompletionLeavesOpen,
+          supportsWarmup(req.get('X-MeetPR-Caps')),
         );
       } catch (error: unknown) {
         if (error instanceof PlanDayRestError) {

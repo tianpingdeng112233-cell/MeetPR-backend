@@ -293,6 +293,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
 
   mem.public.none(fs.readFileSync('db/migrations/0078-exercise-adoption.sql', 'utf8'));
   mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
+  mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   mem.public.none(fs.readFileSync('db/migrations/0111-reference-set.sql', 'utf8'));

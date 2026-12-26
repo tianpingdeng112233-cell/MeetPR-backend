@@ -1,3 +1,4 @@
+import { freezeWarmup, pendingWarmup } from './warmups';
 import { completeAfterSet, dayHasLoggedSets } from './automatic-day-completion';
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
@@ -151,6 +152,7 @@ async function withWritablePlanDay<T extends { id: string } | null>(
   dayId: string | null,
   write: (db: Kysely<Database>) => Promise<T>,
   options: {
+    warmupCapable: boolean;
     requireCoach?: boolean;
     completionEnabled: boolean;
     silentCompletionLeavesOpen: boolean;
@@ -180,7 +182,7 @@ async function withWritablePlanDay<T extends { id: string } | null>(
       .executeTakeFirst();
     const day = await trx
       .selectFrom('plan_days')
-      .select(['id', 'is_rest'])
+      .select(['id', 'is_rest', 'is_placeholder'])
       .where('is_placeholder', '=', false)
       .where('id', '=', dayId)
       .forUpdate()
@@ -199,7 +201,14 @@ async function withWritablePlanDay<T extends { id: string } | null>(
     const coachId = plan.coach_id;
     const first =
       student !== null && coachId !== null && !(await dayHasLoggedSets(trx, studentId, day.id));
+    // Automatic completion follows this write. Any silent completions
+    // concern earlier days which already have logs and cannot be backfilled.
+    const snapshot =
+      options.warmupCapable && (!student || first)
+        ? await pendingWarmup(trx, coachId, day)
+        : undefined;
     const saved = await write(trx);
+    if (saved && snapshot) await freezeWarmup(trx, day.id, snapshot);
     if (student && saved !== null)
       await completeAfterSet(
         trx,
@@ -220,6 +229,7 @@ export async function upsertSetLog(
   input: SetLogInput,
   completionEnabled = false,
   silentCompletionLeavesOpen = false,
+  warmupCapable = false,
 ): Promise<SetLogResult> {
   const failed = defaultFailed(input.failed);
 
@@ -313,7 +323,12 @@ export async function upsertSetLog(
         .returning(['id', 'logged_at'])
         .executeTakeFirstOrThrow();
     },
-    { requireCoach: input.is_warmup ?? false, completionEnabled, silentCompletionLeavesOpen },
+    {
+      requireCoach: input.is_warmup ?? false,
+      completionEnabled,
+      silentCompletionLeavesOpen,
+      warmupCapable,
+    },
   );
 
   return {
@@ -368,9 +383,10 @@ export async function upsertAdhocSetLog(
   input: AdhocSetLogInput,
   completionEnabled = false,
   silentCompletionLeavesOpen = false,
+  warmupCapable = false,
 ): Promise<SetLogResult> {
   const dayId = input.plan_day_id ?? null;
-  const options = { completionEnabled, silentCompletionLeavesOpen };
+  const options = { completionEnabled, silentCompletionLeavesOpen, warmupCapable };
   try {
     return await withWritablePlanDay(
       db,
