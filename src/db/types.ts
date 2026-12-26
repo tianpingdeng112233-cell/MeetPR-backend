@@ -1061,6 +1061,8 @@ export interface VipOrdersTable {
   credit_cents: number;
   coupon_id: NullableColumn<string>;
   discount_cents: number;
+  referral_discount_cents: Generated<number>;
+  referral_percent_off: NullableColumn<10 | 20>;
   payable_cents: number;
   channel: PayChannel;
   provider: 'stub' | 'live';
@@ -1131,6 +1133,35 @@ export interface Database {
   account_action_history: AccountActionHistoryTable;
   content_filter_events: ContentFilterEventsTable;
   user_operation_logs: UserOperationLogsTable;
+  referral_codes: { user_id: string; code: string };
+  referrals: {
+    coach_user_id: string;
+    referrer_user_id: NullableColumn<string>;
+    source: 'code' | 'link';
+    created_at: TimestampColumn;
+  };
+  referral_payouts: {
+    user_id: string;
+    type: PayChannel;
+    object_key: string;
+    real_name: string;
+    updated_at: TimestampColumn;
+  };
+  referral_rewards: {
+    id: Generated<string>;
+    order_id: string;
+    referrer_user_id: NullableColumn<string>;
+    coach_user_id: string;
+    nth: number;
+    paid_cents: number;
+    reward_cents: number;
+    payable_on: string;
+    status: Generated<'pending' | 'paid' | 'voided' | 'needs_attention'>;
+    paid_at: NullableColumn<Date>;
+    paid_by: NullableColumn<string>;
+    note: NullableColumn<string>;
+    created_at: TimestampColumn;
+  };
   vip_orders: VipOrdersTable;
   vip_coupons: {
     id: Generated<string>;

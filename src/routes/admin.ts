@@ -1,3 +1,4 @@
+import { adminReferralRouter } from './admin-referral';
 import { targetsVersion } from './plans/target-compatibility';
 import { requestIdOf } from '../middleware/requestId';
 import { adminVipRouter } from './admin-vip';
@@ -59,6 +60,10 @@ export function adminRouter(deps: AdminRouterDeps): ExpressRouter {
     })().catch(next);
   });
 
+  router.use(
+    '/referral',
+    adminReferralRouter(deps.db, deps.oss, deps.onboarding?.config.REFERRAL_QUOTA ?? 20),
+  );
   router.use('/vip', adminVipRouter(deps.db));
   router.use(adminEntitlementRouter(deps.db));
   if (deps.onboarding?.config.COACH_REVIEWS_ENABLED === true) {

@@ -131,6 +131,9 @@ export const ConfigSchema = z
     ALIYUN_SMS_TEMPLATE_CODE: z.string().trim().min(1).optional(),
     COACH_REVIEWS_ENABLED: BooleanEnvSchema,
     COACH_REVIEWS_CONTACT: z.string().max(1000).default(''),
+    REFERRAL_ENABLED: BooleanEnvSchema.default('false'),
+    VIP_KEEP_FREE_DAYS: BooleanEnvSchema.default('false'),
+    REFERRAL_QUOTA: z.coerce.number().int().nonnegative().safe().default(20),
     PAYMENT_PROVIDER: z.enum(['stub', 'live']).default('stub'),
     ...WechatCredentials.partial().shape,
     ...AlipayCredentials.partial().shape,
@@ -390,6 +393,9 @@ type ParsedConfig = z.infer<typeof ConfigSchema>;
 // loadConfig materializes their defaults.
 export type Config = Omit<
   ParsedConfig,
+  | 'REFERRAL_ENABLED'
+  | 'VIP_KEEP_FREE_DAYS'
+  | 'REFERRAL_QUOTA'
   | 'PAYMENT_PROVIDER'
   | 'SMS_PROVIDER'
   | 'STORAGE_BACKEND'
@@ -408,6 +414,9 @@ export type Config = Omit<
   | 'MIN_ANDROID_VERSION_CODE'
   | 'COACH_REVIEWS_CONTACT'
 > & {
+  REFERRAL_ENABLED?: boolean;
+  VIP_KEEP_FREE_DAYS?: boolean;
+  REFERRAL_QUOTA?: number;
   PAYMENT_PROVIDER?: ParsedConfig['PAYMENT_PROVIDER'];
   SMS_PROVIDER?: ParsedConfig['SMS_PROVIDER'];
   COACH_REVIEWS_CONTACT?: ParsedConfig['COACH_REVIEWS_CONTACT'];

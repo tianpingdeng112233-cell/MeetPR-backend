@@ -3,6 +3,7 @@ import express, { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
 import type { Database } from '../db/types';
+import { reverseReward } from '../services/referral/ledger';
 import { lockPurchaser } from '../services/vip/orders';
 import { entitlementRow } from '../services/coach-entitlements';
 import { VipError } from '../services/vip/pricing';
@@ -46,11 +47,18 @@ export function adminVipRouter(db: Kysely<Database>): ExpressRouter {
     '/coupons',
     route(async (req, res) => {
       const body = coupon.parse(req.body);
+      const code = body.code ?? randomBytes(6).toString('hex').toUpperCase();
+      const referral = await db
+        .selectFrom('referral_codes')
+        .select('user_id')
+        .where('code', '=', code)
+        .executeTakeFirst();
+      if (referral) throw new VipError('COUPON_EXISTS', 409);
       const row = await db
         .insertInto('vip_coupons')
         .values({
           ...body,
-          code: body.code ?? randomBytes(6).toString('hex').toUpperCase(),
+          code,
           created_by: actorId(req),
         })
         .onConflict((oc) => oc.column('code').doNothing())
@@ -127,6 +135,7 @@ export function adminVipRouter(db: Kysely<Database>): ExpressRouter {
           .where('id', '=', id)
           .returningAll()
           .executeTakeFirstOrThrow();
+        await reverseReward(trx, id);
         await trx
           .insertInto('coach_entitlements')
           .values({ coach_user_id: ref.coach_user_id })
