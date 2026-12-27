@@ -65,6 +65,24 @@ it('backfills both student roles only, keeps old students coached and asks only 
   }
 });
 
+it.each([
+  ['zh-Hans', '深蹲卧推日', '硬拉日'],
+  ['zh-Hant', '深蹲臥推日', '硬拉日'],
+  ['en', 'Squat & Bench Day', 'Deadlift Day'],
+])('persists default day names in the initial %s locale', async (locale, first, second) => {
+  const { api } = setup();
+  const { mode, newStudent } = samples;
+  const seeded = await api
+    .put(mode.path)
+    .set(student)
+    .set('X-MeetPR-Locale', locale)
+    .send(mode.request)
+    .expect(200);
+  expect(seeded.body.days).toMatchObject([{ name: first }, { name: second }]);
+  const state = await api.get(newStudent.path).set(student).expect(200);
+  expect(state.body.days).toEqual(seeded.body.days);
+});
+
 it('seeds ordered defaults once even after deletion and skips individual missing system lifts', async () => {
   const { api, mem, logs } = setup();
   const { mode } = samples;
@@ -167,12 +185,23 @@ it('replaces days and PR entries by owner, preserves order, supports zero and da
   expect(result.body.pr_entries).toEqual([{ ...pr.response, weight_kg: 0 }]);
 });
 
+it.each([samples.morning, samples.day])('accepts 24 trimmed characters', async (sample) => {
+  const { api } = setup();
+  const name = '🏋'.repeat(24);
+  const result = await api
+    .put(sample.path)
+    .set(student)
+    .send({ ...sample.request, name: ` ${name} ` })
+    .expect(200);
+  expect(result.body.name).toBe(name);
+});
+
 it('enforces 50 days on creation only and validates names and distinct exercises', async () => {
   const { api, mem } = setup();
   const { day } = samples;
   for (const patch of [
     { name: ' ' },
-    { name: '蹲'.repeat(13) },
+    { name: '蹲'.repeat(25) },
     { exercise_ids: [] },
     { exercise_ids: [squat, squat] },
   ])
@@ -333,7 +362,7 @@ it('rejects invalid workouts, unknown keys, duplicate lifts and inaccessible exe
     { workout_date: '2999-01-01' },
     { workout_date: '2026-02-30' },
     { name: '  ' },
-    { name: '字'.repeat(13) },
+    { name: '字'.repeat(25) },
     { reflection: { goal: null, achieved: null, improve: '好'.repeat(201) } },
     { paused_seconds: -1 },
     { started_at: 'yesterday' },

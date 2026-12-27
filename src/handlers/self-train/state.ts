@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Kysely, Transaction } from 'kysely';
 import type { Database } from '../../db/types';
+import { copy } from '../../i18n/copy';
 import type { PreferredLocale } from '../../i18n/locale';
 import type { Logger } from '../../logger';
 import { prEntries } from './entries';
@@ -55,12 +56,12 @@ async function readState(db: Transaction<Database>, user: string, locale?: Prefe
   };
 }
 
-const defaults = [
-  { name: '深蹲卧推日', lifts: ['竞技深蹲', '竞技卧推'] },
-  { name: '硬拉日', lifts: ['传统硬拉'] },
-];
-
-async function seedDays(trx: Transaction<Database>, user: string, logger: Logger) {
+async function seedDays(
+  trx: Transaction<Database>,
+  user: string,
+  logger: Logger,
+  locale?: PreferredLocale,
+) {
   const day = await trx
     .selectFrom('self_train_days')
     .select('id')
@@ -86,6 +87,13 @@ async function seedDays(trx: Transaction<Database>, user: string, logger: Logger
     .limit(1)
     .executeTakeFirst();
   if (own) return;
+  const defaults = [
+    {
+      name: locale === 'en' ? 'Squat & Bench Day' : `深蹲${copy(locale, '卧推')}日`,
+      lifts: ['竞技深蹲', '竞技卧推'],
+    },
+    { name: locale === 'en' ? 'Deadlift Day' : '硬拉日', lifts: ['传统硬拉'] },
+  ];
   const rows = await trx
     .selectFrom('exercises')
     .select(['id', 'name'])
@@ -120,7 +128,7 @@ export async function changeMode(
   locale?: PreferredLocale,
 ) {
   const first = mode === 'self' && profile.defaults_seeded_at === null;
-  if (first) await seedDays(trx, profile.user_id, logger);
+  if (first) await seedDays(trx, profile.user_id, logger, locale);
   await trx
     .updateTable('self_train_profiles')
     .set({

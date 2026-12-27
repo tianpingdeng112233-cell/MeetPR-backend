@@ -9,7 +9,7 @@ const text = z.string().regex(/^[^\0]*$/u, 'Text cannot contain NUL');
 const name = text
   .trim()
   .min(1)
-  .refine((value) => Array.from(value).length <= 12);
+  .refine((value) => Array.from(value).length <= 24);
 const date = z.string().refine(isIsoCalendarDate);
 const timestamp = z.string().datetime({ offset: true }).pipe(z.coerce.date());
 const kg = z.number().min(0).multipleOf(0.01);
