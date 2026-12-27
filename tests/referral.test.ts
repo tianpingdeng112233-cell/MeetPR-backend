@@ -537,6 +537,152 @@ it('keeps private payout data out of request, operation and error logs and delet
     expect(all).not.toContain(value);
 });
 const rewards = '/admin/referral/rewards';
+function rewardAdmin(api: ReturnType<typeof setup>['api']) {
+  const operator = () => auth(signToken(adminId, 'admin'));
+  const batch = () =>
+    api.get(rewards).set(operator()).expect('Cache-Control', 'no-store').expect(200);
+  const exportCsv = () =>
+    api
+      .get(rewards + '/export')
+      .set(operator())
+      .expect('Cache-Control', 'no-store')
+      .expect(200);
+  const mark = (rewardIds: string[], referrerUserId = ids.trainee) =>
+    api
+      .post(rewards + '/mark-paid')
+      .set(operator())
+      .send({ referrerUserId, rewardIds });
+  return { operator, batch, exportCsv, mark };
+}
+async function setupRewardBatch() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2027-01-05T03:00Z'));
+  const ctx = setup();
+  const { api, student, accept } = ctx;
+  await accept();
+  await api
+    .put(payout)
+    .set(student)
+    .send({ ...details, upload: await begin(ctx) })
+    .expect(204);
+  const pay = async (buyer: typeof ctx.coach, kind = 'open') => {
+    const order = await api
+      .post(orders)
+      .set(buyer)
+      .send({ ...open, kind })
+      .expect(201);
+    await api.post(simulate(order.body.orderId)).set(buyer).expect(200);
+    return String(order.body.orderId);
+  };
+  return { api, coach: ctx.coach, other: ctx.other, pay, ...rewardAdmin(api) };
+}
+it('shows a new reward read-only until its payable batch', async () => {
+  const { coach, pay, batch, exportCsv, mark } = await setupRewardBatch();
+  const orderId = await pay(coach);
+  const { body } = await batch();
+  expect(body).toMatchObject({
+    batchDate: '2027-01-06',
+    dueCents: 0,
+    payeeCount: 0,
+    quota: { used: 1, total: 20 },
+    groups: [],
+  });
+  expect(body.laterCents).toBe(3592);
+  expect(body.laterGroups).toMatchObject([
+    {
+      referrer: { id: ids.trainee, role: 'coached_student', displayName: 'fixture' },
+      payout: details,
+      hasAttention: false,
+      totalCents: 3592,
+      rewards: [{ orderId, status: 'pending', rewardCents: 3592, payableOn: '2027-01-20' }],
+    },
+  ]);
+  const csv = await exportCsv();
+  expect(csv.text).toBe('\uFEFF推荐人,收款类型,真实姓名,好友,付费次数,付款日,实付,返现,可发日\r\n');
+  await mark([body.laterGroups[0].rewards[0].id]).expect(409, { error: 'REWARD_NOT_PAYABLE' });
+
+  vi.setSystemTime(new Date('2027-01-19T03:00Z'));
+  const due = await batch();
+  expect(due.body).toMatchObject({
+    batchDate: '2027-01-20',
+    dueCents: 3592,
+    payeeCount: 1,
+    laterCents: 0,
+    laterGroups: [],
+  });
+  expect(due.body.groups).toEqual(body.laterGroups);
+});
+it('keeps later rewards separate when exporting and marking the same referrer paid', async () => {
+  const { coach, pay, batch, exportCsv, mark } = await setupRewardBatch();
+  const first = await pay(coach);
+  vi.setSystemTime(new Date('2027-01-19T03:00Z'));
+  const second = await pay(auth(signToken(ids.coach, 'coach')), 'renew');
+  const { body } = await batch();
+  expect(body).toMatchObject({
+    dueCents: 3592,
+    payeeCount: 1,
+    groups: [{ totalCents: 3592, rewards: [{ orderId: first, status: 'pending' }] }],
+    laterCents: 4041,
+    laterGroups: [{ totalCents: 4041, rewards: [{ orderId: second, status: 'pending' }] }],
+  });
+  const csv = await exportCsv();
+  expect(csv.text.trim().split('\r\n').slice(1)).toEqual([
+    expect.stringContaining(',1,2027-01-05,359.20,35.92,2027-01-20'),
+  ]);
+  const due = String(body.groups[0].rewards[0].id);
+  const later = String(body.laterGroups[0].rewards[0].id);
+  await mark([due, later]).expect(409, { error: 'REWARD_NOT_PAYABLE' });
+  expect((await batch()).body).toEqual(body);
+  await mark([due]).expect(204);
+  expect((await batch()).body).toMatchObject({
+    dueCents: 0,
+    payeeCount: 0,
+    groups: [{ rewards: [{ id: due, status: 'paid' }] }],
+    laterCents: 4041,
+    laterGroups: body.laterGroups,
+  });
+});
+it('orders later groups by payable date and id even without a payout, excluding refunds', async () => {
+  const { api, coach, other, pay, operator, batch } = await setupRewardBatch();
+  const { body: referrer } = await api.get(me).set(coach).expect(200);
+  await api.post(codePath).set(other).send({ code: referrer.code }).expect(200);
+  const early = await pay(other);
+  vi.setSystemTime(new Date('2027-01-12T03:00Z'));
+  const next = await pay(auth(signToken(ids.coach, 'coach')));
+  const renewal = await pay(auth(signToken(ids.otherCoach, 'coach')), 'renew');
+  const { body } = await batch();
+  expect(body).toMatchObject({
+    groups: [],
+    laterCents: 11225,
+    laterGroups: [
+      {
+        referrer: { id: ids.coach },
+        payout: null,
+        hasAttention: false,
+        totalCents: 7633,
+        rewards: [
+          { orderId: early, payableOn: '2027-01-20' },
+          { orderId: renewal, payableOn: '2027-01-27' },
+        ],
+      },
+      {
+        referrer: { id: ids.trainee },
+        payout: details,
+        totalCents: 3592,
+        rewards: [{ orderId: next, payableOn: '2027-01-27' }],
+      },
+    ],
+  });
+  await api.post(refund(early)).set(operator()).send({ note: 'refund' }).expect(200);
+  const after = await batch();
+  const [coachGroup, studentGroup] = body.laterGroups;
+  const remaining = [String(coachGroup.rewards[1].id), String(studentGroup.rewards[0].id)].sort();
+  expect(after.body).toMatchObject({
+    groups: [],
+    laterCents: 7633,
+    laterGroups: remaining.map((id) => ({ rewards: [{ id, status: 'pending' }] })),
+  });
+});
 it('batches due rewards, exports safe CSV, marks atomically and prioritizes attention after refund', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2027-01-05T03:00Z'));
@@ -548,22 +694,18 @@ it('batches due rewards, exports safe CSV, marks atomically and prioritizes atte
   await api.post(simulate(first.body.orderId)).set(coach).expect(200);
   const second = await api.post(orders).set(other).send(open).expect(201);
   await api.post(simulate(second.body.orderId)).set(other).expect(200);
-  const operator = () => auth(signToken(adminId, 'admin'));
-  const batch = () => api.get(rewards).set(operator()).expect(200);
-  const mark = (rewardIds: string[], referrerUserId = ids.trainee) =>
-    api
-      .post(rewards + '/mark-paid')
-      .set(operator())
-      .send({ referrerUserId, rewardIds });
+  const { operator, batch, exportCsv, mark } = rewardAdmin(api);
   const reject = { error: 'REWARD_NOT_PAYABLE' };
   await api.get(rewards).set(student).expect(403);
+  const owner = await api.get(me).set(student).expect(200);
+  const [a, b] = owner.body.rewards.map((r: { id: string }) => r.id).sort() as [string, string];
   expect((await batch()).body).toMatchObject({
     batchDate: '2027-01-06',
     groups: [],
     quota: { used: 2, total: 20 },
+    laterCents: 7184,
+    laterGroups: [{ payout: null, totalCents: 7184, rewards: [{ id: a }, { id: b }] }],
   });
-  const owner = await api.get(me).set(student).expect(200);
-  const [a, b] = owner.body.rewards.map((r: { id: string }) => r.id) as [string, string];
   await mark([a]).expect(409, reject);
   vi.setSystemTime(new Date('2027-01-19T03:00Z'));
   expect((await batch()).body).toMatchObject({
@@ -592,10 +734,7 @@ it('batches due rewards, exports safe CSV, marks atomically and prioritizes atte
       },
     ],
   });
-  const csv = await api
-    .get(rewards + '/export')
-    .set(operator())
-    .expect(200)
+  const csv = await exportCsv()
     .expect('Content-Type', /text\/csv; charset=utf-8/)
     .expect('Content-Disposition', /2027-01-20/);
   expect(csv.text.startsWith('\uFEFF')).toBe(true);
@@ -608,10 +747,7 @@ it('batches due rewards, exports safe CSV, marks atomically and prioritizes atte
     .set(h)
     .send({ ...details, upload: replacement })
     .expect(204);
-  const updated = await api
-    .get(rewards + '/export')
-    .set(operator())
-    .expect(200);
+  const updated = await exportCsv();
   expect(updated.text).toContain(',微信,');
   await mark([a, b], ids.coach).expect(409, reject);
   await mark([a, randomUUID()]).expect(409, reject);
@@ -622,7 +758,7 @@ it('batches due rewards, exports safe CSV, marks atomically and prioritizes atte
     payeeCount: 0,
     groups: [{ totalCents: 7184 }],
   });
-  expect((await api.get(rewards + '/export').set(operator())).text).not.toContain('fixture');
+  expect((await exportCsv()).text).not.toContain('fixture');
   await api.post(refund(first.body.orderId)).set(operator()).send({ note: 'refund' }).expect(200);
   expect((await batch()).body.groups[0].hasAttention).toBe(true);
   expect((await api.get(me).set(h)).body).toMatchObject({
