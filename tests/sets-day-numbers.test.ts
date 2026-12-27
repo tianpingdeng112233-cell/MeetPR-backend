@@ -38,7 +38,7 @@ describe('student set history', () => {
     };
     const deleted = '30000000-0000-4000-8000-000000000000';
     const target = 'a0000000-0000-4000-8000-000000000000';
-    // StudentPlanSequence.dayNumbers / weekDayOrdinals: Tue rest, Thu 9…, Thu a…, Thu 1….
+    // StudentPlanSequence.dayNumbers / weekDayOrdinals: Thu 9…, Thu a…, Thu 1…. Rest never reaches the apps.
     await ctx.db
       .insertInto('plan_days')
       .values([
@@ -86,9 +86,17 @@ describe('student set history', () => {
         plan_exercise_id: planExerciseId,
         plan_day_id: null,
         plan_week_number: 4,
-        plan_day_number: 3,
+        plan_day_number: 2,
       },
     ]);
+
+    // The number must not change when the student loses access to the plan.
+    const plan = await supertestApp(ctx.app).get(`/plans/${planId}`).set(auth(ctx.traineeToken));
+    expect(plan.status).toBe(200);
+    const days = (plan.body.days as { id: string; week_number: number }[]).filter(
+      (day) => day.week_number === 4,
+    );
+    expect(days.findIndex((day) => day.id === target) + 1).toBe(2);
   });
 
   it('keeps numbers after unbinding and pausing, and preserves unlinked logs', async () => {

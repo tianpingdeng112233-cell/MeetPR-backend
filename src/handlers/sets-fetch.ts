@@ -29,6 +29,8 @@ type SerializableSetLogRow = Pick<SetLogRow, (typeof setLogColumns)[number]>;
 
 export interface SetLogResponse {
   ready_video_id?: string | null;
+  plan_week_number?: number | null;
+  plan_day_number?: number | null;
   id: string;
   student_id: string;
   plan_exercise_id: string | null;
@@ -76,14 +78,15 @@ export function toSetLog(row: SerializableSetLogRow): SetLogResponse {
 
 export type SetLogScope = 'plan' | 'all';
 
-// Count visible days through each day, including rest days and days without logs.
+// Count the days a student sees in the plan (no rest days, no placeholders) through each day,
+// so numbers match the ones the apps derive from the plan. UUIDs compare by byte, not collation.
 // Rank the student's plan weeks before joining logs so repeated sets count once.
 function numberedDays(db: Kysely<Database>, studentId: string) {
   const throughCurrentDay = sql<boolean>`(
     earlier.day_of_week < d.day_of_week or
     (earlier.day_of_week = d.day_of_week and (
       earlier.sort_order < d.sort_order or
-      (earlier.sort_order = d.sort_order and lower(earlier.id::text) <= lower(d.id::text))
+      (earlier.sort_order = d.sort_order and earlier.id <= d.id)
     ))
   )`;
   return db
@@ -92,6 +95,7 @@ function numberedDays(db: Kysely<Database>, studentId: string) {
         .selectFrom('plans as p')
         .innerJoin('plan_days as d', 'd.plan_id', 'p.id')
         .where('p.trainee_id', '=', studentId)
+        .where('d.is_rest', '=', false)
         .where('d.is_placeholder', '=', false)
         .select(['d.id', 'd.plan_id', 'd.week_number', 'd.day_of_week', 'd.sort_order']),
     )
