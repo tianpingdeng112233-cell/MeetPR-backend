@@ -10,6 +10,7 @@ import { createApp } from './app';
 import { loadConfig } from './config';
 import { createDb } from './db/kysely';
 import { createPool } from './db/pool';
+import { startHttpRedirect, stopHttpRedirect } from './http-redirect';
 import { createLogger } from './logger';
 import { createRealtimeHub } from './realtime/hub';
 import { attachRealtimeUpgrade } from './realtime/upgrade';
@@ -64,8 +65,10 @@ function main(): void {
   const isSuspended = createSuspensionCheck(db, snapshotPool);
   const app = createApp({ auditDb, snapshotPool, isSuspended, config, logger, db, oss, hub });
 
+  let redirect: ReturnType<typeof startHttpRedirect> = null;
   const server = app.listen(config.PORT, () => {
     logger.info({ port: config.PORT, env: config.NODE_ENV }, 'server_listening');
+    redirect = startHttpRedirect({ config, logger });
   });
   const wss = attachRealtimeUpgrade({ isSuspended, server, hub, config, logger });
   const scheduler = startActivityScheduler({ config, logger, db });
@@ -79,6 +82,7 @@ function main(): void {
 
   const shutdown = (signal: string): void => {
     logger.info({ signal }, 'server_shutdown_start');
+    stopHttpRedirect(redirect, logger);
     scheduler?.stop();
     void videoDeletionScheduler?.stop();
     pushScheduler?.stop();

@@ -38,6 +38,17 @@ certificate is live, then supply the matching runtime environment values.
    `DELETE /uploads/:id` and only remove its local record after the API returns
    `204`; this endpoint removes the OSS object and attachment metadata together.
 
+## app.meetpr.cn HTTP redirect (SAE)
+
+Deploy the new image with `HTTP_REDIRECT_PORT=3080` first. Confirm
+`http_redirect_listening`, then add HTTP 80 → container port 3080 in SAE
+「应用访问设置」. Keep 443, legacy 3000 and `FORCE_HTTPS` unchanged. Only GET
+and HEAD for `app.meetpr.cn` redirect to the fixed HTTPS origin (301, cached
+for one hour). Use an internal IP as Host for a plain `200 ok` health check.
+The listener ignores forwarded protocol headers. A missing or empty port
+disables it. An invalid, conflicting or unavailable port only logs a warning.
+To roll back, remove the HTTP 80 listener first, then unset the variable.
+
 ## Data backups（数据备份）
 
 1. Treat RDS automatic backups and point-in-time recovery as the primary,
