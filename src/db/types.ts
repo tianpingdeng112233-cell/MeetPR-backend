@@ -1,4 +1,5 @@
 import type { WarmupContent, WarmupOverrides } from '../domain/warmups';
+import type { ExerciseResponse } from '../routes/plans/serialization';
 import type { PlanTemplateContent } from '../routes/plans/schemas';
 import type { ExerciseRefV1 } from '../domain/exercise-ref';
 import type {
@@ -1033,7 +1034,7 @@ export interface ContactRequestsTable {
   id: Generated<string>;
   kind: 'site_contact' | 'vip_capacity' | 'app_feedback';
   user_id: NullableColumn<string>;
-  category: NullableColumn<'usage' | 'suggestion' | 'complaint'>;
+  category: NullableColumn<'usage' | 'suggestion' | 'complaint' | 'catalog'>;
   app_version: NullableColumn<string>;
   build: NullableColumn<string>;
   platform: NullableColumn<'ios' | 'android'>;
@@ -1129,7 +1130,91 @@ export interface AccountActionHistoryTable {
   request_id: string;
 }
 
+export interface SelfTrainProfilesTable {
+  user_id: string;
+  training_mode: NullableColumn<'coached' | 'self'>;
+  defaults_seeded_at: NullableColumn<Date>;
+  sync_seq: Generated<string>;
+  updated_at: TimestampColumn;
+}
+
+export interface SelfWorkoutsTable {
+  id: string;
+  user_id: string;
+  revision: number;
+  workout_date: string;
+  name: NullableColumn<string>;
+  started_at: Date;
+  finished_at: NullableColumn<Date>;
+  ended_at: NullableColumn<Date>;
+  paused_seconds: number;
+  backfilled: boolean;
+  reflection: NullableJsonColumn<{
+    goal: string | null;
+    achieved: string | null;
+    improve: string | null;
+  }>;
+  sync_seq: string;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
+  deleted_at: NullableColumn<Date>;
+}
+
+export interface SelfWorkoutExercisesTable {
+  id: Generated<string>;
+  workout_id: string;
+  position: number;
+  exercise_id: string;
+  note: NullableColumn<string>;
+}
+
+export interface SelfTrainExercisesTable {
+  user_id: string;
+  exercise_id: string;
+  snapshot: ExerciseResponse;
+  updated_at: TimestampColumn;
+}
+
+export interface SelfWorkoutSetsTable {
+  id: Generated<string>;
+  workout_exercise_id: string;
+  position: number;
+  is_warmup: boolean;
+  weight_kg: NullableNumericColumn;
+  reps: number;
+  rpe: NullableNumericColumn;
+  failed: boolean;
+  completed_at: Date;
+}
+
+export interface SelfTrainDaysTable {
+  id: string;
+  user_id: string;
+  name: string;
+  exercise_ids: string[];
+  position: number;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
+}
+
+export interface SelfPrEntriesTable {
+  id: string;
+  user_id: string;
+  lift: 'squat' | 'bench' | 'deadlift';
+  entry_date: string;
+  weight_kg: ColumnType<string, string | number, string | number>;
+  recorded_at: Date;
+  updated_at: TimestampColumn;
+}
+
 export interface Database {
+  self_train_profiles: SelfTrainProfilesTable;
+  self_train_exercises: SelfTrainExercisesTable;
+  self_workouts: SelfWorkoutsTable;
+  self_workout_exercises: SelfWorkoutExercisesTable;
+  self_workout_sets: SelfWorkoutSetsTable;
+  self_train_days: SelfTrainDaysTable;
+  self_pr_entries: SelfPrEntriesTable;
   account_action_history: AccountActionHistoryTable;
   content_filter_events: ContentFilterEventsTable;
   user_operation_logs: UserOperationLogsTable;

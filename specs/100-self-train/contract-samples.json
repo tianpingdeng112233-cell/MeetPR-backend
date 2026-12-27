@@ -1,0 +1,575 @@
+{
+  "feedback": {
+    "method": "POST",
+    "path": "/student/feedback",
+    "contentType": "multipart/form-data",
+    "request": {
+      "category": "catalog",
+      "message": "请补充动作说明",
+      "appVersion": "1.0",
+      "build": "56",
+      "platform": "ios"
+    },
+    "status": 201,
+    "response": {
+      "ok": true
+    }
+  },
+  "newStudent": {
+    "method": "GET",
+    "path": "/self-train/state",
+    "request": null,
+    "status": 200,
+    "response": {
+      "training_mode": "coached",
+      "needs_choice": true,
+      "days": [],
+      "pr_entries": [],
+      "exercises": []
+    }
+  },
+  "oldStudent": {
+    "method": "GET",
+    "path": "/self-train/state",
+    "request": null,
+    "status": 200,
+    "response": {
+      "training_mode": "coached",
+      "needs_choice": false,
+      "days": [],
+      "pr_entries": [],
+      "exercises": []
+    }
+  },
+  "mode": {
+    "method": "PUT",
+    "path": "/self-train/mode",
+    "request": {
+      "training_mode": "self"
+    },
+    "status": 200,
+    "response": {
+      "training_mode": "self",
+      "needs_choice": false,
+      "days": [
+        {
+          "id": "70000000-0000-4000-8000-000000000005",
+          "name": "深蹲卧推日",
+          "position": 0,
+          "exercise_ids": [
+            "70000000-0000-4000-8000-000000000001",
+            "70000000-0000-4000-8000-000000000002"
+          ]
+        },
+        {
+          "id": "70000000-0000-4000-8000-000000000006",
+          "name": "硬拉日",
+          "position": 1,
+          "exercise_ids": [
+            "70000000-0000-4000-8000-000000000003"
+          ]
+        }
+      ],
+      "pr_entries": [],
+      "exercises": []
+    }
+  },
+  "deleteDay": {
+    "method": "DELETE",
+    "path": "/self-train/days/70000000-0000-4000-8000-000000000005",
+    "request": null,
+    "status": 204,
+    "response": null
+  },
+  "day": {
+    "method": "PUT",
+    "path": "/self-train/days/70000000-0000-4000-8000-000000000005",
+    "request": {
+      "name": "蹲拉日",
+      "position": 2,
+      "exercise_ids": [
+        "70000000-0000-4000-8000-000000000003",
+        "70000000-0000-4000-8000-000000000001"
+      ]
+    },
+    "status": 200,
+    "response": {
+      "id": "70000000-0000-4000-8000-000000000005",
+      "name": "蹲拉日",
+      "position": 2,
+      "exercise_ids": [
+        "70000000-0000-4000-8000-000000000003",
+        "70000000-0000-4000-8000-000000000001"
+      ]
+    }
+  },
+  "pr": {
+    "method": "PUT",
+    "path": "/self-train/pr-entries/70000000-0000-4000-8000-000000000007",
+    "request": {
+      "lift": "squat",
+      "entry_date": "2026-01-02",
+      "weight_kg": 182.5,
+      "recorded_at": "2026-01-02T12:30:00.000Z"
+    },
+    "status": 200,
+    "response": {
+      "id": "70000000-0000-4000-8000-000000000007",
+      "lift": "squat",
+      "entry_date": "2026-01-02",
+      "weight_kg": 182.5,
+      "recorded_at": "2026-01-02T12:30:00.000Z"
+    }
+  },
+  "editedState": {
+    "method": "GET",
+    "path": "/self-train/state",
+    "request": null,
+    "status": 200,
+    "response": {
+      "training_mode": "coached",
+      "needs_choice": true,
+      "days": [
+        {
+          "id": "70000000-0000-4000-8000-000000000005",
+          "name": "蹲拉日",
+          "position": 2,
+          "exercise_ids": [
+            "70000000-0000-4000-8000-000000000003",
+            "70000000-0000-4000-8000-000000000001"
+          ]
+        }
+      ],
+      "pr_entries": [
+        {
+          "id": "70000000-0000-4000-8000-000000000007",
+          "lift": "squat",
+          "entry_date": "2026-01-02",
+          "weight_kg": 182.5,
+          "recorded_at": "2026-01-02T12:30:00.000Z"
+        }
+      ],
+      "exercises": []
+    }
+  },
+  "badExercise": {
+    "method": "PUT",
+    "path": "/self-train/days/70000000-0000-4000-8000-000000000005",
+    "request": {
+      "name": "蹲拉日",
+      "position": 2,
+      "exercise_ids": [
+        "70000000-0000-4000-8000-000000000004"
+      ]
+    },
+    "status": 400,
+    "response": {
+      "error": "SELF_EXERCISE_NOT_FOUND"
+    }
+  },
+  "morning": {
+    "method": "PUT",
+    "path": "/self-train/workouts/70000000-0000-4000-8000-000000000008",
+    "request": {
+      "revision": 7,
+      "workout_date": "2026-01-02",
+      "name": "大重量蹲日",
+      "started_at": "2026-01-02T08:00:00.000Z",
+      "finished_at": "2026-01-02T09:00:00.000Z",
+      "ended_at": "2026-01-02T08:58:00.000Z",
+      "paused_seconds": 60,
+      "backfilled": false,
+      "reflection": {
+        "goal": "稳定",
+        "achieved": "蹲深达标",
+        "improve": null
+      },
+      "exercises": [
+        {
+          "exercise_id": "70000000-0000-4000-8000-000000000001",
+          "note": "注意呼吸",
+          "sets": [
+            {
+              "is_warmup": true,
+              "weight_kg": 60,
+              "reps": 5,
+              "rpe": null,
+              "failed": false,
+              "completed_at": "2026-01-02T08:05:00.000Z"
+            },
+            {
+              "is_warmup": false,
+              "weight_kg": 185.25,
+              "reps": 1,
+              "rpe": 9.5,
+              "failed": false,
+              "completed_at": "2026-01-02T08:20:00.000Z"
+            },
+            {
+              "is_warmup": false,
+              "weight_kg": 190,
+              "reps": 0,
+              "rpe": 10,
+              "failed": true,
+              "completed_at": "2026-01-02T08:30:00.000Z"
+            }
+          ]
+        }
+      ]
+    },
+    "status": 200,
+    "response": {
+      "id": "70000000-0000-4000-8000-000000000008",
+      "revision": 7,
+      "workout_date": "2026-01-02",
+      "name": "大重量蹲日",
+      "started_at": "2026-01-02T08:00:00.000Z",
+      "finished_at": "2026-01-02T09:00:00.000Z",
+      "ended_at": "2026-01-02T08:58:00.000Z",
+      "paused_seconds": 60,
+      "backfilled": false,
+      "reflection": {
+        "goal": "稳定",
+        "achieved": "蹲深达标",
+        "improve": null
+      },
+      "exercises": [
+        {
+          "exercise_id": "70000000-0000-4000-8000-000000000001",
+          "note": "注意呼吸",
+          "sets": [
+            {
+              "is_warmup": true,
+              "weight_kg": 60,
+              "reps": 5,
+              "rpe": null,
+              "failed": false,
+              "completed_at": "2026-01-02T08:05:00.000Z"
+            },
+            {
+              "is_warmup": false,
+              "weight_kg": 185.25,
+              "reps": 1,
+              "rpe": 9.5,
+              "failed": false,
+              "completed_at": "2026-01-02T08:20:00.000Z"
+            },
+            {
+              "is_warmup": false,
+              "weight_kg": 190,
+              "reps": 0,
+              "rpe": 10,
+              "failed": true,
+              "completed_at": "2026-01-02T08:30:00.000Z"
+            }
+          ]
+        }
+      ],
+      "sync_seq": 1
+    }
+  },
+  "evening": {
+    "method": "PUT",
+    "path": "/self-train/workouts/70000000-0000-4000-8000-000000000009",
+    "request": {
+      "revision": 1,
+      "workout_date": "2026-01-02",
+      "name": null,
+      "started_at": "2026-01-02T12:00:00.000Z",
+      "finished_at": null,
+      "ended_at": null,
+      "paused_seconds": 0,
+      "backfilled": false,
+      "reflection": null,
+      "exercises": [
+        {
+          "exercise_id": "70000000-0000-4000-8000-000000000001",
+          "note": null,
+          "sets": [
+            {
+              "is_warmup": false,
+              "weight_kg": null,
+              "reps": 8,
+              "rpe": null,
+              "failed": false,
+              "completed_at": "2026-01-02T12:15:00.000Z"
+            }
+          ]
+        }
+      ]
+    },
+    "status": 200,
+    "response": {
+      "id": "70000000-0000-4000-8000-000000000009",
+      "revision": 1,
+      "workout_date": "2026-01-02",
+      "name": null,
+      "started_at": "2026-01-02T12:00:00.000Z",
+      "finished_at": null,
+      "ended_at": null,
+      "paused_seconds": 0,
+      "backfilled": false,
+      "reflection": null,
+      "exercises": [
+        {
+          "exercise_id": "70000000-0000-4000-8000-000000000001",
+          "note": null,
+          "sets": [
+            {
+              "is_warmup": false,
+              "weight_kg": null,
+              "reps": 8,
+              "rpe": null,
+              "failed": false,
+              "completed_at": "2026-01-02T12:15:00.000Z"
+            }
+          ]
+        }
+      ],
+      "sync_seq": 2
+    }
+  },
+  "twoWorkouts": {
+    "method": "GET",
+    "path": "/self-train/workouts?after=0&limit=200",
+    "request": null,
+    "status": 200,
+    "response": {
+      "workouts": [
+        {
+          "id": "70000000-0000-4000-8000-000000000008",
+          "revision": 7,
+          "workout_date": "2026-01-02",
+          "name": "大重量蹲日",
+          "started_at": "2026-01-02T08:00:00.000Z",
+          "finished_at": "2026-01-02T09:00:00.000Z",
+          "ended_at": "2026-01-02T08:58:00.000Z",
+          "paused_seconds": 60,
+          "backfilled": false,
+          "reflection": {
+            "goal": "稳定",
+            "achieved": "蹲深达标",
+            "improve": null
+          },
+          "exercises": [
+            {
+              "exercise_id": "70000000-0000-4000-8000-000000000001",
+              "note": "注意呼吸",
+              "sets": [
+                {
+                  "is_warmup": true,
+                  "weight_kg": 60,
+                  "reps": 5,
+                  "rpe": null,
+                  "failed": false,
+                  "completed_at": "2026-01-02T08:05:00.000Z"
+                },
+                {
+                  "is_warmup": false,
+                  "weight_kg": 185.25,
+                  "reps": 1,
+                  "rpe": 9.5,
+                  "failed": false,
+                  "completed_at": "2026-01-02T08:20:00.000Z"
+                },
+                {
+                  "is_warmup": false,
+                  "weight_kg": 190,
+                  "reps": 0,
+                  "rpe": 10,
+                  "failed": true,
+                  "completed_at": "2026-01-02T08:30:00.000Z"
+                }
+              ]
+            }
+          ],
+          "sync_seq": 1
+        },
+        {
+          "id": "70000000-0000-4000-8000-000000000009",
+          "revision": 1,
+          "workout_date": "2026-01-02",
+          "name": null,
+          "started_at": "2026-01-02T12:00:00.000Z",
+          "finished_at": null,
+          "ended_at": null,
+          "paused_seconds": 0,
+          "backfilled": false,
+          "reflection": null,
+          "exercises": [
+            {
+              "exercise_id": "70000000-0000-4000-8000-000000000001",
+              "note": null,
+              "sets": [
+                {
+                  "is_warmup": false,
+                  "weight_kg": null,
+                  "reps": 8,
+                  "rpe": null,
+                  "failed": false,
+                  "completed_at": "2026-01-02T12:15:00.000Z"
+                }
+              ]
+            }
+          ],
+          "sync_seq": 2
+        }
+      ],
+      "next": 2,
+      "has_more": false
+    }
+  },
+  "stale": {
+    "method": "PUT",
+    "path": "/self-train/workouts/70000000-0000-4000-8000-000000000008",
+    "request": {
+      "revision": 6,
+      "workout_date": "2026-01-02",
+      "name": "大重量蹲日",
+      "started_at": "2026-01-02T08:00:00.000Z",
+      "finished_at": "2026-01-02T09:00:00.000Z",
+      "ended_at": "2026-01-02T08:58:00.000Z",
+      "paused_seconds": 60,
+      "backfilled": false,
+      "reflection": {
+        "goal": "稳定",
+        "achieved": "蹲深达标",
+        "improve": null
+      },
+      "exercises": [
+        {
+          "exercise_id": "70000000-0000-4000-8000-000000000001",
+          "note": "注意呼吸",
+          "sets": [
+            {
+              "is_warmup": true,
+              "weight_kg": 60,
+              "reps": 5,
+              "rpe": null,
+              "failed": false,
+              "completed_at": "2026-01-02T08:05:00.000Z"
+            },
+            {
+              "is_warmup": false,
+              "weight_kg": 185.25,
+              "reps": 1,
+              "rpe": 9.5,
+              "failed": false,
+              "completed_at": "2026-01-02T08:20:00.000Z"
+            },
+            {
+              "is_warmup": false,
+              "weight_kg": 190,
+              "reps": 0,
+              "rpe": 10,
+              "failed": true,
+              "completed_at": "2026-01-02T08:30:00.000Z"
+            }
+          ]
+        }
+      ]
+    },
+    "status": 409,
+    "response": {
+      "error": "SELF_WORKOUT_STALE",
+      "current": {
+        "id": "70000000-0000-4000-8000-000000000008",
+        "revision": 7,
+        "workout_date": "2026-01-02",
+        "name": "大重量蹲日",
+        "started_at": "2026-01-02T08:00:00.000Z",
+        "finished_at": "2026-01-02T09:00:00.000Z",
+        "ended_at": "2026-01-02T08:58:00.000Z",
+        "paused_seconds": 60,
+        "backfilled": false,
+        "reflection": {
+          "goal": "稳定",
+          "achieved": "蹲深达标",
+          "improve": null
+        },
+        "exercises": [
+          {
+            "exercise_id": "70000000-0000-4000-8000-000000000001",
+            "note": "注意呼吸",
+            "sets": [
+              {
+                "is_warmup": true,
+                "weight_kg": 60,
+                "reps": 5,
+                "rpe": null,
+                "failed": false,
+                "completed_at": "2026-01-02T08:05:00.000Z"
+              },
+              {
+                "is_warmup": false,
+                "weight_kg": 185.25,
+                "reps": 1,
+                "rpe": 9.5,
+                "failed": false,
+                "completed_at": "2026-01-02T08:20:00.000Z"
+              },
+              {
+                "is_warmup": false,
+                "weight_kg": 190,
+                "reps": 0,
+                "rpe": 10,
+                "failed": true,
+                "completed_at": "2026-01-02T08:30:00.000Z"
+              }
+            ]
+          }
+        ],
+        "sync_seq": 1
+      }
+    }
+  },
+  "empty": {
+    "method": "PUT",
+    "path": "/self-train/workouts/70000000-0000-4000-8000-000000000008",
+    "request": {
+      "revision": 7,
+      "workout_date": "2026-01-02",
+      "name": "大重量蹲日",
+      "started_at": "2026-01-02T08:00:00.000Z",
+      "finished_at": "2026-01-02T09:00:00.000Z",
+      "ended_at": "2026-01-02T08:58:00.000Z",
+      "paused_seconds": 60,
+      "backfilled": false,
+      "reflection": {
+        "goal": "稳定",
+        "achieved": "蹲深达标",
+        "improve": null
+      },
+      "exercises": []
+    },
+    "status": 422,
+    "response": {
+      "error": "SELF_WORKOUT_EMPTY"
+    }
+  },
+  "deleteWorkout": {
+    "method": "DELETE",
+    "path": "/self-train/workouts/70000000-0000-4000-8000-000000000008?revision=8",
+    "request": null,
+    "status": 204,
+    "response": null
+  },
+  "tombstone": {
+    "method": "GET",
+    "path": "/self-train/workouts?after=2",
+    "request": null,
+    "status": 200,
+    "response": {
+      "workouts": [
+        {
+          "id": "70000000-0000-4000-8000-000000000008",
+          "deleted": true,
+          "revision": 8,
+          "sync_seq": 3
+        }
+      ],
+      "next": 3,
+      "has_more": false
+    }
+  }
+}
