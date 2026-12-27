@@ -39,7 +39,7 @@ async function batchRows(db: DB, day: string) {
     ])
     .where((eb) =>
       eb.or([
-        eb.and([eb('r.status', '=', 'pending'), eb('r.payable_on', '<=', day)]),
+        eb('r.status', '=', 'pending'),
         eb('r.status', '=', 'needs_attention'),
         eb.and([eb('r.status', '=', 'paid'), eb('r.paid_at', '>=', start)]),
       ]),
@@ -48,10 +48,8 @@ async function batchRows(db: DB, day: string) {
     .orderBy('r.id')
     .execute();
 }
-type Reward = Omit<
-  Awaited<ReturnType<typeof batchRows>>[number],
-  'owner' | 'role' | 'coach' | 'student' | 'type' | 'realName'
->;
+type BatchRow = Awaited<ReturnType<typeof batchRows>>[number];
+type Reward = Omit<BatchRow, 'owner' | 'role' | 'coach' | 'student' | 'type' | 'realName'>;
 interface Group {
   referrer: { id: string | null; role: UserRole | null; displayName: string | null };
   payout: { type: PayChannel; realName: string } | null;
@@ -62,13 +60,12 @@ interface Group {
 function priority(group: Group) {
   return group.hasAttention ? 0 : group.payout ? 1 : 2;
 }
-export async function rewardBatch(db: DB, total: number) {
-  const day = batchDate(billingDay());
-  const grouped = new Map<string | null, Group>();
-  for (const { owner, role, coach, student, type, realName, ...reward } of await batchRows(
-    db,
-    day,
-  )) {
+function groupRewards(rows: BatchRow[], day: string) {
+  const current = new Map<string | null, Group>();
+  const later = new Map<string | null, Group>();
+  for (const { owner, role, coach, student, type, realName, ...reward } of rows) {
+    const payableOn = normalizeDateOnly(reward.payableOn);
+    const grouped = reward.status === 'pending' && payableOn > day ? later : current;
     let group = grouped.get(owner);
     if (!group) {
       group = {
@@ -81,18 +78,24 @@ export async function rewardBatch(db: DB, total: number) {
       grouped.set(owner, group);
     }
     if (reward.status === 'needs_attention') group.hasAttention = true;
-    group.rewards.push({ ...reward, payableOn: normalizeDateOnly(reward.payableOn) });
+    if (reward.status === 'pending') group.totalCents += reward.rewardCents;
+    group.rewards.push({ ...reward, payableOn });
   }
+  // Map insertion order follows the earliest (payable_on, id) in each group.
+  return {
+    groups: [...current.values()].sort((a, b) => priority(a) - priority(b)),
+    laterGroups: [...later.values()],
+  };
+}
+export async function rewardBatch(db: DB, total: number) {
+  const day = batchDate(billingDay());
+  const { groups, laterGroups } = groupRewards(await batchRows(db, day), day);
   let dueCents = 0,
     payeeCount = 0;
-  const groups = [...grouped.values()].sort((a, b) => priority(a) - priority(b));
   for (const group of groups) {
-    const pending = group.rewards.filter((r) => r.status === 'pending');
-    group.totalCents = (pending.length ? pending : group.rewards).reduce(
-      (sum, r) => sum + r.rewardCents,
-      0,
-    );
-    if (group.payout && pending.length) {
+    if (!group.rewards.some((r) => r.status === 'pending')) {
+      group.totalCents = group.rewards.reduce((sum, r) => sum + r.rewardCents, 0);
+    } else if (group.payout) {
       dueCents += group.totalCents;
       payeeCount++;
     }
@@ -103,6 +106,8 @@ export async function rewardBatch(db: DB, total: number) {
     payeeCount,
     quota: { used: await quotaUsed(db), total },
     groups,
+    laterCents: laterGroups.reduce((sum, group) => sum + group.totalCents, 0),
+    laterGroups,
   };
 }
 export async function markPaid(db: DB, user: string, ids: string[], actor: string) {
