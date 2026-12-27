@@ -9,7 +9,7 @@
 ## Scope
 
 新增第四个用户角色 `admin`（全平台至多一人），及一套只读 `/admin/*` 端点，
-供唯一管理员在网页端俯瞰所有教练 / 学员 / 绑定关系 / 计划。**本 spec 不含任何写操作端点**
+供唯一管理员在网页端查看教练、学员、绑定关系和计划摘要。**本 spec 不含任何写操作端点**
 （停用账号 / 强制解绑等已明确押后二期）。
 
 ## Migration 0044（additive）
@@ -47,16 +47,16 @@
 | `GET /admin/users/:id` | `user` + `relations[]{userId, displayName, role, bondAcceptedAt}` + `plans[]{id, name, status, weeks, createdAt, coachName, studentName}`                                                                                                 |
 | `GET /admin/bindings`  | `bindings[]{id, coachId, coachName, studentId, studentName, status, submittedAt, respondedAt}`（全状态全量）                                                                                                                              |
 | `GET /admin/plans`     | `plans[]{id, name, coachId, coachName, traineeId, studentName, status, weeks, startDate, endDate, createdAt}`                                                                                                                             |
-| `GET /admin/plans/:id` | 与教练端 `/plans/:id` 同构（复用 `getPlanWithChildren`），**每个 exercise 额外携带 `exercise_name`**——admin 无法经 coach-scoped `/exercises` 解析教练自建动作，详情必须自带显示名                                                         |
 
 ## 兼容性
 
-Additive-only：不改任何既有端点的响应形状；现役 iOS / plan-web 客户端零影响。
-`/plans/:id` 行为不变（`exercise_name` 仅 admin 详情携带）。
+2026-12-27 已删除 `GET /admin/plans/:id`，因为教练的计划内容除对应学员外任何人无权查看，包括管理员。
+网页后台自 2026-10-22 起已不再调用该接口。管理员仍可查看计划摘要，教练端和学员端的计划接口保持不变。
 
 ## 验收
 
 - 每个 `/admin` 路由：匿名 401；coach / student token 403。
+- 管理员用已发布计划的 ID 请求原详情接口，返回 404，响应体仅含 `error: "not_found"` 和请求路径 `path`。
 - register 提交 `role=admin` → validation 拒绝。
 - 单 admin：索引拒绝二号 admin 行；脚本对异号手机拒绝、同号幂等（轮换）。
 - 提升 / 轮换后：既有 sessions 全部 revoked、legacy jti 清空。
