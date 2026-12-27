@@ -306,7 +306,12 @@ describe('student set history', () => {
     expect(legacy.body.logs).toMatchObject([{ id, ready_video_id: latest }]);
     const all = await read('all');
     expect(all.body.logs).toEqual([
-      { ...legacy.body.logs[0], plan_week_number: 1, plan_day_number: 1 },
+      {
+        ...legacy.body.logs[0],
+        plan_week_number: 1,
+        plan_day_number: 1,
+        plan_session_id: plan.dayId,
+      },
     ]);
   });
 });
