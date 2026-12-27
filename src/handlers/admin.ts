@@ -4,8 +4,6 @@ import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
 
 import type { Database, PlanStatus, UserRole } from '../db/types';
-import { planGroup } from '../routes/plans/groups';
-import { getPlanWithChildren } from '../routes/plans';
 import { normalizeDateOnly } from '../utils/date';
 
 type TimestampValue = Date | string;
@@ -398,44 +396,6 @@ export async function listAdminExerciseUsage(db: Kysely<Database>, locale?: Pref
       exercise_type: row.exercise_type,
       plan_count: toCount(row.plan_count),
       coach_count: toCount(row.coach_count),
-    })),
-  };
-}
-
-export async function getAdminPlan(
-  db: Kysely<Database>,
-  planId: string,
-  locale?: PreferredLocale,
-  version = 1,
-) {
-  const plan = await db.selectFrom('plans').selectAll().where('id', '=', planId).executeTakeFirst();
-  if (!plan) return null;
-  const detail = await getPlanWithChildren(db, plan, false, false, version);
-
-  // The admin cannot resolve coach-private catalog entries via /exercises, so
-  // the read-only detail carries display-ready exercise names.
-  const exerciseIds = [
-    ...new Set(detail.days.flatMap((day) => day.exercises.map((item) => item.exercise_id))),
-  ];
-  const names = exerciseIds.length
-    ? await db
-        .selectFrom('exercises')
-        .select(['id', 'name', 'created_by_coach_id'])
-        .where('id', 'in', exerciseIds)
-        .execute()
-    : [];
-  const nameById = new Map(
-    names.map((row) => [row.id, catalogName(row.name, row.created_by_coach_id, locale)]),
-  );
-  return {
-    ...detail,
-    group: await planGroup(db, plan),
-    days: detail.days.map((day) => ({
-      ...day,
-      exercises: day.exercises.map((item) => ({
-        ...item,
-        exercise_name: nameById.get(item.exercise_id) ?? item.exercise_id,
-      })),
     })),
   };
 }

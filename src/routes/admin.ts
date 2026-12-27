@@ -1,5 +1,4 @@
 import { adminReferralRouter } from './admin-referral';
-import { targetsVersion } from './plans/target-compatibility';
 import { requestIdOf } from '../middleware/requestId';
 import { adminVipRouter } from './admin-vip';
 import { adminEntitlementRouter } from './coach-entitlements';
@@ -13,7 +12,6 @@ import { z } from 'zod';
 import type { Database } from '../db/types';
 import {
   getAdminOverview,
-  getAdminPlan,
   getAdminUser,
   listAdminExerciseUsage,
   listAdminBindings,
@@ -186,24 +184,6 @@ export function adminRouter(deps: AdminRouterDeps): ExpressRouter {
     '/plans',
     route(async (_req, res) => {
       res.status(200).json(await listAdminPlans(deps.db));
-    }),
-  );
-
-  router.get(
-    '/plans/:id',
-    route(async (req, res) => {
-      const params = IdParamSchema.safeParse(req.params);
-      if (!params.success) {
-        res.status(400).json(validationEnvelope(params.error));
-        return;
-      }
-      res.vary('X-MeetPR-Targets');
-      const plan = await getAdminPlan(deps.db, params.data.id, req.locale, targetsVersion(req));
-      if (!plan) {
-        res.status(404).json({ error: 'ADMIN_PLAN_NOT_FOUND' });
-        return;
-      }
-      res.status(200).json(plan);
     }),
   );
 

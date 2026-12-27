@@ -4,16 +4,15 @@ import { randomUUID } from 'node:crypto';
 
 import { DataType, newDb } from 'pg-mem';
 import pino from 'pino';
-import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 
+import { supertestApp as request } from './helpers/supertest';
 import { createApp } from '../src/app';
 import type { Config } from '../src/config';
 import { createDb } from '../src/db/kysely';
 import type { Database, UserRole } from '../src/db/types';
 import {
   getAdminOverview,
-  getAdminPlan,
   getAdminUser,
   listAdminExerciseUsage,
   listAdminBindings,
@@ -33,8 +32,6 @@ const ids = {
   publishedPlan: '30000000-0000-4000-8000-000000004411',
   draftPlan: '30000000-0000-4000-8000-000000004412',
   day: '40000000-0000-4000-8000-000000004411',
-  exercise: '50000000-0000-4000-8000-000000004411',
-  set: '60000000-0000-4000-8000-000000004411',
   usedExercise: '80000000-0000-4000-8000-000000004411',
   unusedExerciseA: '80000000-0000-4000-8000-000000004412',
   unusedExerciseZ: '80000000-0000-4000-8000-000000004413',
@@ -138,100 +135,20 @@ function makeContext(): TestContext {
       end_date TEXT NOT NULL,
       plan_weeks SMALLINT NOT NULL,
       source TEXT NOT NULL,
-      source_template_id UUID,
       status TEXT NOT NULL DEFAULT 'draft',
-      kind TEXT NOT NULL DEFAULT 'regular',
-      block_type TEXT,
-      mesocycle_phase TEXT,
-      training_max NUMERIC,
-      tm_set_at TIMESTAMPTZ,
-      published_at TIMESTAMPTZ,
-      anchor_weekday SMALLINT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
-    CREATE TABLE plan_pending_revisions (
-      plan_id UUID PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
-      coach_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      version INTEGER NOT NULL,
-      content_hash TEXT NOT NULL,
-      content JSONB NOT NULL,
-      saved_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
     CREATE TABLE plan_days (
-      is_rest BOOLEAN NOT NULL DEFAULT FALSE,
-      is_placeholder BOOLEAN NOT NULL DEFAULT FALSE,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       plan_id UUID NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
       day_of_week SMALLINT NOT NULL,
-      week_number SMALLINT NOT NULL,
-      sort_order INT NOT NULL DEFAULT 0
-    );
-    CREATE TABLE plan_shift_batches (
-      kind TEXT NOT NULL DEFAULT 'shift',
-      id UUID PRIMARY KEY,
-      plan_id UUID NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
-      actor_id UUID NOT NULL REFERENCES users(id),
-      actor_role TEXT NOT NULL CHECK (actor_role IN ('coach', 'coached_student')),
-      anchor_date DATE NOT NULL,
-      offset_days INTEGER NOT NULL CHECK (offset_days BETWEEN 1 AND 30),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-    CREATE TABLE plan_day_shifts (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      seq BIGSERIAL NOT NULL,
-      plan_day_id UUID NOT NULL REFERENCES plan_days(id) ON DELETE CASCADE,
-      student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      batch_id UUID NOT NULL,
-      shifted_to_date DATE NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      week_number SMALLINT NOT NULL
     );
     CREATE TABLE plan_exercises (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       plan_day_id UUID NOT NULL REFERENCES plan_days(id) ON DELETE CASCADE,
-      exercise_id UUID NOT NULL,
-      is_main_lift BOOLEAN NOT NULL DEFAULT FALSE,
-      sort_order INT NOT NULL DEFAULT 0,
-      notes TEXT,
-      target TEXT
-    );
-    CREATE TABLE plan_day_completions (
-      actual_completion_date DATE,
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      plan_day_id UUID NOT NULL REFERENCES plan_days(id) ON DELETE CASCADE,
-      student_id UUID NOT NULL REFERENCES users(id),
-      source TEXT NOT NULL CHECK (source IN ('auto', 'manual', 'backfill')),
-      completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      UNIQUE (plan_day_id)
-    );
-    CREATE TABLE plan_sets (
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      plan_exercise_id UUID NOT NULL REFERENCES plan_exercises(id) ON DELETE CASCADE,
-      set_number SMALLINT NOT NULL,
-      target_reps SMALLINT NOT NULL,
-      target_reps_max SMALLINT,
-      intensity_mode TEXT NOT NULL,
-      target_value TEXT NOT NULL,
-      load_mode TEXT,
-      pct_anchor TEXT,
-      target_pct NUMERIC(4,1),
-      target_rpe NUMERIC(3,1),
-      rir_target SMALLINT,
-      rpe_low NUMERIC(3,1),
-      rpe_high NUMERIC(3,1),
-      weight_low NUMERIC(6,2),
-      weight_high NUMERIC(6,2),
-      target_weight NUMERIC(6,2),
-      set_type TEXT NOT NULL,
-      rest_seconds INT,
-      coach_note TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-    CREATE TABLE set_logs (
-      is_warmup BOOLEAN NOT NULL DEFAULT FALSE,
-      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      plan_exercise_id UUID REFERENCES plan_exercises(id),
-      plan_day_id UUID REFERENCES plan_days(id)
+      exercise_id UUID NOT NULL
     );
     CREATE TABLE exercises (
       id UUID PRIMARY KEY,
@@ -272,24 +189,14 @@ function makeContext(): TestContext {
     ) VALUES
       ('${ids.publishedPlan}', '${ids.coach}', '${ids.student}', 'Published Block', '2026-07-01', '2026-07-28', 4, 'coach', 'published', '2026-07-01T10:00:00Z', '2026-07-02T10:00:00Z'),
       ('${ids.draftPlan}', NULL, '${ids.selfStudent}', 'Self Draft', '2026-08-01', '2026-08-07', 1, 'algorithm', 'draft', '2026-07-03T10:00:00Z', '2026-07-03T10:00:00Z');
-    INSERT INTO plan_days (id, plan_id, day_of_week, week_number, sort_order)
-      VALUES ('${ids.day}', '${ids.publishedPlan}', 1, 1, 0);
-    INSERT INTO plan_exercises (
-      id, plan_day_id, exercise_id, is_main_lift, sort_order, notes
-    ) VALUES (
-      '${ids.exercise}', '${ids.day}', '${ids.usedExercise}', TRUE, 0, 'Keep tight'
-    );
-    INSERT INTO plan_sets (
-      id, plan_exercise_id, set_number, target_reps, intensity_mode,
-      target_value, set_type, rest_seconds, coach_note
-    ) VALUES (
-      '${ids.set}', '${ids.exercise}', 1, 5, 'weight', '100.00', 'working', 180, 'Top set'
-    );
+    INSERT INTO plan_days (id, plan_id, day_of_week, week_number)
+      VALUES ('${ids.day}', '${ids.publishedPlan}', 1, 1);
+    INSERT INTO plan_exercises (plan_day_id, exercise_id)
+      VALUES ('${ids.day}', '${ids.usedExercise}');
   `);
 
   mem.public.none(fs.readFileSync('db/migrations/0078-exercise-adoption.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
-  mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const db = createDb(new Pool());
   return {
@@ -407,19 +314,17 @@ describe('admin read-only API', () => {
     `/admin/users/${ids.coach}`,
     '/admin/bindings',
     '/admin/plans',
-    `/admin/plans/${ids.publishedPlan}`,
   ];
 
   it('queries every admin read model from the seeded fixtures without N+1 lookups', async () => {
     const ctx = makeContext();
-    const [overview, exerciseUsage, users, user, bindings, plans, plan] = await Promise.all([
+    const [overview, exerciseUsage, users, user, bindings, plans] = await Promise.all([
       getAdminOverview(ctx.db),
       listAdminExerciseUsage(ctx.db),
       listAdminUsers(ctx.db),
       getAdminUser(ctx.db, ids.coach),
       listAdminBindings(ctx.db),
       listAdminPlans(ctx.db),
-      getAdminPlan(ctx.db, ids.publishedPlan),
     ]);
 
     expect(overview.stats).toEqual({
@@ -456,8 +361,7 @@ describe('admin read-only API', () => {
     expect(user?.relations).toHaveLength(1);
     expect(bindings.bindings).toHaveLength(2);
     expect(plans.plans).toHaveLength(2);
-    expect(plan?.days[0]?.exercises[0]?.sets).toHaveLength(1);
-    expectNoSensitiveFields({ overview, users, user, bindings, plans, plan });
+    expectNoSensitiveFields({ overview, users, user, bindings, plans });
     await ctx.db.destroy();
   });
 
@@ -642,55 +546,13 @@ describe('admin read-only API', () => {
     await ctx.db.destroy();
   });
 
-  it('reuses the coach plan-detail shape including days, exercises, and sets', async () => {
+  it('returns 404 without plan content when an admin requests a published plan', async () => {
     const ctx = makeContext();
-    const adminResponse = await request(ctx.app)
-      .get(`/admin/plans/${ids.publishedPlan}`)
-      .set(auth(ctx.tokens.admin));
-    const coachResponse = await request(ctx.app)
-      .get(`/plans/${ids.publishedPlan}`)
-      .set(auth(ctx.tokens.coach));
+    const path = `/admin/plans/${ids.publishedPlan}`;
+    const response = await request(ctx.app).get(path).set(auth(ctx.tokens.admin));
 
-    expect(adminResponse.status).toBe(200);
-    expect(coachResponse.status).toBe(200);
-    // Admin detail = coach shape + display-ready exercise_name per exercise
-    // (the admin cannot resolve coach-private names via /exercises).
-    const stripNames = structuredClone(adminResponse.body) as {
-      days: { exercises: { exercise_name?: string }[] }[];
-    };
-    stripNames.days.forEach((day) => {
-      day.exercises.forEach((item) => {
-        delete item.exercise_name;
-      });
-    });
-    // Specs 044 and 098 add editor fields to coach detail only.
-    const { pending_revision_saved_at: _pendingRevision, ...coachShape } =
-      coachResponse.body as Record<string, unknown>;
-    expect(stripNames).not.toHaveProperty('warmup_contents');
-    for (const day of stripNames.days) {
-      expect(day).not.toHaveProperty('warmup');
-      expect(day).not.toHaveProperty('warmup_overrides');
-      expect(day).not.toHaveProperty('warmup_frozen');
-    }
-    expect(coachShape).toEqual({
-      ...stripNames,
-      warmup_contents: {},
-      days: stripNames.days.map((day) => ({
-        ...day,
-        warmup: null,
-        warmup_overrides: null,
-        warmup_frozen: false,
-      })),
-    });
-    expect(adminResponse.body.days[0].exercises[0].exercise_name).toBe('竞技深蹲');
-    expect(coachResponse.body.days[0].exercises[0].exercise_name).toBeUndefined();
-    expect(adminResponse.body.days[0].exercises[0].sets[0]).toMatchObject({
-      id: ids.set,
-      target_value: '100.00',
-      rest_seconds: 180,
-      coach_note: 'Top set',
-    });
-    expectNoSensitiveFields(adminResponse.body);
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'not_found', path });
     await ctx.db.destroy();
   });
 });

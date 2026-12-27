@@ -3,7 +3,6 @@ import { sql } from 'kysely';
 import { beforeEach, afterEach, it, expect } from 'vitest';
 import {
   createPublishedPlan,
-  signToken,
   makeContext,
   ids,
   auth,
@@ -185,24 +184,11 @@ it.each(['   ', 'x'.repeat(61)])('rejects an invalid group name', async (name) =
   expect((await post({ ...body, name })).status).toBe(400);
 });
 
-it('returns the same group on admin and coach plan detail', async () => {
-  const admin = await ctx.db
-    .insertInto('users')
-    .values({
-      phone: '+8613800001999',
-      password_hash: 'unused',
-      role: 'admin',
-    })
-    .returning('id')
-    .executeTakeFirstOrThrow();
+it('returns the group on coach plan detail', async () => {
   const created = await post();
   expect(created.status).toBe(201);
   const path = '/plans/' + String(created.body.plans[1].id);
   const coach = await request(ctx.app).get(path).set(auth(ctx.coachToken));
-  const detail = await request(ctx.app)
-    .get('/admin' + path)
-    .set(auth(signToken(admin.id, 'admin')));
-  expect(detail.status).toBe(200);
+  expect(coach.status).toBe(200);
   expect(coach.body.group).toEqual({ ...created.body.group, position: 2, size: 3 });
-  expect(detail.body.group).toEqual(coach.body.group);
 });
