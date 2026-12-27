@@ -378,6 +378,7 @@ export function studentSetsRouter(deps: SetsRouterDeps): ExpressRouter {
           query.data.from,
           query.data.to,
           query.data.scope,
+          req.user.role,
         );
         res.status(200).json({
           logs: logs.map((log) => serializeSetLogWeight(log, req.headers['x-meetpr-caps'])),

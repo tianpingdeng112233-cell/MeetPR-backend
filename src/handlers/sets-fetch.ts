@@ -1,31 +1,31 @@
-import type { Kysely, Selectable } from 'kysely';
+import { sql, type Kysely, type Selectable } from 'kysely';
 
-import type { Database, SetLogsTable } from '../db/types';
+import type { Database, SetLogsTable, UserRole } from '../db/types';
 import { dateOnly, timestamp } from './serialization';
 
 type SetLogRow = Selectable<SetLogsTable>;
-type SerializableSetLogRow = Pick<
-  SetLogRow,
-  | 'id'
-  | 'student_id'
-  | 'plan_exercise_id'
-  | 'plan_day_id'
-  | 'exercise_id'
-  | 'set_index'
-  | 'weight_kg'
-  | 'reps'
-  | 'rpe'
-  | 'actual_rir'
-  | 'coach_rpe'
-  | 'completed'
-  | 'failed'
-  | 'filled_by'
-  | 'assumed'
-  | 'adhoc'
-  | 'is_warmup'
-  | 'logged_date'
-  | 'logged_at'
->;
+const setLogColumns = [
+  'id',
+  'student_id',
+  'plan_exercise_id',
+  'plan_day_id',
+  'exercise_id',
+  'set_index',
+  'weight_kg',
+  'reps',
+  'rpe',
+  'actual_rir',
+  'coach_rpe',
+  'completed',
+  'failed',
+  'filled_by',
+  'assumed',
+  'adhoc',
+  'is_warmup',
+  'logged_date',
+  'logged_at',
+] as const;
+type SerializableSetLogRow = Pick<SetLogRow, (typeof setLogColumns)[number]>;
 
 export interface SetLogResponse {
   ready_video_id?: string | null;
@@ -76,13 +76,104 @@ export function toSetLog(row: SerializableSetLogRow): SetLogResponse {
 
 export type SetLogScope = 'plan' | 'all';
 
+// Count visible days through each day, including rest days and days without logs.
+// Rank the student's plan weeks before joining logs so repeated sets count once.
+function numberedDays(db: Kysely<Database>, studentId: string) {
+  const throughCurrentDay = sql<boolean>`(
+    earlier.day_of_week < d.day_of_week or
+    (earlier.day_of_week = d.day_of_week and (
+      earlier.sort_order < d.sort_order or
+      (earlier.sort_order = d.sort_order and lower(earlier.id::text) <= lower(d.id::text))
+    ))
+  )`;
+  return db
+    .with('visible_days', (qb) =>
+      qb
+        .selectFrom('plans as p')
+        .innerJoin('plan_days as d', 'd.plan_id', 'p.id')
+        .where('p.trainee_id', '=', studentId)
+        .where('d.is_placeholder', '=', false)
+        .select(['d.id', 'd.plan_id', 'd.week_number', 'd.day_of_week', 'd.sort_order']),
+    )
+    .selectFrom('visible_days as d')
+    .innerJoin('visible_days as earlier', (join) =>
+      join
+        .onRef('earlier.plan_id', '=', 'd.plan_id')
+        .onRef('earlier.week_number', '=', 'd.week_number')
+        .on(throughCurrentDay),
+    )
+    .groupBy(['d.id', 'd.week_number'])
+    .select(['d.id', 'd.week_number', sql<number>`count(*)::int`.as('day_number')]);
+}
+
+function readySetVideos(db: Kysely<Database>, studentId: string) {
+  return db
+    .selectFrom('attachments as a')
+    .where('a.owner_id', '=', studentId)
+    .where('a.kind', '=', 'set_video')
+    .where('a.status', '=', 'ready')
+    .where('a.is_unlinked_explicit', '=', false);
+}
+
+async function fetchStudentHistory(
+  db: Kysely<Database>,
+  studentId: string,
+  from: string,
+  to: string,
+) {
+  const latest = readySetVideos(db, studentId)
+    .where('a.set_log_id', 'is not', null)
+    .distinctOn('a.set_log_id')
+    .select(['a.set_log_id', 'a.id'])
+    .orderBy('a.set_log_id')
+    .orderBy('a.created_at', 'desc')
+    .orderBy('a.id', 'desc');
+  // Join exercises to the numbered days once. Added exercises already point to a day.
+  const rows = await db
+    .with('days', () => numberedDays(db, studentId))
+    .with('slots', (qb) =>
+      qb
+        .selectFrom('days')
+        .innerJoin('plan_exercises as pe', 'pe.plan_day_id', 'days.id')
+        .select(['pe.id', 'days.week_number', 'days.day_number']),
+    )
+    .selectFrom('set_logs')
+    .select(setLogColumns.map((column) => `set_logs.${column}` as const))
+    .where('set_logs.student_id', '=', studentId)
+    .leftJoin('slots', 'slots.id', 'set_logs.plan_exercise_id')
+    .leftJoin('days', 'days.id', 'set_logs.plan_day_id')
+    .leftJoin(latest.as('video'), (join) =>
+      join.onRef('video.set_log_id', '=', 'set_logs.id').on('set_logs.is_warmup', '=', false),
+    )
+    .select(({ fn }) => [
+      fn.coalesce('slots.week_number', 'days.week_number').as('plan_week_number'),
+      fn.coalesce('slots.day_number', 'days.day_number').as('plan_day_number'),
+      'video.id as ready_video_id',
+    ])
+    .where('set_logs.logged_date', '>=', from)
+    .where('set_logs.logged_date', '<', to)
+    .orderBy('set_logs.logged_date', 'desc')
+    .orderBy('set_logs.logged_at', 'desc')
+    .execute();
+  return rows.map((row) => ({
+    ...toSetLog(row),
+    ready_video_id: row.ready_video_id,
+    plan_week_number: row.plan_week_number,
+    plan_day_number: row.plan_day_number,
+  }));
+}
+
 export async function fetchOwnSetLogs(
   db: Kysely<Database>,
   studentId: string,
   from: string,
   to: string,
   scope: SetLogScope,
+  role: UserRole,
 ): Promise<SetLogResponse[]> {
+  if (scope === 'all' && (role === 'coached_student' || role === 'self_train_student')) {
+    return fetchStudentHistory(db, studentId, from, to);
+  }
   const base = db.selectFrom('set_logs').selectAll().where('student_id', '=', studentId);
 
   // scope=plan reproduces the pre-0031 visible set byte-for-byte: plan-linked
@@ -111,18 +202,13 @@ export async function fetchOwnSetLogs(
   // The wall is capped at 100. Resolve the owner's actual date window in one
   // pass, without signing URLs or issuing one request per set. The coach query
   // deliberately has no such projection, even for a bonded coach.
-  const videos = await db
-    .selectFrom('attachments as a')
+  const videos = await readySetVideos(db, studentId)
     .innerJoin('set_logs as s', 's.id', 'a.set_log_id')
     .select(['s.id as log', 'a.id as video'])
     .where('s.student_id', '=', studentId)
     .where('s.logged_date', '>=', from)
     .where('s.logged_date', '<', to)
     .where('s.is_warmup', '=', false)
-    .where('a.owner_id', '=', studentId)
-    .where('a.kind', '=', 'set_video')
-    .where('a.status', '=', 'ready')
-    .where('a.is_unlinked_explicit', '=', false)
     .orderBy('a.created_at', 'desc')
     .orderBy('a.id', 'desc')
     .execute();
