@@ -11,6 +11,15 @@ const validEnv: NodeJS.ProcessEnv = {
 };
 
 describe('config', () => {
+  it.each([undefined, '', '3080', 'invalid', '0', '65536', '3000'])(
+    'leaves HTTP_REDIRECT_PORT=%j for the optional listener to validate',
+    (value) => {
+      const config = loadConfig({ ...validEnv, HTTP_REDIRECT_PORT: value });
+      expect(config.PORT).toBe(3000);
+      expect(config.HTTP_REDIRECT_PORT).toBe(value);
+    },
+  );
+
   it('parses a valid environment with defaults', () => {
     const config = loadConfig(validEnv);
     expect(config.PORT).toBe(3000);

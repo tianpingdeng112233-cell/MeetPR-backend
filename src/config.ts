@@ -51,6 +51,8 @@ export const ConfigSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().positive().default(3000),
+    // Validate only after the main listener is up so a bad redirect port cannot block startup.
+    HTTP_REDIRECT_PORT: z.string().optional(),
     MIN_IOS_BUILD: z.coerce.number().int().nonnegative().default(0),
     MIN_ANDROID_VERSION_CODE: z.coerce.number().int().nonnegative().default(0),
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
