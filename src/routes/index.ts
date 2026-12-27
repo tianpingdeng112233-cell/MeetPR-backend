@@ -1,4 +1,6 @@
 import { siteCounts, sitePath } from './events/site';
+import { referralRouter } from './referral';
+import { publicReferralRouter } from './public-referral';
 import { vipRouters, vipErrors } from './vip-payments';
 import type { sendOtp } from '../services/sms';
 import { coachSignupRouter } from './auth/coach-signup';
@@ -81,6 +83,8 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
 
   app.use(createPreferredLocale(deps.config, deps.db, deps.logger));
   app.use(contactRequestsRouter(deps));
+  app.use('/referral', referralRouter(deps), vipErrors);
+  app.use('/public/referral', publicReferralRouter(deps), vipErrors);
   const vip = vipRouters(deps);
   app.use('/payments', vip.notifications);
   app.use('/coach/vip', deps.requireAuth, vip.coach, vipErrors);
@@ -99,7 +103,10 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     app.use('/coach-applications', coachApplicationsRouter(deps));
     app.use('/public/invites', publicInvitesRouter(deps.db));
   }
-  app.use('/auth', authRouter({ config: deps.config, db: deps.db, logger: deps.logger }));
+  app.use(
+    '/auth',
+    authRouter({ contentBlocked, config: deps.config, db: deps.db, logger: deps.logger }),
+  );
   if (deps.config.COACH_REVIEWS_ENABLED === true) {
     app.use(
       '/public/coach-reviews',
@@ -196,7 +203,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/me',
     deps.requireAuth,
-    meRouter({ config: deps.config, db: deps.db, logger: deps.logger }),
+    meRouter({ oss: deps.oss, config: deps.config, db: deps.db, logger: deps.logger }),
   );
   app.use('/devices', deps.requireAuth, devicesRouter({ db: deps.db }));
   app.use(

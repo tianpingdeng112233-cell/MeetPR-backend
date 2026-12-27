@@ -1,3 +1,4 @@
+import type { ContentFilter } from '../../services/content-filter';
 import type { MailConfig } from '../../services/mail';
 import { startCoachTrial } from '../../services/coach-entitlements';
 import bcrypt from 'bcrypt';
@@ -66,6 +67,7 @@ export type AuthConfig = MailConfig &
   >;
 
 interface AuthRouterDeps {
+  contentBlocked: ContentFilter;
   config: AuthConfig;
   db: Kysely<Database>;
   logger: Logger;
@@ -613,6 +615,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
 
   router.use(
     globalIdentityRouter({
+      contentBlocked: deps.contentBlocked,
       config: deps.config,
       db: deps.db,
       logger: deps.logger,

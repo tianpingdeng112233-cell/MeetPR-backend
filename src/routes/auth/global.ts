@@ -1,3 +1,4 @@
+import type { ContentFilter } from '../../services/content-filter';
 import { mailLocale } from '../../i18n/locale';
 import bcrypt from 'bcrypt';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
@@ -52,6 +53,12 @@ const EmailSignupCodeBodySchema = z.object({ email: z.string().trim().email().ma
 const EmailRegisterBodySchema = z
   .object({
     email: z.string().trim().email().max(320),
+    displayName: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((value) => Array.from(value).length <= 100 && !value.includes('\0'))
+      .optional(),
     password: PasswordSchema,
     role: SignupRoleSchema,
     timezone: z.string().optional(),
@@ -93,6 +100,7 @@ interface TokenPair {
 }
 
 interface GlobalIdentityRouterDeps {
+  contentBlocked: ContentFilter;
   config: GlobalAuthConfig;
   db: Kysely<Database>;
   logger: Logger;
@@ -526,6 +534,12 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
         return;
       }
 
+      const { displayName } = body.data;
+      if (displayName !== undefined && (await deps.contentBlocked(displayName, 'nickname', req))) {
+        res.status(422).json({ error: 'CONTENT_BLOCKED' });
+        return;
+      }
+
       if (verificationRequired && body.data.code === undefined) {
         res.status(401).json({ error: 'AUTH_INVALID_SIGNUP_CODE' });
         return;
@@ -584,6 +598,12 @@ export function globalIdentityRouter(deps: GlobalIdentityRouterDeps): ExpressRou
             })
             .returning(['id', 'phone', 'email', 'role', 'created_at'])
             .executeTakeFirstOrThrow();
+          if (displayName !== undefined) {
+            await trx
+              .insertInto('student_profiles')
+              .values({ user_id: user.id, display_name: displayName })
+              .execute();
+          }
           await trx
             .insertInto('user_identities')
             .values({

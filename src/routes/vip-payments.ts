@@ -57,6 +57,19 @@ export function vipRouters(deps: VipDeps) {
       })),
     });
   });
+  coach.post(
+    '/code',
+    route(async (req, res) => {
+      const { code, source } = z
+        .object({
+          code: z.string().trim().toUpperCase(),
+          source: z.enum(['link', 'code']).default('code'),
+        })
+        .strict()
+        .parse(req.body);
+      res.json(await orders.code(actorId(req), code, source));
+    }),
+  );
   coach.post('/capacity-requests', capacityRequest(deps));
   coach.post(
     '/quote',
@@ -68,10 +81,15 @@ export function vipRouters(deps: VipDeps) {
     '/orders',
     route(async (req, res) => {
       const body = selection
-        .extend({ channel: z.enum(['wechat', 'alipay']) })
+        .extend({
+          channel: z.enum(['wechat', 'alipay']),
+          expectedPayableCents: z.number().int().positive().optional(),
+        })
         .strict()
         .parse(req.body);
-      res.status(201).json(await orders.create(actorId(req), body, body.channel));
+      res
+        .status(201)
+        .json(await orders.create(actorId(req), body, body.channel, body.expectedPayableCents));
     }),
   );
   coach.get(

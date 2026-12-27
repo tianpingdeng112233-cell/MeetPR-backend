@@ -57,9 +57,35 @@ export function renewalTierLocked(
   );
 }
 
-export function paymentPeriod(kind: Kind, today: string, priorUntil: string | null) {
-  const start = kind === 'renew' && priorUntil && priorUntil > today ? priorUntil : today;
+interface FreeDays {
+  trial_until: string | null;
+  legacy_free_until: string | null;
+}
+export function paymentPeriod(
+  kind: Kind,
+  today: string,
+  priorUntil: string | null,
+  free?: FreeDays,
+) {
+  let start = kind === 'renew' && priorUntil && priorUntil > today ? priorUntil : today;
+  if (kind === 'open' && free) {
+    for (const end of [free.trial_until, free.legacy_free_until])
+      if (end && end > start) start = end;
+  }
   return { start, until: nextCalendarMonth(start) };
+}
+
+export function priceBreakdown(
+  listCents: number,
+  creditCents: number,
+  referralPercentOff: number | null,
+  percentOff: number,
+) {
+  const net = listCents - creditCents;
+  const referralDiscountCents = Math.round((net * (referralPercentOff ?? 0)) / 100);
+  const after = net - referralDiscountCents;
+  const discountCents = Math.min(after - 1, Math.round((after * percentOff) / 100));
+  return { referralDiscountCents, discountCents, payableCents: after - discountCents };
 }
 
 export function quotePrice(
@@ -70,6 +96,8 @@ export function quotePrice(
   bound: number,
   periods: PaidPeriod[],
   percentOff: number,
+  referralPercentOff: number | null = null,
+  free?: FreeDays,
 ) {
   const { kind, tier } = selection;
   const active = until !== null && until >= today;
@@ -91,16 +119,14 @@ export function quotePrice(
     kind === 'upgrade'
       ? upgradeCredit(today, periods, listCents)
       : { creditCents: 0, creditDays: 0 };
-  const net = listCents - creditCents;
-  const discountCents = Math.min(net - 1, Math.round((net * percentOff) / 100));
-  const payableCents = net - discountCents;
+  const period = paymentPeriod(kind, today, until, free);
   return {
     listCents,
     creditCents,
     creditDays,
-    discountCents,
-    payableCents,
-    until: paymentPeriod(kind, today, until).until,
+    ...priceBreakdown(listCents, creditCents, referralPercentOff, percentOff),
+    periodStart: period.start,
+    until: period.until,
     couponValid: true,
   };
 }

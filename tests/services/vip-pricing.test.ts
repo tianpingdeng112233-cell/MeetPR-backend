@@ -114,3 +114,19 @@ it.each(['2026-12-19', '2026-12-22'])(
     expect(() => quote(11)).toThrow('STUDENT_LIMIT');
   },
 );
+
+it.each([
+  ['open', '2027-01-20', null, '2027-01-20'],
+  ['open', null, '2027-01-31', '2027-01-31'],
+  ['open', '2027-01-20', '2027-01-29', '2027-01-29'],
+  ['open', '2027-01-04', null, '2027-01-05'],
+  ['renew', '2027-01-20', null, '2027-01-10'],
+  ['upgrade', '2027-01-20', null, '2027-01-05'],
+] as const)(
+  'preserves free days only for %s (trial %s, free %s)',
+  (kind, trial_until, legacy_free_until, start) => {
+    expect(
+      paymentPeriod(kind, '2027-01-05', '2027-01-10', { trial_until, legacy_free_until }).start,
+    ).toBe(start);
+  },
+);

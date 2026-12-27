@@ -54,7 +54,15 @@ async function setup(config: Partial<Config> = {}, logger?: pino.Logger) {
   for (const source of [
     readFileSync('db/migrations/0094-contact-requests.sql', 'utf8'),
     entitlementsFixture,
-    readFileSync('db/migrations/0097-vip-payments.sql', 'utf8'),
+    // Give pg-mem the constraint name PostgreSQL assigns to 0097.
+    readFileSync('db/migrations/0097-vip-payments.sql', 'utf8').replace(
+      'CHECK (payable_cents',
+      'CONSTRAINT vip_orders_check CHECK (payable_cents',
+    ),
+    readFileSync('db/migrations/0116-referral-rebate.sql', 'utf8').replace(
+      / CHECK \(code ~ .+\)/,
+      '',
+    ),
   ])
     await sql.raw(source).execute(ctx.db);
   // pg-mem chooses partial indexes even when a query lacks their predicate,
@@ -1093,3 +1101,64 @@ it.each(diagnosticCases)(
     expect(warnings[0]?.code).toBe(code);
   },
 );
+
+it('keeps the legacy coupon checkout, settlement and refund with both switches off', async () => {
+  const { api, coach, admin } = await setup();
+  expect(
+    (
+      await api
+        .post(adm + '/coupons')
+        .set(admin)
+        .send({
+          code: 'LEGACY',
+          percent_off: 20,
+          valid_from: '2020-01-01',
+          valid_until: '2099-12-31',
+        })
+    ).status,
+  ).toBe(201);
+  const selection = { kind: 'open', tier: 'growth', coupon: 'LEGACY' };
+  expect(
+    (
+      await api
+        .post(base + '/quote')
+        .set(coach)
+        .send(selection)
+    ).body,
+  ).toMatchObject({
+    listCents: 44900,
+    creditCents: 0,
+    creditDays: 0,
+    discountCents: 8980,
+    payableCents: 35920,
+    couponValid: true,
+    couponPercentOff: 20,
+    referralPercentOff: null,
+    referralDiscountCents: 0,
+    referralCodeAllowed: false,
+    nth: 1,
+  });
+  const placed = await api
+    .post(base + '/orders')
+    .set(coach)
+    .send({ ...selection, channel: 'wechat' });
+  expect(placed.body).toMatchObject({ payableCents: 35920, couponPercentOff: 20 });
+  const id = String(placed.body.orderId);
+  expect((await api.post('/dev/vip/orders/' + id + '/simulate-paid').set(coach)).body).toEqual({
+    status: 'paid',
+    needsRefund: false,
+  });
+  expect(
+    (
+      await api
+        .post(adm + '/orders/' + id + '/refund')
+        .set(admin)
+        .send({ note: 'legacy' })
+    ).body,
+  ).toMatchObject({
+    status: 'refunded',
+    payable_cents: 35920,
+    discount_cents: 8980,
+    needs_refund: false,
+  });
+});

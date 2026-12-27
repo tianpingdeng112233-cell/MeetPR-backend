@@ -1,3 +1,5 @@
+import type { OssService } from '../services/oss';
+import { deleteImage } from '../services/referral/payout';
 import bcrypt from 'bcrypt';
 import { Router, type Router as ExpressRouter } from 'express';
 import { sql, type Kysely } from 'kysely';
@@ -15,6 +17,7 @@ import { route, validationEnvelope } from './http';
 import { isSupportedTimeZone } from '../utils/timezone';
 
 export interface MeRouterDeps {
+  oss?: OssService | undefined;
   config: Pick<
     Config,
     | 'COACH_SELF_SIGNUP_ENABLED'
@@ -198,7 +201,28 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
 
       // Student-owned rows cascade. Analytics and actor references detach
       // where the record survives (0106). A repeat delete still returns 204.
-      await deps.db.deleteFrom('users').where('id', '=', req.user.id).execute();
+      const user = req.user.id;
+      const image = await deps.db.transaction().execute(async (trx) => {
+        let key: string | undefined;
+        if (deps.oss) {
+          await trx
+            .selectFrom('users')
+            .select('id')
+            .where('id', '=', user)
+            .forUpdate()
+            .executeTakeFirst();
+          key = (
+            await trx
+              .selectFrom('referral_payouts')
+              .select('object_key')
+              .where('user_id', '=', user)
+              .executeTakeFirst()
+          )?.object_key;
+        }
+        await trx.deleteFrom('users').where('id', '=', user).execute();
+        return key;
+      });
+      if (deps.oss && image) await deleteImage(deps.oss, deps.logger, image);
       deps.logger.info({ userId: req.user.id, role: req.user.role }, 'account_deleted');
       res.status(204).end();
     }),
