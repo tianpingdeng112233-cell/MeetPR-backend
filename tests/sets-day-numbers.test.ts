@@ -152,18 +152,38 @@ describe('student set history', () => {
     expect(res.body.logs).toHaveLength(5);
     expect(res.body.logs).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ set_index: 1, plan_week_number: 1, plan_day_number: 1 }),
-        expect.objectContaining({ set_index: 2, plan_week_number: 1, plan_day_number: 2 }),
-        expect.objectContaining({ set_index: 3, plan_week_number: 1, plan_day_number: 2 }),
-        expect.objectContaining({ set_index: 4, plan_week_number: null, plan_day_number: null }),
+        expect.objectContaining({
+          set_index: 1,
+          plan_week_number: 1,
+          plan_day_number: 1,
+          plan_session_id: old.dayId,
+        }),
+        expect.objectContaining({
+          set_index: 2,
+          plan_week_number: 1,
+          plan_day_number: 2,
+          plan_session_id: paused.dayId,
+        }),
+        expect.objectContaining({
+          set_index: 3,
+          plan_week_number: 1,
+          plan_day_number: 2,
+          plan_session_id: paused.dayId,
+        }),
+        expect.objectContaining({
+          set_index: 4,
+          plan_week_number: null,
+          plan_day_number: null,
+          plan_session_id: null,
+        }),
         expect.objectContaining({ set_index: 5, plan_week_number: null, plan_day_number: null }),
       ]),
     );
   });
 
-  it('adds only the two numbers to the student’s own all-scope response', async () => {
+  it('adds only the day number and day id to the student’s own all-scope response', async () => {
     const api = supertestApp(ctx.app);
-    const { planExerciseId } = await createPublishedPlan(ctx);
+    const { planExerciseId, dayId } = await createPublishedPlan(ctx);
     const saved = await api
       .post('/sets/log')
       .set(auth(ctx.traineeToken))
@@ -201,7 +221,9 @@ describe('student set history', () => {
       expect(res.body).toEqual({ logs: [legacy] });
     }
     const all = await api.get(path + '&scope=all').set(auth(ctx.traineeToken));
-    expect(all.body).toEqual({ logs: [{ ...owner, plan_week_number: 1, plan_day_number: 1 }] });
+    expect(all.body).toEqual({
+      logs: [{ ...owner, plan_week_number: 1, plan_day_number: 1, plan_session_id: dayId }],
+    });
     const other = await api.get(path + '&scope=all').set(auth(ctx.otherStudentToken));
     expect(other.status).toBe(403);
   });

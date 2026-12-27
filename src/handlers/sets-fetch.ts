@@ -31,6 +31,7 @@ export interface SetLogResponse {
   ready_video_id?: string | null;
   plan_week_number?: number | null;
   plan_day_number?: number | null;
+  plan_session_id?: string | null;
   id: string;
   student_id: string;
   plan_exercise_id: string | null;
@@ -139,7 +140,7 @@ async function fetchStudentHistory(
       qb
         .selectFrom('days')
         .innerJoin('plan_exercises as pe', 'pe.plan_day_id', 'days.id')
-        .select(['pe.id', 'days.week_number', 'days.day_number']),
+        .select(['pe.id', 'days.id as day_id', 'days.week_number', 'days.day_number']),
     )
     .selectFrom('set_logs')
     .select(setLogColumns.map((column) => `set_logs.${column}` as const))
@@ -152,6 +153,7 @@ async function fetchStudentHistory(
     .select(({ fn }) => [
       fn.coalesce('slots.week_number', 'days.week_number').as('plan_week_number'),
       fn.coalesce('slots.day_number', 'days.day_number').as('plan_day_number'),
+      fn.coalesce('slots.day_id', 'days.id').as('plan_session_id'),
       'video.id as ready_video_id',
     ])
     .where('set_logs.logged_date', '>=', from)
@@ -164,6 +166,7 @@ async function fetchStudentHistory(
     ready_video_id: row.ready_video_id,
     plan_week_number: row.plan_week_number,
     plan_day_number: row.plan_day_number,
+    plan_session_id: row.plan_session_id,
   }));
 }
 
