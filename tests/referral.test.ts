@@ -1016,14 +1016,14 @@ function shared(html: string) {
   return { title, description };
 }
 const trialCard = {
-  title: '带学员练力量举，先免费用 30 天',
-  description: '试用 30 天 ¥0，之后每月 ¥249 起',
+  title: '带学员练力量举，首月免费',
+  description: '首月免费，之后原价',
 };
 it.each(['/referral', '/referral/me'])('shares the campaign from %s', async (path) => {
   const on = await setup().api.get(path).set(browser).expect(200);
   expect(shared(on.text)).toEqual({
-    title: '推荐教练用 MeetPR，他付费，你拿 10%',
-    description: '教练第 1 次付费 8 折，第 2 次付费 9 折',
+    title: '教练享专属折扣，你享现金返现',
+    description: '教练首次付费起，连续 3 次付费，你每次得实付金额的 10% 返现',
   });
   const off = await setup({ REFERRAL_ENABLED: false }).api.get(path).set(browser).expect(200);
   expect(shared(off.text).title).toBe('MeetPR');
@@ -1042,7 +1042,7 @@ it('shares a referral link with the escaped referrer name while places remain', 
     .expect(200);
   expect(shared(page.text)).toEqual({
     title: '阿&lt;b&gt;&quot;凯&quot;$&amp;&#39; 推荐你用 MeetPR',
-    description: '免费用 30 天，第 1 次付费 8 折，第 2 次付费 9 折',
+    description: '首月免费，次月 8 折，第三个月 9 折',
   });
   expect(page.text).toContain('<div id="root"></div>');
   mem.public.none(`delete from coach_profiles where user_id='${ids.coach}'`);
