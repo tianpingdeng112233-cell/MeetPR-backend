@@ -37,6 +37,9 @@ const IntroKeySchema = z.union([
   z.string().regex(/^student_update_[1-9]\d{0,3}$/),
 ]);
 const TimezoneBodySchema = z.object({ timezone: z.unknown() }).strict();
+const CoachIntroKeySchema = IntroKeySchema.or(z.string().regex(/^coach_web_[a-z0-9_]{1,40}$/));
+const COACH_WEB_PREFIX = 'coach_web_';
+const COACH_WEB_INTRO_LIMIT = 200;
 
 export function meRouter(deps: MeRouterDeps): ExpressRouter {
   const router = Router();
@@ -54,7 +57,21 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         .where('user_id', '=', req.user.id)
         .orderBy('intro_key')
         .execute();
-      res.json({ seen: rows.map((row) => row.intro_key) });
+      const seen = rows.map((row) => row.intro_key);
+      if (req.user.role !== 'coach') {
+        res.json({ seen });
+        return;
+      }
+      const coach = await deps.db
+        .selectFrom('users')
+        .select('created_at')
+        .where('id', '=', req.user.id)
+        .executeTakeFirst();
+      if (!coach) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      res.json({ seen, registered_at: coach.created_at.toISOString() });
     }),
   );
 
@@ -66,19 +83,65 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         return;
       }
       const params = z
-        .object({
-          key: IntroKeySchema,
-        })
+        .object({ key: req.user.role === 'coach' ? CoachIntroKeySchema : IntroKeySchema })
         .safeParse(req.params);
       if (!params.success) {
         res.status(400).json(validationEnvelope(params.error));
         return;
       }
-      await deps.db
-        .insertInto('user_intro_views')
-        .values({ user_id: req.user.id, intro_key: params.data.key })
-        .onConflict((oc) => oc.columns(['user_id', 'intro_key']).doNothing())
-        .execute();
+      const userId = req.user.id;
+      const { key } = params.data;
+      if (!key.startsWith(COACH_WEB_PREFIX)) {
+        await deps.db
+          .insertInto('user_intro_views')
+          .values({ user_id: userId, intro_key: key })
+          .onConflict((oc) => oc.columns(['user_id', 'intro_key']).doNothing())
+          .execute();
+        res.status(204).end();
+        return;
+      }
+
+      const status = await deps.db.transaction().execute(async (trx) => {
+        // Serialize writes per coach before counting, even when there are no views yet.
+        const coach = await trx
+          .selectFrom('users')
+          .select('id')
+          .where('id', '=', userId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!coach) return 401;
+
+        const inserted = await sql<{ intro_key: string }>`
+          INSERT INTO user_intro_views (user_id, intro_key)
+          SELECT ${userId}::uuid, ${key}::text
+          FROM (
+            SELECT count(*) AS used FROM user_intro_views
+            WHERE user_id = ${userId}
+              AND substring(intro_key, 1, ${COACH_WEB_PREFIX.length}) = ${COACH_WEB_PREFIX}
+          ) quota
+          WHERE quota.used < ${COACH_WEB_INTRO_LIMIT}
+          ON CONFLICT (user_id, intro_key) DO NOTHING
+          RETURNING intro_key
+        `.execute(trx);
+        if (inserted.rows.length) return 204;
+
+        // A retry is successful even if the coach has reached the limit.
+        const existing = await trx
+          .selectFrom('user_intro_views')
+          .select('intro_key')
+          .where('user_id', '=', userId)
+          .where('intro_key', '=', key)
+          .executeTakeFirst();
+        return existing ? 204 : 409;
+      });
+      if (status === 401) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      if (status === 409) {
+        res.status(409).json({ error: 'INTRO_LIMIT' });
+        return;
+      }
       res.status(204).end();
     }),
   );
