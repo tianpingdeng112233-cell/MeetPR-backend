@@ -291,6 +291,7 @@ describe('injury consent', () => {
         muscle_groups_to_strengthen: null,
         gym_tier: null,
         is_competing: null,
+        competition_event: 'three_lift',
         competition_date: null,
         target_weight_class: null,
         note_to_coach: null,

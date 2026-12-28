@@ -5,6 +5,7 @@ import {
   createPublishedPlan,
   ids,
   makeContext,
+  signToken,
   type TestContext,
 } from './helpers/studentActions';
 import { supertestApp } from './helpers/supertest';
@@ -259,6 +260,84 @@ describe('student set history', () => {
       seen: ['student_history_picker', 'student_week_dates'],
     });
     expect((await read(ctx.otherStudentToken)).body).toEqual({ seen: [] });
+  });
+
+  it('remembers valid coach web intros once per coach and rejects other keys', async () => {
+    const api = supertestApp(ctx.app);
+    const mark = (key: string) => api.put('/me/intros/' + key).set(auth(ctx.coachToken));
+    const longest = 'coach_web_' + 'a'.repeat(40);
+    for (const key of ['coach_web_', 'coach_web_A', 'coach_web_a-b', longest + 'a', 'other']) {
+      await mark(key).expect(400);
+    }
+    for (const key of ['coach_web_x', 'coach_web_x', 'coach_web_v2_new', longest]) {
+      await mark(key).expect(204);
+    }
+    const read = (token: string) => api.get('/me/intros').set(auth(token)).expect(200);
+    expect((await read(ctx.coachToken)).body.seen).toEqual([
+      longest,
+      'coach_web_v2_new',
+      'coach_web_x',
+    ]);
+    expect((await read(ctx.otherCoachToken)).body.seen).toEqual([]);
+  });
+
+  it('rejects coach web intros for non-coaches and preserves their response bytes', async () => {
+    const api = supertestApp(ctx.app);
+    await ctx.db
+      .updateTable('users')
+      .set({ role: 'admin' })
+      .where('id', '=', ids.otherStudent)
+      .execute();
+    const admin = signToken(ids.otherStudent, 'admin');
+    for (const token of [ctx.traineeToken, ctx.selfTrainStudentToken, admin]) {
+      await api.put('/me/intros/coach_web_new').set(auth(token)).expect(400);
+      await api.get('/me/intros').set(auth(token)).expect(200, '{"seen":[]}');
+      await api.put('/me/intros/student_week_dates').set(auth(token)).expect(204);
+      await api.get('/me/intros').set(auth(token)).expect(200, '{"seen":["student_week_dates"]}');
+    }
+  });
+
+  it('returns the coach registration timestamp even before any intro is seen', async () => {
+    const registered = '2025-04-01T23:45:06.789Z';
+    await ctx.db
+      .updateTable('users')
+      .set({ created_at: new Date(registered) })
+      .where('id', '=', ids.coach)
+      .execute();
+    const api = supertestApp(ctx.app);
+    const read = () => api.get('/me/intros').set(auth(ctx.coachToken)).expect(200);
+    expect((await read()).body).toEqual({ seen: [], registered_at: registered });
+    await api.put('/me/intros/coach_web_x').set(auth(ctx.coachToken)).expect(204);
+    expect((await read()).body).toEqual({ seen: ['coach_web_x'], registered_at: registered });
+  });
+
+  it('limits each coach to 200 web intros while allowing retries and existing intro keys', async () => {
+    await ctx.db
+      .insertInto('user_intro_views')
+      .values(
+        Array.from({ length: 199 }, (_, i) => ({
+          user_id: ids.coach,
+          intro_key: 'coach_web_' + String(i),
+        })),
+      )
+      .execute();
+    const api = supertestApp(ctx.app);
+    const mark = (key: string, token = ctx.coachToken) =>
+      api.put('/me/intros/' + key).set(auth(token));
+    await mark('coach_web_extra', ctx.otherCoachToken).expect(204);
+    await mark('student_week_dates').expect(204);
+    const first = 'coach_web_last';
+    const second = 'coach_web_extra';
+    const [a, b] = await Promise.all([mark(first), mark(second)]);
+    expect([a.status, b.status].sort((x, y) => x - y)).toEqual([204, 409]);
+    const [winner, rejected] = a.status === 204 ? [first, second] : [second, first];
+    await mark(rejected).expect(409, { error: 'INTRO_LIMIT' });
+    await mark(winner).expect(204);
+    await mark('student_history_picker').expect(204);
+    const { body } = await api.get('/me/intros').set(auth(ctx.coachToken)).expect(200);
+    expect(body.seen).toHaveLength(202);
+    expect(body.seen).toContain(winner);
+    expect(body.seen).not.toContain(rejected);
   });
 
   it('keeps the same latest ready video in both scopes for a self-training student', async () => {

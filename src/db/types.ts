@@ -20,6 +20,7 @@ export const USER_ROLES = ['coach', 'coached_student', 'self_train_student', 'ad
 export const WEB_LOGIN_ROLES: readonly UserRole[] = ['coach', 'admin'];
 export const REGISTERABLE_ROLES = ['coach', 'coached_student', 'self_train_student'] as const;
 export const LIFT_FAMILIES = ['squat', 'bench', 'deadlift'] as const;
+export const MEET_EVENTS = ['three_lift', 'bench', 'deadlift'] as const;
 export const COMPETITION_STANCES = ['low_bar', 'high_bar', 'conventional', 'sumo'] as const;
 export const EXERCISE_TYPES = ['main_lift', 'main_lift_variation', 'accessory'] as const;
 export const MUSCLE_GROUPS = [
@@ -168,6 +169,7 @@ export const SIGNAL_STATUSES = ['open', 'acked', 'auto_resolved', 'expired'] as 
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LiftFamily = (typeof LIFT_FAMILIES)[number];
+export type MeetEvent = (typeof MEET_EVENTS)[number];
 export type CompetitionStance = (typeof COMPETITION_STANCES)[number];
 export type ExerciseType = (typeof EXERCISE_TYPES)[number];
 export type MuscleGroup = (typeof MUSCLE_GROUPS)[number];
@@ -593,6 +595,7 @@ export interface StudentEvaluationVersionsTable {
 export interface MeetResultsTable {
   id: Generated<string>;
   student_id: string;
+  event: Generated<MeetEvent>;
   name: string;
   meet_date: string;
   federation: 'CPA' | 'IPF' | 'IPL' | 'WP';
@@ -658,6 +661,7 @@ export interface StudentOnboardingProfilesTable {
   injury_consent_version: NullableColumn<string>;
   injury_consent_platform: NullableColumn<InjuryConsentPlatform>;
   is_competing: NullableColumn<boolean>;
+  competition_event: Generated<MeetEvent>;
   competition_date: NullableColumn<string>;
   target_weight_class: NullableColumn<string>;
   note_to_coach: NullableColumn<string>;
