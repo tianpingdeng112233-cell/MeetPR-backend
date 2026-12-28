@@ -83,9 +83,11 @@
 - 钩子做三件事：会话状态机推进（§1.1）、会话终局事实事件（§1.2）、PR 检测（§3）。
 - `assumed=true`（imported history）的写入**不**触发钩子。
 
-## 3. PR 检测（口径 = iOS spec 050，红线 #3 逐项对齐）
+## 3. PR 检测（历史方案）
 
-- **入选门**：复用 `calculateEligibleE1RM`（`src/domain/e1rm.ts`，纯函数）——RPE<7 拒、rep>10 拒（硬拉 rep>5 拒）、failed/未完成拒、`e1rm_confidence='low'` 拒（分级由客户端落库，backend 不重算 jump）。
+> [031](../031-pr-actual-weight/SPEC.md) 已将 PR 改为按实测重量判定，不受 e1RM 次数门槛限制。当前 e1RM 展示规则见 [062](../062-e1rm-extended-rpe-table/SPEC.md)。
+
+- **入选门**：复用 `calculateEligibleE1RM`（`src/domain/e1rm.ts`，纯函数）——RPE 口径见 062，rep>10 拒（硬拉 rep>6 拒）、failed/未完成拒、`e1rm_confidence='low'` 拒（分级由客户端落库，backend 不重算 jump）。
 - **family 解析**：复用 `resolveCompetitionFamily`（exercise competition stance × onboarding stance/style，同 exercise-stats 取数路径）；family 为 null 不判 PR。
 - **基线**：该生该 family 此前 **28 天滚动窗**内合规组 e1RM 最大值（`E1RM_POLICY.rollingWindowDays`；低置信/assumed 排除）。
 - **PR 条件**：新组 e1RM > 基线 **且** 超出 `max(0.5kg, 基线 × E1RM_POLICY.prNoiseRatio)` 噪声带（spec 050 §3）。窗口内无基线（新学员/久别）→ 首个合规组不判 PR，只立基线。

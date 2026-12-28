@@ -216,6 +216,7 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
     -- both read/write set_logs from the plans router. Keep in sync with
     -- tests/helpers/studentActions.ts.
     CREATE TABLE set_logs (
+      coach_rpe NUMERIC(3,1),
       is_warmup BOOLEAN NOT NULL DEFAULT FALSE,
       plan_day_id UUID REFERENCES plan_days(id) ON DELETE SET NULL,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -235,6 +236,8 @@ async function makeContext(logger = pino({ level: 'silent' })): Promise<TestCont
       logged_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (student_id, plan_exercise_id, set_index)
     );
+    CREATE TABLE attachments (set_log_id UUID);
+    CREATE TABLE messages (set_ref JSONB);
 
     -- Publishing re-checks the accepted bond (server-side gate) and records a
     -- durable notification. Keep in sync with tests/helpers/studentActions.ts.
