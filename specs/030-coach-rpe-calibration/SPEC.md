@@ -47,7 +47,7 @@ ALTER TABLE set_logs
 | `> 10`   | 不入选，返回 `null`                         |
 
 - 删除 `E1RM_POLICY.minimumRpe` 与原 `rpe < 7` 拒收分支。
-- `maximumReps=10`、`maximumDeadliftReps=5`、rolling window、PR 噪声与跳变常量保持不变。
+- `maximumReps=10`、`maximumDeadliftReps=6`、rolling window、PR 噪声与跳变常量保持不变。
 
 ## 4. API
 
@@ -108,7 +108,7 @@ ALTER TABLE set_logs
    - `140kg × 5 @5` 使用 Epley，结果约 `163.33`；
    - `rpe > 10` 返回 NULL；
    - 既有 `rpe == null` Epley 用例继续通过；
-   - completed / failed / confidence / reps≤10 / deadlift reps≤5 门保持。
+   - completed / failed / confidence / reps≤10 / deadlift reps≤6 门保持。
 2. PATCH endpoint：
    - 绑定教练成功写入与清除，学员 `rpe` 不变；
    - 非绑定教练得到 403；

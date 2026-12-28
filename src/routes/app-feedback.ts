@@ -10,7 +10,7 @@ import { route } from './http';
 
 const fields = z
   .object({
-    category: z.enum(['usage', 'suggestion', 'complaint']),
+    category: z.enum(['usage', 'suggestion', 'complaint', 'catalog']),
     message: z
       .string()
       .trim()

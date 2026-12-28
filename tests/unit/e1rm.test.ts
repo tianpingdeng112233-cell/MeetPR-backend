@@ -116,12 +116,19 @@ describe('e1RM policy', () => {
   });
 
   it.each([
+    ['deadlift', 6, 120],
+    ['squat', 10, 133.33],
+    ['bench', 10, 133.33],
+  ] as const)('includes %s through %i reps', (family, reps, expected) => {
+    expect(calculateEligibleE1RM({ ...base, family, reps })).toBeCloseTo(expected, 2);
+    expect(calculateEligibleE1RM({ ...base, family, reps: reps + 1 })).toBeNull();
+  });
+
+  it.each([
     ['unresolved exercise family', { family: null }],
     ['incomplete', { completed: false }],
     ['failed', { failed: true }],
-    ['more than 10 reps', { reps: 11 }],
     ['low confidence', { confidence: 'low' as const }],
-    ['deadlift above 5 reps', { family: 'deadlift' as const, reps: 6 }],
   ])('excludes %s points', (_name, override) => {
     expect(calculateEligibleE1RM({ ...base, ...override })).toBeNull();
   });

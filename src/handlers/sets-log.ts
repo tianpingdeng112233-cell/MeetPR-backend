@@ -135,12 +135,14 @@ export class PlanDayRestError extends Error {}
 export class SetLogValidationError extends Error {
   constructor(
     readonly code:
+      | 'SETS_PLAN_EXERCISE_NOT_PUBLISHED'
+      | 'SETS_RIR_ACCESSORY_ONLY'
       | 'SET_WARMUP_PLAN_REQUIRED'
       | 'SET_WARMUP_INDEX'
       | 'SET_WARMUP_LIMIT'
       | 'SET_WARMUP_CONFLICT'
       | 'SET_EXTRA_LIMIT',
-    readonly status: 409 | 422,
+    readonly status: 400 | 409 | 422,
   ) {
     super(code);
   }
@@ -238,7 +240,24 @@ export async function upsertSetLog(
     studentId,
     input.plan_day_id,
     async (lockedDb) => {
-      // The plan/day lock serializes identity and quota checks with every planned write.
+      // The route resolved the exercise before taking the plan/day locks. A coach
+      // may have replaced it while we waited. Take the FK lock before reading
+      // the slot, even on the ON CONFLICT path that only updates an existing log.
+      const current = await lockedDb
+        .selectFrom('plan_exercises')
+        .select('exercise_id')
+        .where('id', '=', input.plan_exercise_id)
+        .where('plan_day_id', '=', input.plan_day_id)
+        .forKeyShare()
+        .executeTakeFirst();
+      if (!current) throw new SetLogValidationError('SETS_PLAN_EXERCISE_NOT_PUBLISHED', 400);
+      if (
+        input.actual_rir != null &&
+        !uuidEquals(current.exercise_id, input.exercise_id) &&
+        !(await isAccessoryExercise(lockedDb, current.exercise_id))
+      ) {
+        throw new SetLogValidationError('SETS_RIR_ACCESSORY_ONLY', 400);
+      }
       const warmup = input.is_warmup ?? false;
       const existing = await lockedDb
         .selectFrom('set_logs')
@@ -277,7 +296,7 @@ export async function upsertSetLog(
         .values({
           student_id: studentId,
           plan_exercise_id: input.plan_exercise_id,
-          exercise_id: input.exercise_id,
+          exercise_id: current.exercise_id,
           logged_date: input.logged_date,
           set_index: input.set_index,
           weight_kg: input.weight_kg,

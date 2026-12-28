@@ -32,7 +32,7 @@ export interface MeRouterDeps {
 }
 
 const TimezoneBodySchema = z.object({ timezone: z.unknown() }).strict();
-const IntroKey = z.enum(['student_week_dates', 'student_history_picker']);
+const IntroKey = z.enum(['student_week_dates', 'student_history_picker', 'student_date_calendar']);
 const CoachIntroKey = IntroKey.or(z.string().regex(/^coach_web_[a-z0-9_]{1,40}$/));
 const COACH_WEB_PREFIX = 'coach_web_';
 const COACH_WEB_INTRO_LIMIT = 200;
