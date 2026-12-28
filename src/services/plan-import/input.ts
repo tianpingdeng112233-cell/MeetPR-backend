@@ -13,7 +13,7 @@ const CellSchema = z.tuple([
     .refine((value) => value === value.trim()),
 ]);
 const CellsSchema = z.array(CellSchema).max(MAX_INPUT_CHARS);
-export const OutlineRequestSchema = z
+const singleOutline = z
   .object({
     trainee_id: z.string().uuid(),
     source: z.enum(['file', 'paste']),
@@ -24,6 +24,14 @@ export const OutlineRequestSchema = z
       .transform((sheets) => sheets.filter((sheet) => sheet.cells.length > 0)),
   })
   .strict();
+export const OutlineRequestSchema = z.union([
+  singleOutline,
+  singleOutline.extend({
+    mode: z.literal('batch'),
+    trainee_id: z.string().uuid().optional(),
+    source: z.literal('file'),
+  }),
+]);
 export const WeeksRequestSchema = z
   .object({
     partial_weekdays: z.boolean().optional(),

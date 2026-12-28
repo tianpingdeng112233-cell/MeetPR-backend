@@ -34,11 +34,12 @@ export function draftEnd(plan: Draft) {
   return plan.end_date ?? endDateForWeeks(plan.start_date, plan.plan_weeks);
 }
 
-export function insertDraft(
+export function insertPlan(
   db: Transaction<Database>,
   coachId: string,
   plan: Draft,
   groupId?: string,
+  imported?: { imported_history: boolean; date_estimated: boolean },
 ) {
   return db
     .insertInto('plans')
@@ -55,6 +56,8 @@ export function insertDraft(
       anchor_weekday: plan.anchor_weekday ?? null,
       ...trainingMaxWrite(plan.one_rm_kg),
       ...(groupId && { group_id: groupId }),
+      ...imported,
+      ...(imported?.imported_history && { status: 'completed' as const }),
     })
     .returningAll()
     .executeTakeFirstOrThrow();

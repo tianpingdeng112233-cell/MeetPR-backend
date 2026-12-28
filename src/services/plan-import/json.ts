@@ -14,5 +14,10 @@ export function planImportJson() {
       .status(tooLarge ? 413 : 400)
       .json({ error: tooLarge ? 'PAYLOAD_TOO_LARGE' : 'VALIDATION_ERROR' });
   };
-  return [express.json({ limit: '32mb' }), errors];
+  const items = express.json({ limit: '2mb' });
+  const sheets = express.json({ limit: '32mb' });
+  const parse: express.RequestHandler = (req, res, next) => {
+    (/^\/items\/?$/i.test(req.path) ? items : sheets)(req, res, next);
+  };
+  return [parse, errors];
 }

@@ -990,6 +990,7 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
                   .innerJoin('plans', 'plans.id', 'plan_days.plan_id')
                   .select('plan_sets.id')
                   .where('plan_sets.id', '=', setRef.plan_set_id)
+                  .where('plans.imported_history', '=', false)
                   .where('plans.trainee_id', '=', user.id)
                   .executeTakeFirst();
                 if (!sourceSet) {

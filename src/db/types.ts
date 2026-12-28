@@ -368,6 +368,8 @@ export interface PlanGroupsTable {
 }
 
 export interface PlansTable {
+  imported_history: Generated<boolean>;
+  date_estimated: Generated<boolean>;
   group_id: NullableColumn<string>;
   id: Generated<string>;
   coach_id: NullableColumn<string>;
@@ -991,10 +993,30 @@ export interface AnalyticsFeedbackTable {
   ts_server: TimestampColumn;
 }
 
+export interface PlanImportItemsTable {
+  id: Generated<string>;
+  coach_id: string;
+  client_key: string;
+  student_label: string;
+  trainee_id: NullableColumn<string>;
+  plan_id: NullableColumn<string>;
+  name: string;
+  start_date: string;
+  plan_weeks: number;
+  date_estimated: boolean;
+  content_hash: string;
+  content: ColumnType<unknown, string, string | null>;
+  review: ColumnType<unknown, string | null, string | null>;
+  created_at: TimestampColumn;
+  assigned_at: NullableColumn<Date>;
+}
+
 export interface PlanImportRunsTable {
   id: Generated<string>;
   coach_id: string;
-  trainee_id: string;
+  trainee_id: NullableColumn<string>;
+  mode: Generated<'single' | 'batch'>;
+  week_call_limit: Generated<number>;
   source: 'file' | 'paste';
   input_chars: number;
   week_calls: Generated<number>;
@@ -1225,6 +1247,7 @@ export interface Database {
   coach_reviews: CoachReviewsTable;
   coach_review_words: CoachReviewWordsTable;
   coach_review_reports: CoachReviewReportsTable;
+  plan_import_items: PlanImportItemsTable;
   plan_import_runs: PlanImportRunsTable;
   users: UsersTable;
   user_identities: UserIdentitiesTable;

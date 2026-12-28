@@ -5,12 +5,12 @@ import type { Kysely, Transaction } from 'kysely';
 import { sql } from 'kysely';
 
 import type { Database } from '../../db/types';
-import { getCoachExerciseUsage } from '../../handlers/exercise-usage';
+import { getCoachExerciseUsage, pendingImportUsage } from '../../handlers/exercise-usage';
 import { requireRole } from '../../middleware/auth';
 import { route, validationEnvelope } from '../http';
 import { toExercise } from '../plans/serialization';
 import { ADOPTED_ATTRIBUTES, canonicalAttribute, resolveAdoptedExercise } from './adoption';
-import { mainLiftFlags, refreshPlanMainLiftFlags } from './main-lift';
+import { mainLiftFlags, matchesExerciseIds, refreshPlanMainLiftFlags } from './main-lift';
 import {
   CreateExerciseBodySchema,
   ExerciseIdParamSchema,
@@ -79,7 +79,7 @@ export async function lockVisibleMainLiftFlags(
   const rows = await visibleExerciseQuery(trx, coachId, 'coach')
     .clearSelect()
     .select('id')
-    .where('id', 'in', exerciseIds)
+    .where(matchesExerciseIds(exerciseIds))
     .orderBy('id')
     .forShare()
     .execute();
@@ -366,13 +366,16 @@ export function exercisesRouter(deps: ExerciseRouterDeps): ExpressRouter {
           .select(sql<string>`count(distinct pd.plan_id)`.as('plan_count'))
           .where('pe.exercise_id', '=', exercise.id)
           .executeTakeFirstOrThrow();
+        // Read after FOR UPDATE, in a new statement. A pending save holds
+        // FOR SHARE on this exercise until its item is visible.
+        const pending = await pendingImportUsage(trx, coachId, exercise.id);
         const logUsage = await trx
           .selectFrom('set_logs')
           .where('is_warmup', '=', false)
           .select((eb) => eb.fn.countAll<string>().as('log_count'))
           .where('exercise_id', '=', exercise.id)
           .executeTakeFirstOrThrow();
-        const planCount = Number(planUsage.plan_count);
+        const planCount = Number(planUsage.plan_count) + pending;
         const logCount = Number(logUsage.log_count);
 
         if (planCount > 0 || logCount > 0) {

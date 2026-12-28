@@ -1,3 +1,5 @@
+import { TargetsRequireUpdate, targetsErrorHandler } from './plans/target-compatibility';
+import { mountImportItems, ImportItemError } from './plan-import-items';
 import { Router, type Router as ExpressRouter, type Request, type Response } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
@@ -11,10 +13,11 @@ import { type BlocksOutline, type PlanImportModel } from '../services/plan-impor
 import {
   claimWeekCall,
   DAILY_LIMIT,
+  BATCH_LIMIT,
   recordOutline,
   canStartOutline,
   importQuota,
-  shanghaiDay,
+  activeRun,
 } from '../services/plan-import/runs';
 import { parseWeeks } from '../services/plan-import/parse-weeks';
 import { outlineBlocks } from '../services/plan-import/outline-blocks';
@@ -29,6 +32,13 @@ import {
 } from '../services/plan-import/input';
 import { EntitlementRequired, currentEntitlement } from '../services/coach-entitlements';
 import { route } from './http';
+
+function batchWeekCallLimit(blocks: BlocksOutline['blocks']) {
+  // Full 12-week chunks take exactly three calls. Only each block's
+  // remainder needs rounding, so ceil(weeks / 4) covers all its chunks.
+  const calls = blocks.reduce((total, block) => total + Math.ceil(block.weeks.length / 4), 0);
+  return Math.max(8, calls * 2);
+}
 
 function countReasons(reasons: string[]) {
   const counts: Record<string, number> = {};
@@ -76,33 +86,55 @@ export function planImportsRouter(deps: {
       try {
         await handler(req, res);
       } catch (error) {
-        if (error instanceof EntitlementRequired) throw error;
+        if (error instanceof EntitlementRequired || error instanceof TargetsRequireUpdate)
+          throw error;
+        if (error instanceof ImportItemError) {
+          res.status(error.status).json({ error: error.code });
+          return;
+        }
         // Error objects can contain provider responses or body-parser cell text.
         deps.logger.error({ coach_id: req.user?.id, result_code: 'INTERNAL_ERROR' }, 'plan_import');
         res.status(500).json({ error: 'internal_error' });
       }
     });
   router.use(requireRole('coach'));
+  if (enabled)
+    mountImportItems(
+      router,
+      deps.db,
+      enforced,
+      deps.config.PLAN_REST_DAYS_ENABLED === true,
+      safeRoute,
+    );
   router.get(
     '/status',
     safeRoute(async (req, res) => {
-      const query = z.object({ trainee_id: z.string().uuid() }).strict().safeParse(req.query);
+      const query = z
+        .object({ trainee_id: z.string().uuid().optional() })
+        .strict()
+        .safeParse(req.query);
       if (!query.success) {
         res.status(400).json({ error: 'VALIDATION_ERROR' });
         return;
       }
-      if (!req.user || !(await hasAcceptedBond(deps.db, req.user.id, query.data.trainee_id))) {
+      if (
+        !req.user ||
+        (query.data.trainee_id &&
+          !(await hasAcceptedBond(deps.db, req.user.id, query.data.trainee_id)))
+      ) {
         res.status(404).json({ error: 'TRAINEE_NOT_FOUND' });
         return;
       }
       const quota =
         enabled || enforced
-          ? await importQuota(deps.db, req.user.id, query.data.trainee_id, enforced)
+          ? await importQuota(deps.db, req.user.id, query.data.trainee_id ?? null, enforced)
           : null;
       res.json({
         enabled,
-        ...(enforced && quota ? { rule: quota.rule } : {}),
-        daily_limit: quota?.limit ?? DAILY_LIMIT,
+        ...(enforced && quota && (query.data.trainee_id || quota.rule === 'blocked')
+          ? { rule: quota.rule }
+          : {}),
+        daily_limit: query.data.trainee_id ? (quota?.limit ?? DAILY_LIMIT) : BATCH_LIMIT,
         remaining_today: enabled ? (quota?.remaining ?? 0) : 0,
       });
     }),
@@ -120,8 +152,14 @@ export function planImportsRouter(deps: {
         res.status(400).json({ error: 'VALIDATION_ERROR' });
         return;
       }
-      if (!req.user || !(await hasAcceptedBond(deps.db, req.user.id, body.data.trainee_id))) {
-        res.status(404).json({ error: 'TRAINEE_NOT_FOUND' });
+      const batch = 'mode' in body.data;
+      if (
+        !req.user ||
+        (body.data.trainee_id &&
+          !(await hasAcceptedBond(deps.db, req.user.id, body.data.trainee_id)))
+      ) {
+        if (batch) res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
+        else res.status(404).json({ error: 'TRAINEE_NOT_FOUND' });
         return;
       }
       if (body.data.sheets.length === 0) {
@@ -138,9 +176,12 @@ export function planImportsRouter(deps: {
         res.status(413).json({ error: 'IMPORT_HEADERS_TOO_LARGE' });
         return;
       }
+      // Batch quota and its persisted run belong to the coach even after
+      // the selected student deletes their account.
+      const runTraineeId = batch ? null : (body.data.trainee_id ?? null);
       const quotaError = () =>
         res.status(429).json({ error: 'IMPORT_DAILY_LIMIT', remaining_today: 0 });
-      if (!(await canStartOutline(deps.db, req.user.id, body.data.trainee_id, enforced))) {
+      if (!(await canStartOutline(deps.db, req.user.id, runTraineeId, enforced))) {
         quotaError();
         return;
       }
@@ -179,7 +220,9 @@ export function planImportsRouter(deps: {
         deps.db,
         {
           coach_id: req.user.id,
-          trainee_id: body.data.trainee_id,
+          trainee_id: runTraineeId,
+          mode: batch ? 'batch' : 'single',
+          week_call_limit: batch ? batchWeekCallLimit(result.blocks) : 8,
           source: body.data.source,
           input_chars: inputChars,
           ...usage,
@@ -232,16 +275,18 @@ export function planImportsRouter(deps: {
       // The outline already consumed quota. Check expiry before the run's day window.
       if (enforced && (await currentEntitlement(deps.db, req.user.id)).status === 'expired')
         throw new EntitlementRequired('expired', 'expired');
-      const { start, end } = shanghaiDay();
       const run = await deps.db
         .selectFrom('plan_import_runs')
-        .select(['trainee_id'])
+        .select(['mode', 'trainee_id'])
         .where('id', '=', id.data)
         .where('coach_id', '=', req.user.id)
-        .where('created_at', '>=', start)
-        .where('created_at', '<', end)
+        .where(activeRun)
         .executeTakeFirst();
-      if (!run || !(await hasAcceptedBond(deps.db, req.user.id, run.trainee_id))) {
+      if (
+        !run ||
+        (run.mode === 'single' &&
+          (!run.trainee_id || !(await hasAcceptedBond(deps.db, req.user.id, run.trainee_id))))
+      ) {
         res.status(404).json({ error: 'IMPORT_NOT_FOUND' });
         return;
       }
@@ -312,5 +357,6 @@ export function planImportsRouter(deps: {
       res.json({ weeks });
     }),
   );
+  router.use(targetsErrorHandler);
   return router;
 }

@@ -64,7 +64,7 @@ import type { Logger } from '../../logger';
 import { requireRole } from '../../middleware/auth';
 import { notifyPlanPublished } from '../../services/notifications';
 import { pushDisplayNameFields, tryEnqueuePushOutbox } from '../../services/push-outbox';
-import { draftAccess, insertDraft, trainingMaxWrite } from './drafts';
+import { draftAccess, insertPlan, trainingMaxWrite } from './drafts';
 import {
   validateCoachEdit,
   studentWeekDates,
@@ -87,6 +87,7 @@ import { route, validationEnvelope } from '../http';
 import {
   assertEditableTargets,
   assertEditableReferences,
+  checkLockedRevision,
   lockEditableRevision,
   supportsTargets,
   targetsVersion,
@@ -116,6 +117,7 @@ import {
   StudentPlansParamSchema,
   StudentPlansQuerySchema,
   type CreatePlanSetBody,
+  type BatchDaysBody,
 } from './schemas';
 import {
   batchUsesNewIntensityShape,
@@ -265,7 +267,7 @@ function timestamp(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : value;
 }
 
-function parsedJson(value: unknown): unknown {
+export function parsedJson(value: unknown): unknown {
   return typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
 }
 
@@ -700,6 +702,124 @@ async function normalizeLegacyBodyweightExercise(
   }
 }
 
+type BatchDay = BatchDaysBody['upsert_days'][number];
+
+export async function writeBatchDays(
+  trx: Transaction<Database>,
+  plan: PlanRow,
+  days: BatchDay[],
+  flags: Map<string, boolean>,
+  warmupEdits: Parameters<typeof applyWarmupOverrides>[1],
+  {
+    refills,
+    dateSources,
+    warmupSources,
+    allowEmptyDays = false,
+    legacyTargets = false,
+  }: {
+    refills?: Map<BatchDay, string>;
+    dateSources?: Map<BatchDay, string>;
+    warmupSources?: Map<BatchDay, string>;
+    allowEmptyDays?: boolean;
+    legacyTargets?: boolean;
+  } = {},
+) {
+  let exercisesCreated = 0;
+  let setsCreated = 0;
+  for (const day of days) {
+    const refillId = refills?.get(day);
+    const createdDay = refillId
+      ? await trx
+          .updateTable('plan_days')
+          .set({ is_placeholder: false, is_rest: false, sort_order: day.sort_order })
+          .where('id', '=', refillId)
+          .where('plan_id', '=', plan.id)
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      : await trx
+          .insertInto('plan_days')
+          .values({
+            plan_id: plan.id,
+            ...(day.is_rest !== undefined ? { is_rest: day.is_rest } : {}),
+            is_placeholder:
+              allowEmptyDays &&
+              plan.status === 'published' &&
+              !day.is_rest &&
+              !day.exercises.length,
+            week_number: day.week_number,
+            day_of_week: day.day_of_week,
+            sort_order: day.sort_order,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+
+    // Reparent before the old day's cascading delete. Updating the FK
+    // in place preserves each batch's seq, including stacked shifts.
+    const sourceId = dateSources?.get(day);
+    if (sourceId) {
+      await trx
+        .updateTable('plan_day_shifts')
+        .set({ plan_day_id: createdDay.id })
+        .where('plan_day_id', '=', sourceId)
+        .execute();
+    }
+
+    const warmupSource = warmupSources?.get(day);
+    if (warmupSource) {
+      await trx
+        .updateTable('plan_day_warmups')
+        .set({ plan_day_id: createdDay.id })
+        .where('plan_day_id', '=', warmupSource)
+        .execute();
+      if (warmupEdits.has(warmupSource))
+        warmupEdits.set(createdDay.id, warmupEdits.get(warmupSource) ?? null);
+      warmupEdits.delete(warmupSource);
+    }
+    if (day.warmup_overrides !== undefined) warmupEdits.set(createdDay.id, day.warmup_overrides);
+
+    for (const exercise of day.exercises) {
+      const createdExercise = await trx
+        .insertInto('plan_exercises')
+        .values({
+          plan_day_id: createdDay.id,
+          ...(exercise.row_key && { row_key: exercise.row_key }),
+          exercise_id: exercise.exercise_id,
+          is_main_lift: flags.get(exercise.exercise_id) === true,
+          sort_order: exercise.sort_order,
+          tempo: exercise.tempo ? JSON.stringify(exercise.tempo) : null,
+          notes: exercise.notes ?? null,
+          target: exercise.target ?? null,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      exercisesCreated += 1;
+
+      if (exercise.sets.length > 0) {
+        await trx
+          .insertInto('plan_sets')
+          .values(
+            exercise.sets.map((set) => ({
+              plan_exercise_id: createdExercise.id,
+              set_number: set.set_number,
+              target_reps: set.target_reps,
+              target_reps_max: set.target_reps_max ?? null,
+              ...setIntensityWrite(set),
+              set_type: set.set_type,
+              rest_seconds: set.rest_seconds ?? null,
+              coach_note: set.coach_note ?? null,
+            })),
+          )
+          .execute();
+        if (legacyTargets)
+          await normalizeLegacyBodyweightExercise(trx, createdExercise.id, exercise.sets);
+        setsCreated += exercise.sets.length;
+      }
+    }
+  }
+
+  return { exercisesCreated, setsCreated };
+}
+
 async function planDayHasLogs(db: DbExecutor, dayId: string): Promise<boolean> {
   return (await loggedExerciseIdsForDay(db, dayId)).length > 0;
 }
@@ -1129,6 +1249,8 @@ export async function createImportedHistory(
     .forUpdate()
     .executeTakeFirstOrThrow();
 
+  if (plan.imported_history) return { created: 0, existing: 0 };
+
   // Logs take exercise FK locks; completions take day FK locks. Acquire the
   // tree top-down first so a concurrent day deletion cannot invert that order.
   await lockPlanDescendants(db, plan.id);
@@ -1347,6 +1469,49 @@ async function lockPlanDescendants(db: Transaction<Database>, planId: string): P
   return exercises.map((exercise) => exercise.id);
 }
 
+// Lock the student before the plan, as publish does. Re-read status under lock.
+export async function deleteOwnedPlan(
+  trx: Transaction<Database>,
+  planId: string,
+  coachId: string,
+  req: Request,
+) {
+  const owner = await selectOwnedPlan(trx, planId, coachId);
+  if (!owner) return { type: 'not-found' } as const;
+  if (await draftAccess(trx, coachId, owner.trainee_id)) return { type: 'forbidden' } as const;
+  const plan = await trx
+    .selectFrom('plans')
+    .selectAll()
+    .where('id', '=', planId)
+    .where('coach_id', '=', coachId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!plan) return { type: 'not-found' } as const;
+  if (plan.status !== 'draft' && !plan.imported_history)
+    return { type: 'tree-immutable', status: plan.status } as const;
+  await checkLockedRevision(trx, req, planId, 'delete');
+  const exerciseIds = await lockPlanDescendants(trx, planId);
+  const days = trx.selectFrom('plan_days').select('id').where('plan_id', '=', planId);
+  if (
+    (await planHistoryLocked(trx, planId, exerciseIds)) ||
+    (await trx
+      .selectFrom('set_logs')
+      .select('id')
+      .where('plan_day_id', 'in', days)
+      .executeTakeFirst()) ||
+    (await trx
+      .selectFrom('plan_day_completions')
+      .select('id')
+      .where('plan_day_id', 'in', days)
+      .executeTakeFirst())
+  ) {
+    return { type: 'history-immutable' } as const;
+  }
+  await assertEditableReferences(trx, req, planId, exerciseIds);
+  await trx.deleteFrom('plans').where('id', '=', planId).execute();
+  return { type: 'deleted' } as const;
+}
+
 function exerciseHistoryImmutable(exerciseIds: string[]) {
   return {
     error: 'EXERCISE_HISTORY_IMMUTABLE',
@@ -1426,6 +1591,10 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return;
         }
         const routePath = (req.route as { path: string }).path;
+        if (plan?.imported_history && !(routePath === '/:id' && req.method === 'DELETE')) {
+          res.status(409).json({ error: 'PLAN_NOT_EDITABLE' });
+          return;
+        }
         if (
           plan &&
           deps.billingEnforced &&
@@ -1472,7 +1641,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const result = await deps.db.transaction().execute(async (trx) => {
         const denied = await draftAccess(trx, user.id, body.data.trainee_id);
         if (denied) return { denied };
-        return { plan: await insertDraft(trx, user.id, body.data) };
+        return { plan: await insertPlan(trx, user.id, body.data) };
       });
       if (result.denied) {
         res.status(result.denied.status).json({ error: result.denied.error });
@@ -1695,6 +1864,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         user.role === 'coach'
           ? {
               ...response,
+              imported_history: plan.imported_history,
+              date_estimated: plan.date_estimated,
               group: await planGroup(deps.db, plan),
               ...(includeRestDays
                 ? {
@@ -1869,24 +2040,16 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         return;
       }
 
-      const result = await deps.db.transaction().execute(async (trx) => {
-        const plan = await selectOwnedPlan(trx, params.data.id, user.id);
-        if (!plan) return { type: 'not-found' } as const;
-        if (plan.status !== 'draft') {
-          return { type: 'tree-immutable', status: plan.status } as const;
-        }
-        await lockEditableRevision(trx, req, plan.id, true);
-        const exerciseIds = await lockPlanDescendants(trx, plan.id);
-        if (await planHistoryLocked(trx, plan.id, exerciseIds)) {
-          return { type: 'history-immutable' } as const;
-        }
-        await assertEditableReferences(trx, req, plan.id, exerciseIds);
-        await trx.deleteFrom('plans').where('id', '=', plan.id).execute();
-        return { type: 'deleted' } as const;
-      });
+      const result = await deps.db
+        .transaction()
+        .execute((trx) => deleteOwnedPlan(trx, params.data.id, user.id, req));
 
       if (result.type === 'not-found') {
         res.status(404).json({ error: 'PLAN_NOT_FOUND' });
+        return;
+      }
+      if (result.type === 'forbidden') {
+        res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
         return;
       }
       if (result.type === 'tree-immutable') {
@@ -1931,7 +2094,11 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               .where('id', '=', params.data.id)
               .where('trainee_id', '=', user.id)
               .executeTakeFirst();
-      if (!plan) {
+      if (plan?.imported_history && user.role === 'coach') {
+        res.status(409).json({ error: 'PLAN_NOT_EDITABLE' });
+        return;
+      }
+      if (!plan || plan.imported_history) {
         res.status(404).json({ error: 'PLAN_NOT_FOUND' });
         return;
       }
@@ -2604,99 +2771,20 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             .execute();
         }
 
-        let exercisesCreated = 0;
-        let setsCreated = 0;
-        for (const day of body.data.upsert_days) {
-          const refillId = refills.get(day);
-          const createdDay = refillId
-            ? await trx
-                .updateTable('plan_days')
-                .set({ is_placeholder: false, is_rest: false, sort_order: day.sort_order })
-                .where('id', '=', refillId)
-                .where('plan_id', '=', plan.id)
-                .returning('id')
-                .executeTakeFirstOrThrow()
-            : await trx
-                .insertInto('plan_days')
-                .values({
-                  plan_id: plan.id,
-                  ...(day.is_rest !== undefined ? { is_rest: day.is_rest } : {}),
-                  is_placeholder:
-                    allowEmptyDays &&
-                    currentPlan.status === 'published' &&
-                    !day.is_rest &&
-                    !day.exercises.length,
-                  week_number: day.week_number,
-                  day_of_week: day.day_of_week,
-                  sort_order: day.sort_order,
-                })
-                .returning('id')
-                .executeTakeFirstOrThrow();
-
-          // Reparent before the old day's cascading delete. Updating the FK
-          // in place preserves each batch's seq, including stacked shifts.
-          const sourceId = dateSources.get(day);
-          if (sourceId) {
-            await trx
-              .updateTable('plan_day_shifts')
-              .set({ plan_day_id: createdDay.id })
-              .where('plan_day_id', '=', sourceId)
-              .execute();
-          }
-
-          const warmupSource = warmupSources.get(day);
-          if (warmupSource) {
-            await trx
-              .updateTable('plan_day_warmups')
-              .set({ plan_day_id: createdDay.id })
-              .where('plan_day_id', '=', warmupSource)
-              .execute();
-            if (warmupEdits.has(warmupSource))
-              warmupEdits.set(createdDay.id, warmupEdits.get(warmupSource) ?? null);
-            warmupEdits.delete(warmupSource);
-          }
-          if (day.warmup_overrides !== undefined)
-            warmupEdits.set(createdDay.id, day.warmup_overrides);
-
-          for (const exercise of day.exercises) {
-            const createdExercise = await trx
-              .insertInto('plan_exercises')
-              .values({
-                plan_day_id: createdDay.id,
-                ...(exercise.row_key && { row_key: exercise.row_key }),
-                exercise_id: exercise.exercise_id,
-                is_main_lift: flags.get(exercise.exercise_id) === true,
-                sort_order: exercise.sort_order,
-                tempo: exercise.tempo ? JSON.stringify(exercise.tempo) : null,
-                notes: exercise.notes ?? null,
-                target: exercise.target ?? null,
-              })
-              .returning('id')
-              .executeTakeFirstOrThrow();
-            exercisesCreated += 1;
-
-            if (exercise.sets.length > 0) {
-              await trx
-                .insertInto('plan_sets')
-                .values(
-                  exercise.sets.map((set) => ({
-                    plan_exercise_id: createdExercise.id,
-                    set_number: set.set_number,
-                    target_reps: set.target_reps,
-                    target_reps_max: set.target_reps_max ?? null,
-                    ...setIntensityWrite(set),
-                    set_type: set.set_type,
-                    rest_seconds: set.rest_seconds ?? null,
-                    coach_note: set.coach_note ?? null,
-                  })),
-                )
-                .execute();
-              if (!supportsTargets(req))
-                await normalizeLegacyBodyweightExercise(trx, createdExercise.id, exercise.sets);
-              setsCreated += exercise.sets.length;
-            }
-          }
-        }
+        const { exercisesCreated, setsCreated } = await writeBatchDays(
+          trx,
+          currentPlan,
+          body.data.upsert_days,
+          flags,
+          warmupEdits,
+          {
+            refills,
+            dateSources,
+            warmupSources,
+            allowEmptyDays,
+            legacyTargets: !supportsTargets(req),
+          },
+        );
 
         const deletedDays =
           deleteDayIds.length === 0
@@ -3944,6 +4032,8 @@ export function studentPlansRouter(deps: PlansRouterDeps): ExpressRouter {
         res.status(200).json({
           plans: plans.map(({ pending_revision_saved_at: savedAt, ...plan }) => ({
             ...toPlan(plan),
+            imported_history: plan.imported_history,
+            date_estimated: plan.date_estimated,
             group: groups.get(plan.id) ?? null,
             ...(shiftSummaries.get(plan.id) ?? toPlanShiftSummary(plan, [], [], [])),
             pending_revision_saved_at: savedAt === null ? null : timestamp(savedAt),

@@ -1,3 +1,4 @@
+import { createImportRuns } from './helpers/importRuns';
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
 import pino from 'pino';
@@ -76,7 +77,7 @@ async function enabledContext(
 ) {
   const ctx = await makeContext();
   contexts.push(ctx);
-  await sql.raw(readFileSync('db/migrations/0076-plan-import-runs.sql', 'utf8')).execute(ctx.db);
+  await createImportRuns(ctx.db);
   ctx.app = createApp({
     db: ctx.db,
     logger,

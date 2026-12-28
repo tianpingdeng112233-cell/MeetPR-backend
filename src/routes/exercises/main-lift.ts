@@ -1,7 +1,15 @@
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 
 import type { Database } from '../../db/types';
 import { canonicalAttribute } from './adoption';
+
+// The visibility query also binds the coach. Large import groups must fit
+// in one ordered lock statement even above the 65,535 parameter limit.
+export function matchesExerciseIds(ids: string[]) {
+  return ids.length >= 65535
+    ? sql<boolean>`exercises.id = ANY(${ids}::uuid[])`
+    : sql<boolean>`exercises.id IN (${sql.join(ids)})`;
+}
 
 // Callers hold the catalog rows for new references, or the plan row for an
 // unchanged reference. A separate read sees the final link after a lock wait.
@@ -11,7 +19,7 @@ export async function mainLiftFlags(trx: Transaction<Database>, ids: string[]) {
     .selectFrom('exercises')
     .leftJoin('exercises as canonical', 'canonical.id', 'exercises.canonical_exercise_id')
     .select(['exercises.id', canonicalAttribute('exercise_type').as('effective_type')])
-    .where('exercises.id', 'in', ids)
+    .where(matchesExerciseIds(ids))
     .execute();
   return new Map(rows.map((row) => [row.id, row.effective_type !== 'accessory']));
 }

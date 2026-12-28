@@ -42,6 +42,7 @@ export async function fetchWeightSuggestions(
     .where('pd.is_rest', '=', false)
     .where('pd.is_placeholder', '=', false)
     .where('p.trainee_id', '=', studentId)
+    .where('p.imported_history', '=', false)
     .executeTakeFirst();
   if (!day) return null;
   const exercises = await db
@@ -85,6 +86,7 @@ export async function fetchWeightSuggestions(
     ])
     .where('sl.student_id', '=', studentId)
     .where('p.trainee_id', '=', studentId)
+    .where('p.imported_history', '=', false)
     .where('sl.exercise_id', 'in', [
       ...new Set(targets.map((target) => target.exercise.exercise_id)),
     ])

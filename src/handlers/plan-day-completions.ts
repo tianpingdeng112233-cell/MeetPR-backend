@@ -44,7 +44,7 @@ export async function lockCompletionContext(
     .where('p.id', '=', day.plan_id)
     .forUpdate()
     .executeTakeFirst();
-  if (!plan || !uuidEquals(plan.trainee_id, studentId)) {
+  if (!plan || plan.imported_history || !uuidEquals(plan.trainee_id, studentId)) {
     return { type: 'error', error: 'NOT_PLAN_STUDENT' };
   }
   if (plan.status !== 'published') {

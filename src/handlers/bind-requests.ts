@@ -211,6 +211,7 @@ async function fetchFirstRun(
     ])
     .where('p.coach_id', '=', binding.coach_id)
     .where('p.trainee_id', '=', binding.student_id)
+    .where('p.imported_history', '=', false)
     .where('p.status', '!=', 'draft')
     .where((eb) =>
       eb.or([
