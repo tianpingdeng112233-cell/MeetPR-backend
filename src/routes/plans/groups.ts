@@ -5,7 +5,7 @@ import { assertGroupDates, planDatesErrorHandler } from '../../handlers/plan-dat
 import { requireRole } from '../../middleware/auth';
 import { requirePlan } from '../../services/coach-entitlements';
 import { draftAccess, draftEnd, insertPlan } from './drafts';
-import { utcDate, utcDateOnly } from '../../utils/date';
+import { utcDate } from '../../utils/date';
 import { route, validationEnvelope } from '../http';
 import { CreatePlanGroupBodySchema } from './schemas';
 import { toPlan, type PlanRow } from './serialization';
@@ -77,9 +77,9 @@ export function planGroupsRouter(db: Db, billingEnforced: boolean) {
       if (!first) throw new Error('Validated plan group has no members');
       let end = draftEnd(first);
       for (const plan of remaining) {
-        const next = utcDate(end);
-        next.setUTCDate(next.getUTCDate() + 1);
-        if (utcDateOnly(next) !== plan.start_date) {
+        const gapDays =
+          (utcDate(plan.start_date).getTime() - utcDate(end).getTime()) / 86_400_000 - 1;
+        if (gapDays < 0 || gapDays > 6) {
           res.status(400).json({ error: 'plan_group_not_contiguous' });
           return;
         }

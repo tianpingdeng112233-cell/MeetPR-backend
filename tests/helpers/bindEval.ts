@@ -429,6 +429,7 @@ export async function makeContext(
   );
 
   mem.public.none(fs.readFileSync('db/migrations/0083-service-term.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0100-meet-results.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0105-injury-consent.sql', 'utf8'));
 
   mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
@@ -436,6 +437,7 @@ export async function makeContext(
     'CREATE TABLE coach_review_words (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), word text NOT NULL UNIQUE)',
   );
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);
