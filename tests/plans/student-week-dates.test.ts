@@ -22,20 +22,42 @@ afterEach(async () => {
   await ctx.db.destroy();
 });
 
+function readIntros(token: string) {
+  return request(ctx.app).get('/me/intros').set(auth(token));
+}
+function markIntro(key: string) {
+  return request(ctx.app)
+    .put('/me/intros/' + key)
+    .set(auth(ctx.traineeToken));
+}
+
 it('remembers only whitelisted intros across sessions for the same user', async () => {
-  const read = (token: string) => request(ctx.app).get('/me/intros').set(auth(token));
-  const mark = (key: string) =>
-    request(ctx.app)
-      .put('/me/intros/' + key)
-      .set(auth(ctx.traineeToken));
-  expect((await read(ctx.traineeToken)).body).toEqual({ seen: [] });
-  expect((await mark('other')).status).toBe(400);
-  expect((await mark('student_week_dates')).status).toBe(204);
-  expect((await mark('student_week_dates')).status).toBe(204);
-  expect((await read(signToken(ids.trainee, 'coached_student'))).body).toEqual({
+  expect((await readIntros(ctx.traineeToken)).body).toEqual({ seen: [] });
+  expect((await markIntro('other')).status).toBe(400);
+  expect((await markIntro('student_week_dates')).status).toBe(204);
+  expect((await markIntro('student_week_dates')).status).toBe(204);
+  expect((await readIntros(signToken(ids.trainee, 'coached_student'))).body).toEqual({
     seen: ['student_week_dates'],
   });
-  expect((await read(ctx.otherStudentToken)).body).toEqual({ seen: [] });
+  expect((await readIntros(ctx.otherStudentToken)).body).toEqual({ seen: [] });
+});
+
+it('tracks the calendar intro independently of the week dates and history picker intros', async () => {
+  expect((await markIntro('student_week_dates')).status).toBe(204);
+  expect((await readIntros(ctx.traineeToken)).body).toEqual({ seen: ['student_week_dates'] });
+
+  expect((await markIntro('student_date_calendar')).status).toBe(204);
+  expect((await markIntro('student_date_calendar')).status).toBe(204);
+  expect((await markIntro('student_date_calendars')).status).toBe(400);
+  expect((await readIntros(ctx.traineeToken)).body).toEqual({
+    seen: ['student_date_calendar', 'student_week_dates'],
+  });
+
+  expect((await markIntro('student_history_picker')).status).toBe(204);
+  expect((await readIntros(ctx.traineeToken)).body).toEqual({
+    seen: ['student_date_calendar', 'student_history_picker', 'student_week_dates'],
+  });
+  expect((await readIntros(ctx.otherStudentToken)).body).toEqual({ seen: [] });
 });
 
 function detail(planId: string, token = ctx.traineeToken) {
