@@ -31,9 +31,13 @@ export interface MeRouterDeps {
   fetch?: typeof fetch;
 }
 
+// Each app release numbers its own update notes, so a new release needs no change here (spec 106).
+const IntroKeySchema = z.union([
+  z.enum(['student_week_dates', 'student_history_picker', 'student_date_calendar']),
+  z.string().regex(/^student_update_[1-9]\d{0,3}$/),
+]);
 const TimezoneBodySchema = z.object({ timezone: z.unknown() }).strict();
-const IntroKey = z.enum(['student_week_dates', 'student_history_picker', 'student_date_calendar']);
-const CoachIntroKey = IntroKey.or(z.string().regex(/^coach_web_[a-z0-9_]{1,40}$/));
+const CoachIntroKeySchema = IntroKeySchema.or(z.string().regex(/^coach_web_[a-z0-9_]{1,40}$/));
 const COACH_WEB_PREFIX = 'coach_web_';
 const COACH_WEB_INTRO_LIMIT = 200;
 
@@ -79,7 +83,7 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         return;
       }
       const params = z
-        .object({ key: req.user.role === 'coach' ? CoachIntroKey : IntroKey })
+        .object({ key: req.user.role === 'coach' ? CoachIntroKeySchema : IntroKeySchema })
         .safeParse(req.params);
       if (!params.success) {
         res.status(400).json(validationEnvelope(params.error));
