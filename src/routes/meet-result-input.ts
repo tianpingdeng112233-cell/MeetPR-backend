@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { GENDERS, LIFT_FAMILIES } from '../db/types';
+import { GENDERS, LIFT_FAMILIES, MEET_EVENTS } from '../db/types';
 import { isIsoCalendarDate } from '../utils/date';
 
 const decimal = z
@@ -11,6 +11,7 @@ const decimal = z
 const liftWeight = decimal.pipe(z.number().positive().max(600).multipleOf(0.5)).nullable();
 
 const common = z.object({
+  event: z.enum(MEET_EVENTS).optional(),
   name: z.string().trim().min(1),
   meet_date: z.string().refine(isIsoCalendarDate),
   federation: z.enum(['CPA', 'IPF', 'IPL', 'WP']),
@@ -38,14 +39,15 @@ export const meetResultInput = z
     common.extend({
       entry_mode: z.literal('best'),
       lights_recorded: z.boolean().optional(),
-      best: z.object({ squat: liftWeight, bench: liftWeight, deadlift: liftWeight }),
+      // Required lifts depend on the saved event for legacy PUT requests.
+      best: z.object({ squat: liftWeight, bench: liftWeight, deadlift: liftWeight }).partial(),
       attempts: z.array(z.never()).max(0).optional(),
     }),
     common.extend({
       entry_mode: z.literal('attempts'),
       lights_recorded: z.boolean().default(true),
       best: z.null().optional(),
-      attempts: z.array(attempt).length(9),
+      attempts: z.array(attempt).refine((slots) => slots.length === 3 || slots.length === 9),
     }),
   ])
   .superRefine((body, ctx) => {
@@ -60,22 +62,6 @@ export const meetResultInput = z
           message: 'Duplicate attempt',
         });
       slots.add(slot);
-      const unused = body.lights_recorded ? 'good' : 'lights';
-      if (a[unused] != null) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['attempts', index, unused],
-          message: 'Conflicting verdict mode',
-        });
-      }
-      if (a.weight_kg === null) return;
-      const field = body.lights_recorded ? 'lights' : 'good';
-      if (a[field] == null)
-        ctx.addIssue({
-          code: 'custom',
-          path: ['attempts', index, field],
-          message: 'Attempt needs a verdict',
-        });
     });
   });
 

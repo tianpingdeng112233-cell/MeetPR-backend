@@ -10,6 +10,7 @@ import {
   GENDERS,
   GYM_TIERS,
   INJURY_AREAS,
+  MEET_EVENTS,
   MUSCLE_GROUPS,
   SQUAT_STANCES,
   TRAINING_DAYS,
@@ -131,6 +132,7 @@ const OnboardingBodySchema = z
       .nullable()
       .optional(),
     is_competing: z.boolean().optional(),
+    competition_event: z.enum(MEET_EVENTS).optional(),
     competition_date: DateSchema.nullable().optional(),
     target_weight_class: z.string().trim().min(1).max(100).nullable().optional(),
     note_to_coach: z.string().trim().min(1).max(2000).nullable().optional(),

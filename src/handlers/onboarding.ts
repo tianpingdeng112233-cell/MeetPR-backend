@@ -36,6 +36,7 @@ export const ONBOARDING_FIELDS = [
   'injury_notes',
   'injury_areas',
   'is_competing',
+  'competition_event',
   'competition_date',
   'target_weight_class',
   'note_to_coach',
@@ -105,6 +106,7 @@ export interface OnboardingProfileResponse {
   injury_notes: string | null;
   injury_areas: OnboardingRow['injury_areas'];
   is_competing: boolean | null;
+  competition_event: OnboardingRow['competition_event'];
   competition_date: string | null;
   target_weight_class: string | null;
   note_to_coach: string | null;
@@ -143,6 +145,7 @@ function toOnboardingProfile(
     injury_notes: row.injury_notes,
     injury_areas: row.injury_areas,
     is_competing: row.is_competing,
+    competition_event: row.competition_event,
     competition_date: dateOnly(row.competition_date),
     target_weight_class: row.target_weight_class,
     note_to_coach: row.note_to_coach,
@@ -231,15 +234,17 @@ export async function upsertOnboardingProfile(
       }
     }
 
+    const fields: OnboardingPatch =
+      patch.is_competing === false ? { ...patch, competition_event: 'three_lift' } : patch;
     const insertValues: Insertable<StudentOnboardingProfilesTable> = {
       user_id: userId,
-      ...patch,
+      ...fields,
     };
     const row = await trx
       .insertInto('student_onboarding_profiles')
       .values(insertValues)
       .onConflict((oc) =>
-        oc.column('user_id').doUpdateSet({ ...patch, updated_at: sql<Date>`now()` }),
+        oc.column('user_id').doUpdateSet({ ...fields, updated_at: sql<Date>`now()` }),
       )
       .returningAll()
       .executeTakeFirstOrThrow();
