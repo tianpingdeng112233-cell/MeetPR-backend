@@ -24,6 +24,7 @@ CREATE TABLE plans(id uuid primary key,trainee_id uuid,status text);
 CREATE TABLE plan_days(id uuid primary key,plan_id uuid);
 CREATE TABLE plan_exercises(plan_day_id uuid,exercise_id uuid);
 CREATE TABLE set_logs(student_id uuid,exercise_id uuid,completed boolean,failed boolean default false,assumed boolean default false,filled_by text,is_warmup boolean default false);
+CREATE TABLE plan_import_items(coach_id uuid,trainee_id uuid,plan_id uuid,content jsonb);
 CREATE TABLE student_events(id uuid);
 CREATE TABLE training_sessions(id uuid);
 CREATE TABLE student_signals(id uuid);
