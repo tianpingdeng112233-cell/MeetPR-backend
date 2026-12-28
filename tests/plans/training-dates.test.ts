@@ -142,6 +142,50 @@ it('moves W2D3 and W3D1 together from Tuesday and Wednesday and returns the whol
   ]);
 });
 
+async function planWithLateCompletion() {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-27T08:00:00Z') });
+  const { planId, dayId } = await createPublishedPlan(ctx);
+  await ctx.db
+    .updateTable('plans')
+    .set({ start_date: '2026-12-09', end_date: '2027-01-05' })
+    .where('id', '=', planId)
+    .execute();
+  await ctx.db.updateTable('plan_days').set({ day_of_week: 5 }).where('id', '=', dayId).execute();
+  expect((await put(planId, [move(dayId, '2026-12-13', '2026-12-27')])).status).toBe(200);
+  const completed = await request(ctx.app)
+    .post(`/plans/days/${dayId}/complete`)
+    .set(auth(ctx.traineeToken));
+  expect(completed.status).toBe(200);
+  // Add W2 at its original date once W1 is complete so the two unfinished days never cross.
+  const next = await addDay(planId, 2, 1);
+  return { planId, dayId, next };
+}
+
+it('lets W2 move to a free date before the delayed W1 completion', async () => {
+  const { planId, dayId, next } = await planWithLateCompletion();
+  const view = await detail(planId);
+  expect(view.status).toBe(200);
+  expect.soft(view.body.date_window).toEqual({ from: '2026-12-09', to: null });
+
+  const saved = await put(planId, [move(next, '2026-12-16', '2026-12-17')]);
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  expect(saved.body.days).toEqual([
+    { day_id: dayId, date: '2026-12-27', coach_date: '2026-12-13' },
+    { day_id: next, date: '2026-12-17', coach_date: '2026-12-16' },
+  ]);
+});
+
+it('still rejects the completed date, dates before start and moves past unfinished days', async () => {
+  const { planId, next } = await planWithLateCompletion();
+  await addDay(planId, 4, 1); // 2026-12-30
+  for (const target of ['2026-12-27', '2026-12-08', '2026-12-31']) {
+    expect(await put(planId, [move(next, '2026-12-16', target)]), target).toMatchObject({
+      status: 409,
+      body: { error: 'DATE_NOT_ALLOWED' },
+    });
+  }
+});
+
 it('enforces both window edges on changed dates without the legacy overlap checks', async () => {
   const { planId, dayId } = await createPublishedPlan(ctx);
   await complete(dayId);
@@ -155,7 +199,7 @@ it('enforces both window edges on changed dates without the legacy overlap check
     .set({ day_of_week: 2 })
     .where('id', '=', next.dayId)
     .execute();
-  const window = { from: '2026-05-02', to: '2026-05-07' };
+  const window = { from: '2026-05-01', to: '2026-05-07' };
   expect((await detail(planId)).body.date_window).toEqual(window);
   for (const target of ['2026-04-30', '2026-05-08', '2026-06-01']) {
     expect(await put(planId, [move(last, '2026-05-04', target)])).toMatchObject({
@@ -171,12 +215,16 @@ it('enforces both window edges on changed dates without the legacy overlap check
   expect(earlier.body.date_window).toEqual(window);
 });
 
-it.each(['collision', 'inversion'])('allows a move away from a pre-existing %s', async (issue) => {
+it.each([
+  ['collision', '2026-05-04'],
+  ['inversion', '2026-05-05'],
+  ['out-of-window date', '2026-04-30'],
+])('allows a move away from a pre-existing %s', async (_, earlierDate) => {
   const { planId, dayId } = await createPublishedPlan(ctx);
   const earlier = await addDay(planId, 1, 2);
   await addDay(planId, 1, 4);
   const last = await addDay(planId, 2, 1);
-  // Simulate old rows. The untouched second day also falls before the new lower bound.
+  // Simulate old rows that the student is not changing.
   await ctx.db
     .insertInto('plan_day_shifts')
     .values([
@@ -190,14 +238,14 @@ it.each(['collision', 'inversion'])('allows a move away from a pre-existing %s',
         plan_day_id: earlier,
         student_id: ids.trainee,
         batch_id: ids.coach,
-        shifted_to_date: issue === 'collision' ? '2026-05-04' : '2026-05-05',
+        shifted_to_date: earlierDate,
       },
     ])
     .execute();
   await complete(dayId);
   const saved = await put(planId, [move(last, '2026-05-08', '2026-05-25')]);
   expect(saved.status, JSON.stringify(saved.body)).toBe(200);
-  expect(saved.body.date_window).toEqual({ from: '2026-05-07', to: null });
+  expect(saved.body.date_window).toEqual({ from: '2026-05-01', to: null });
 });
 
 it('checks both neighbours across weeks, including across a completed day', async () => {
@@ -431,14 +479,14 @@ it('settles a missed W1 training day on its effective date in W2 only', async ()
   });
 });
 
-it('cannot move a day added after the last representable date was completed', async () => {
+it('allows moving back to the plan start even after completing the last representable date', async () => {
   const { planId, dayId } = await createPublishedPlan(ctx);
   expect((await put(planId, [move(dayId, '2026-05-01', '9999-12-31')])).status).toBe(200);
   await complete(dayId);
   const later = await addDay(planId, 2, 1);
-  const attempted = await put(planId, [move(later, '2026-05-08', '2026-05-09')]);
-  expect(attempted).toMatchObject({ status: 409, body: { error: 'DATE_NOT_ALLOWED' } });
-  expect((await detail(planId)).body).not.toHaveProperty('date_window');
+  const saved = await put(planId, [move(later, '2026-05-08', '2026-05-01')]);
+  expect(saved.status).toBe(200);
+  expect((await detail(planId)).body.date_window).toEqual({ from: '2026-05-01', to: null });
 });
 
 describe('coach overlap after a student move', () => {
