@@ -636,6 +636,7 @@ export async function makeContext(
     mem.public.none(fs.readFileSync('db/migrations/0113-plan-exercise-tempo.sql', 'utf8'));
   if (!extras.beforeWarmupMigration)
     mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {
