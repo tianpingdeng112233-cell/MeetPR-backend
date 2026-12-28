@@ -1517,7 +1517,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       }
 
       const content = JSON.stringify(normalizePlanSnapshot(body.data.content));
-      if (Buffer.byteLength(content, 'utf8') > 1024 * 1024) {
+      if (Buffer.byteLength(content, 'utf8') > 4 * 1024 * 1024) {
         res.status(413).json({ error: 'PAYLOAD_TOO_LARGE' });
         return;
       }

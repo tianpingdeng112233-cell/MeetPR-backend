@@ -11,7 +11,7 @@ import { createApp } from '../../src/app';
 import type { Config } from '../../src/config';
 import { createDb } from '../../src/db/kysely';
 import type { Database, PlanStatus, UserRole } from '../../src/db/types';
-import { request } from '../helpers/inMemoryRequest';
+import { supertestApp as request } from '../helpers/supertest';
 
 const config: Config = {
   NODE_ENV: 'test',
@@ -232,6 +232,14 @@ async function putRevision(
     .send(body);
 }
 
+const MiB = 1024 * 1024;
+
+function snapshotOfSize(bytes: number) {
+  const content = { review: ['待核对'], notes: '' };
+  content.notes = 'x'.repeat(bytes - Buffer.byteLength(JSON.stringify(content)));
+  return content;
+}
+
 describe('plan pending revision', () => {
   it('upserts last-writer-wins and GET returns opaque content unchanged', async () => {
     const ctx = await makeContext();
@@ -332,27 +340,81 @@ describe('plan pending revision', () => {
     }
   });
 
-  it('accepts exactly 1 MiB and rejects larger serialized content', async () => {
+  it.each([MiB + 1, 4 * MiB])(
+    'saves and reads back a %i-byte snapshot with review flags',
+    async (bytes) => {
+      const ctx = await makeContext();
+      const planId = await createPlan(ctx);
+      const content = snapshotOfSize(bytes);
+      const put = await putRevision(ctx, planId, { version: 1, content_hash: 'boundary', content });
+      expect(put.status, put.text).toBe(200);
+      const fetched = await request(ctx.app)
+        .get(`/plans/${planId}/pending-revision`)
+        .set(auth(ctx.coachToken));
+      expect(fetched.status).toBe(200);
+      expect(fetched.body.content).toEqual(content);
+    },
+  );
+
+  it('rejects serialized content one UTF-8 byte over 4 MiB', async () => {
     const ctx = await makeContext();
     const planId = await createPlan(ctx);
-    const emptyContentSize = Buffer.byteLength(JSON.stringify({ value: '' }), 'utf8');
-    const boundary = await putRevision(ctx, planId, {
+    const response = await putRevision(ctx, planId, {
       version: 1,
-      content_hash: 'boundary',
-      content: { value: 'x'.repeat(1024 * 1024 - emptyContentSize) },
+      content_hash: 'oversized',
+      content: snapshotOfSize(4 * MiB + 1),
     });
-    expect(boundary.status).toBe(200);
+    expect(response.status).toBe(413);
+    expect(response.body).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+  });
 
-    for (const contentLength of [1024 * 1024, 2 * 1024 * 1024]) {
-      const response = await putRevision(ctx, planId, {
-        version: 1,
-        content_hash: 'hash',
-        content: { value: 'x'.repeat(contentLength) },
-      });
+  it('allows a 5 MiB PUT envelope and rejects one extra byte', async () => {
+    const ctx = await makeContext();
+    const planId = await createPlan(ctx);
+    // Pad the wire payload without increasing the serialized content size.
+    const body = JSON.stringify({ version: 1, content_hash: 'hash', content: {} }).padEnd(5 * MiB);
+    const put = (json: string) =>
+      request(ctx.app)
+        .put(`/plans/${planId}/pending-revision`)
+        .set(auth(ctx.coachToken))
+        .set('Content-Type', 'application/json')
+        .send(json);
+    expect((await put(body)).status).toBe(200);
+    const oversized = await put(body + ' ');
+    expect(oversized.status).toBe(413);
+    expect(oversized.body).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+  });
 
-      expect(response.status).toBe(413);
-      expect(response.body).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
-    }
+  it('keeps the 2 MiB parser limit for DELETE on the same path', async () => {
+    const ctx = await makeContext();
+    const planId = await createPlan(ctx);
+    const response = await request(ctx.app)
+      .delete(`/plans/${planId}/pending-revision`)
+      .set(auth(ctx.coachToken))
+      .send(snapshotOfSize(2 * MiB + 1));
+    expect(response.status).toBe(413);
+    expect(response.body).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+  });
+
+  it('keeps the default 1 MiB JSON limit for POST /plans', async () => {
+    const ctx = await makeContext();
+    const body = JSON.stringify({
+      trainee_id: STUDENT,
+      name: 'draft',
+      start_date: '2026-08-24',
+      plan_weeks: 1,
+      source: 'coach',
+    }).padEnd(MiB);
+    const post = (json: string) =>
+      request(ctx.app)
+        .post('/plans')
+        .set(auth(ctx.coachToken))
+        .set('Content-Type', 'application/json')
+        .send(json);
+    expect((await post(body)).status).toBe(201);
+    const oversized = await post(body + ' ');
+    expect(oversized.status).toBe(413);
+    expect(oversized.body.error).toBe('payload_too_large');
   });
 
   it('DELETE is idempotent and plan deletion cascades its revision', async () => {

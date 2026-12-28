@@ -99,13 +99,11 @@ export function createApp(deps: AppDeps): Express {
   // them from the pre-compression body, which is what lets the iOS catalogue
   // cache revalidate with If-None-Match.
   requestMiddleware.use(compression());
-  // Pending-revision content is capped at 1 MiB after serializing `content` alone.
-  // Allow room for the envelope so the route can apply that exact cap.
-  requestMiddleware.use(
-    '/plans/:id/pending-revision',
-    express.json({ limit: '2mb' }),
-    pendingRevisionJsonError,
-  );
+  // PUT caps serialized `content` at 4 MiB. Allow 5 MiB for the full JSON envelope.
+  const revisionPath = '/plans/:id/pending-revision';
+  requestMiddleware.put(revisionPath, express.json({ limit: '5mb' }), pendingRevisionJsonError);
+  // Keep the original limit for other methods. Express skips already parsed bodies.
+  requestMiddleware.use(revisionPath, express.json({ limit: '2mb' }), pendingRevisionJsonError);
   requestMiddleware.use('/coach/plan-imports', ...planImportJson());
   // Payment notifications need the exact signed body. VIP form parse errors
   // must be handled locally so the shared logger never receives a raw body.
