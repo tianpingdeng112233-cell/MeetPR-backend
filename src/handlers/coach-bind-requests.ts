@@ -14,6 +14,7 @@ import type {
   Gender,
   GymTier,
   InjuryArea,
+  MeetEvent,
   MuscleGroup,
   SquatStance,
   TrainingDay,
@@ -42,6 +43,7 @@ export interface CoachBindRequestOnboardingSummary {
   muscle_groups_to_strengthen: MuscleGroup[] | null;
   gym_tier: GymTier | null;
   is_competing: boolean | null;
+  competition_event: MeetEvent;
   competition_date: string | null;
   target_weight_class: string | null;
   note_to_coach: string | null;
@@ -116,6 +118,7 @@ export async function fetchCoachBindRequestQueue(
       'op.muscle_groups_to_strengthen as muscle_groups_to_strengthen',
       'op.gym_tier as gym_tier',
       'op.is_competing as is_competing',
+      'op.competition_event as competition_event',
       'op.competition_date as competition_date',
       'op.target_weight_class as target_weight_class',
       'op.note_to_coach as note_to_coach',
@@ -185,6 +188,7 @@ export async function fetchCoachBindRequestQueue(
       muscle_groups_to_strengthen: row.muscle_groups_to_strengthen,
       gym_tier: row.gym_tier,
       is_competing: row.is_competing,
+      competition_event: row.competition_event ?? 'three_lift',
       competition_date: dateOnly(row.competition_date),
       target_weight_class: row.target_weight_class,
       note_to_coach: row.note_to_coach,

@@ -11,6 +11,25 @@ it.each([
   expect(glPoints(total, bodyweight, gender, equipment)).toBe(expected);
 });
 
+it.each([
+  ['male', 'raw', 83, 150, '75.34'],
+  ['female', 'raw', 75.4, 105, '80.87'],
+  ['male', 'equipped', 105, 250, '77.63'],
+  ['female', 'equipped', 63, 130, '78.45'],
+] as const)(
+  'scores bench only for %s %s at %s kg',
+  (gender, equipment, bodyweight, kg, expected) => {
+    expect(glPoints(kg, bodyweight, gender, equipment, 'bench')).toBe(expected);
+  },
+);
+
+it('omits GL for deadlift, a missed bench or an unscored bench gender', () => {
+  expect(glPoints(220, 83, 'male', 'raw', 'deadlift')).toBeNull();
+  expect(glPoints(null, 83, 'male', 'raw', 'bench')).toBeNull();
+  expect(glPoints(150, 83, 'other', 'raw', 'bench')).toBeNull();
+  expect(glPoints(150, 83, null, 'raw', 'bench')).toBeNull();
+});
+
 it('omits GL for a missing total or an unscored gender', () => {
   expect(glPoints(null, 75.4, 'female', 'raw')).toBeNull();
   expect(glPoints(512.5, 75.4, 'other', 'raw')).toBeNull();
