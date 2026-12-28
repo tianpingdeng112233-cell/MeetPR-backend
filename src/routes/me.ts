@@ -60,7 +60,9 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
         return;
       }
-      const params = z.object({ key: z.literal('student_week_dates') }).safeParse(req.params);
+      const params = z
+        .object({ key: z.enum(['student_week_dates', 'student_history_picker']) })
+        .safeParse(req.params);
       if (!params.success) {
         res.status(400).json(validationEnvelope(params.error));
         return;
