@@ -604,6 +604,15 @@ async function planShiftSummaries(
   };
 }
 
+async function prescribedSets(db: DbExecutor, exerciseIds: string[]) {
+  if (!exerciseIds.length) return [];
+  return db
+    .selectFrom('plan_sets')
+    .select('plan_exercise_id')
+    .where('plan_exercise_id', 'in', exerciseIds)
+    .execute();
+}
+
 async function publishCounts(db: DbExecutor, planId: string): Promise<PublishCounts> {
   const days = await db
     .selectFrom('plan_days')
@@ -623,15 +632,7 @@ async function publishCounts(db: DbExecutor, planId: string): Promise<PublishCou
           .execute();
   const exerciseIds = exercises.map((exercise) => exercise.id);
 
-  const sets =
-    exerciseIds.length === 0
-      ? []
-      : await db
-          .selectFrom('plan_sets')
-          .select(['id', 'plan_exercise_id'])
-          .where('plan_exercise_id', 'in', exerciseIds)
-          .execute();
-
+  const sets = await prescribedSets(db, exerciseIds);
   const daysWithExercises = new Set(exercises.map((exercise) => exercise.plan_day_id));
   const exercisesWithSets = new Set(sets.map((set) => set.plan_exercise_id));
 
@@ -820,10 +821,6 @@ export async function writeBatchDays(
   return { exercisesCreated, setsCreated };
 }
 
-async function planDayHasLogs(db: DbExecutor, dayId: string): Promise<boolean> {
-  return (await loggedExerciseIdsForDay(db, dayId)).length > 0;
-}
-
 async function planExercisesWithLogs(
   db: DbExecutor,
   exerciseIds: string[],
@@ -836,6 +833,29 @@ async function planExercisesWithLogs(
     .select('plan_exercise_id')
     .$if(!includeWarmups, (query) => query.where('is_warmup', '=', false))
     .where('plan_exercise_id', 'in', exerciseIds)
+    .where((eb) =>
+      eb.or([
+        eb('completed', '=', true),
+        eb('failed', '=', true),
+        eb('filled_by', 'is not', null),
+        eb('coach_rpe', 'is not', null),
+        // 0088 requires a plan link even for a cancelled warm-up.
+        eb('is_warmup', '=', true),
+        eb(
+          'id',
+          'in',
+          eb.selectFrom('attachments').select('set_log_id').where('set_log_id', 'is not', null),
+        ),
+        eb(
+          sql<string>`set_logs.id::text`,
+          'in',
+          eb
+            .selectFrom('messages')
+            .select(sql<string>`lower(set_ref ->> 'set_log_id')`.as('log_id'))
+            .where('set_ref', 'is not', null),
+        ),
+      ]),
+    )
     .groupBy('plan_exercise_id')
     .orderBy('plan_exercise_id', 'asc')
     .execute();
@@ -845,23 +865,41 @@ async function planExercisesWithLogs(
   );
 }
 
-async function planExerciseHasLogs(db: DbExecutor, exerciseId: string): Promise<boolean> {
-  return (await planExercisesWithLogs(db, [exerciseId])).has(exerciseId);
+// The caller holds the parent exercises FOR UPDATE (blocks new FK links).
+// A re-tick can update an existing log without taking that FK lock. Lock all
+// linked rows first, then use a fresh statement snapshot for the history check.
+async function lockAndReadExerciseHistory(trx: Transaction<Database>, exerciseIds: string[]) {
+  if (!exerciseIds.length) return new Set<string>();
+  const logs = await trx
+    .selectFrom('set_logs')
+    .select('id')
+    .where('plan_exercise_id', 'in', exerciseIds)
+    .orderBy('id', 'asc')
+    .forUpdate()
+    .execute();
+  return logs.length ? planExercisesWithLogs(trx, exerciseIds) : new Set<string>();
 }
 
-async function loggedExerciseIdsForDay(db: DbExecutor, dayId: string): Promise<string[]> {
-  const exercises = await db
-    .selectFrom('plan_exercises')
-    .select('id')
-    .where('plan_day_id', '=', dayId)
-    .orderBy('id', 'asc')
+async function planExerciseHasLogs(trx: Transaction<Database>, exerciseId: string) {
+  return (await lockAndReadExerciseHistory(trx, [exerciseId])).size > 0;
+}
+
+// Only after lockAndReadExerciseHistory found no history for these exercises.
+// Every linked row is then a locked cancellation. Keep the original log intact.
+async function detachCancelledLogs(trx: Transaction<Database>, exerciseIds: string[]) {
+  if (!exerciseIds.length) return;
+  await trx
+    .updateTable('set_logs')
+    .set({ plan_exercise_id: null })
+    .where('plan_exercise_id', 'in', exerciseIds)
     .execute();
-  return [
-    ...(await planExercisesWithLogs(
-      db,
-      exercises.map((exercise) => exercise.id),
-    )),
-  ];
+}
+
+// Shift context has already locked these days.
+async function planDaysHaveLogs(trx: Transaction<Database>, dayIds: string[]) {
+  const exercises = await lockExercisesForDays(trx, dayIds);
+  const ids = exercises.map((row) => row.id);
+  return (await lockAndReadExerciseHistory(trx, ids)).size > 0;
 }
 
 interface ShiftedDayResponse {
@@ -926,7 +964,7 @@ async function createWholePlanShift(
   if (!todayDay) {
     return { type: 'error', error: 'SHIFT_ONLY_TODAY' };
   }
-  if (await planDayHasLogs(db, todayDay.day.id)) {
+  if (await planDaysHaveLogs(db, [todayDay.day.id])) {
     return { type: 'error', error: 'ALREADY_STARTED' };
   }
 
@@ -1028,16 +1066,14 @@ async function undoLatestWholePlanShift(
   }
 
   const daysById = new Map(context.days.map((day) => [day.id, day]));
-  for (const row of batchRows) {
+  const restoredToday = batchRows.flatMap((row) => {
     const day = daysById.get(row.plan_day_id);
-    if (
-      day &&
-      effectiveDateBeforeBatch(context.plan, day, context.shifts, row.batch_id) === today &&
-      (await planDayHasLogs(db, day.id))
-    ) {
-      return { type: 'error', error: 'ALREADY_STARTED' };
-    }
-  }
+    return day &&
+      effectiveDateBeforeBatch(context.plan, day, context.shifts, row.batch_id) === today
+      ? [day.id]
+      : [];
+  });
+  if (await planDaysHaveLogs(db, restoredToday)) return { type: 'error', error: 'ALREADY_STARTED' };
 
   assertPlanDates(
     calendar,
@@ -1363,23 +1399,8 @@ export async function createImportedHistory(
   return { created, existing: values.length - created };
 }
 
-async function planHistoryLocked(
-  db: DbExecutor,
-  planId: string,
-  lockedExerciseIds?: string[],
-): Promise<boolean> {
-  const exerciseIds =
-    lockedExerciseIds ??
-    (
-      await db
-        .selectFrom('plan_exercises as pe')
-        .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
-        .select('pe.id')
-        .where('pd.plan_id', '=', planId)
-        .orderBy('pe.id', 'asc')
-        .execute()
-    ).map((exercise) => exercise.id);
-  return (await planExercisesWithLogs(db, exerciseIds)).size > 0;
+async function planHistoryLocked(trx: Transaction<Database>, lockedExerciseIds: string[]) {
+  return (await lockAndReadExerciseHistory(trx, lockedExerciseIds)).size > 0;
 }
 
 // All writers supplying keys hold the plan lock. Check the resulting tree,
@@ -1415,13 +1436,34 @@ async function touchPlanForTempo(trx: Transaction<Database>, planId: string) {
     .execute();
 }
 
-async function lockPlanExercise(db: Transaction<Database>, exerciseId: string) {
+async function lockPlanExercise(db: Transaction<Database>, planId: string, exerciseId: string) {
+  // Completion fills can update several logs in slot order, not log id order.
+  // Serialize with them on the same plan before taking any descendant lock.
+  const plan = await db
+    .selectFrom('plans')
+    .select('id')
+    .where('id', '=', planId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!plan) return undefined;
+
   return db
     .selectFrom('plan_exercises')
     .select(['exercise_id', 'row_key', 'tempo'])
     .where('id', '=', exerciseId)
     .forUpdate()
     .executeTakeFirst();
+}
+
+async function lockExercisesForDays(db: Transaction<Database>, dayIds: string[]) {
+  if (!dayIds.length) return [];
+  return db
+    .selectFrom('plan_exercises')
+    .select(['id', 'plan_day_id'])
+    .where('plan_day_id', 'in', dayIds)
+    .orderBy('id', 'asc')
+    .forUpdate()
+    .execute();
 }
 
 async function lockPlanDayTree(
@@ -1436,37 +1478,25 @@ async function lockPlanDayTree(
     .executeTakeFirst();
   if (!day) return null;
 
-  const exercises = await db
-    .selectFrom('plan_exercises')
-    .select('id')
-    .where('plan_day_id', '=', dayId)
-    .orderBy('id', 'asc')
-    .forUpdate()
-    .execute();
+  const exercises = await lockExercisesForDays(db, [dayId]);
   return { day, exerciseIds: exercises.map((exercise) => exercise.id) };
 }
 
 /** Caller must already hold the plan lock; lock descendants before checking history or writing logs. */
-async function lockPlanDescendants(db: Transaction<Database>, planId: string): Promise<string[]> {
+async function lockPlanDescendants(db: Transaction<Database>, planId: string, dayIds?: string[]) {
+  if (dayIds?.length === 0) return [];
   const days = await db
     .selectFrom('plan_days')
     .select('id')
     .where('plan_id', '=', planId)
+    .$if(dayIds !== undefined, (q) => q.where('id', 'in', dayIds ?? []))
     .orderBy('id', 'asc')
     .forUpdate()
     .execute();
-  const dayIds = days.map((day) => day.id);
-  const exercises =
-    dayIds.length === 0
-      ? []
-      : await db
-          .selectFrom('plan_exercises')
-          .select('id')
-          .where('plan_day_id', 'in', dayIds)
-          .orderBy('id', 'asc')
-          .forUpdate()
-          .execute();
-  return exercises.map((exercise) => exercise.id);
+  return lockExercisesForDays(
+    db,
+    days.map((day) => day.id),
+  );
 }
 
 // Lock the student before the plan, as publish does. Re-read status under lock.
@@ -1490,10 +1520,10 @@ export async function deleteOwnedPlan(
   if (plan.status !== 'draft' && !plan.imported_history)
     return { type: 'tree-immutable', status: plan.status } as const;
   await checkLockedRevision(trx, req, planId, 'delete');
-  const exerciseIds = await lockPlanDescendants(trx, planId);
+  const exerciseIds = (await lockPlanDescendants(trx, planId)).map((row) => row.id);
   const days = trx.selectFrom('plan_days').select('id').where('plan_id', '=', planId);
   if (
-    (await planHistoryLocked(trx, planId, exerciseIds)) ||
+    (await planHistoryLocked(trx, exerciseIds)) ||
     (await trx
       .selectFrom('set_logs')
       .select('id')
@@ -1508,6 +1538,7 @@ export async function deleteOwnedPlan(
     return { type: 'history-immutable' } as const;
   }
   await assertEditableReferences(trx, req, planId, exerciseIds);
+  await detachCancelledLogs(trx, exerciseIds);
   await trx.deleteFrom('plans').where('id', '=', planId).execute();
   return { type: 'deleted' } as const;
 }
@@ -1914,7 +1945,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const existing = calendar.plan;
         const changes = withPlanEndDate(existing, body.data);
         const lockedExerciseIds = hasCalendarMetadataMutation
-          ? await lockPlanDescendants(trx, existing.id)
+          ? (await lockPlanDescendants(trx, existing.id)).map((row) => row.id)
           : null;
 
         if (changes.status && !isAllowedPlanStatusTransition(existing.status, changes.status)) {
@@ -1925,7 +1956,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           hasCalendarMetadataMutation &&
           lockedExerciseIds &&
           (changes.source_template_id !== undefined || !isPurePlanExtension(existing, changes)) &&
-          (await planHistoryLocked(trx, existing.id, lockedExerciseIds))
+          (await planHistoryLocked(trx, lockedExerciseIds))
         ) {
           return { type: 'history-immutable' } as const;
         }
@@ -2421,15 +2452,21 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const planPatch =
           body.data.plan_patch && withPlanEndDate(currentPlan, body.data.plan_patch);
 
-        if (hasCalendarMetadataMutation || includesRestDays || allowEmptyDays) {
-          const lockedExerciseIds = await lockPlanDescendants(trx, currentPlan.id);
-          if (
-            hasCalendarMetadataMutation &&
-            !isPurePlanExtension(currentPlan, planPatch ?? {}) &&
-            (await planHistoryLocked(trx, plan.id, lockedExerciseIds))
-          ) {
-            return { type: 'plan-history-immutable' } as const;
-          }
+        const wholeTree =
+          hasCalendarMetadataMutation || includesRestDays || allowEmptyDays
+            ? await lockPlanDescendants(trx, currentPlan.id)
+            : null;
+        const checkWholePlan =
+          hasCalendarMetadataMutation && !isPurePlanExtension(currentPlan, planPatch ?? {});
+        if (
+          checkWholePlan &&
+          wholeTree &&
+          (await planHistoryLocked(
+            trx,
+            wholeTree.map((row) => row.id),
+          ))
+        ) {
+          return { type: 'plan-history-immutable' } as const;
         }
 
         const expectedVersion = body.data.expected_updated_at;
@@ -2482,33 +2519,49 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           return { type: 'invalid-day-types' } as const;
         }
         const placeholderSwitches = new Set<string>();
-        if ((includesRestDays || allowEmptyDays) && currentPlan.status === 'published') {
-          // Validate the proposed tree before any write, so refusal cannot commit a partial switch.
-          const tree = await getPlanWithChildren(trx, currentPlan, true);
-          const proposed = [
-            ...tree.days
-              .filter((day) => !body.data.delete_day_ids.includes(day.id))
-              .map((day) => ({
-                ...day,
-                is_rest: changes.find((change) => change.day_id === day.id)?.is_rest ?? day.is_rest,
-              })),
-            ...body.data.upsert_days,
-          ];
-          const active = proposed.filter((day) => !day.is_rest);
+        if (
+          wholeTree &&
+          (includesRestDays || allowEmptyDays) &&
+          currentPlan.status === 'published'
+        ) {
+          // Validation only needs presence of exercises and sets. Reuse the locked
+          // tree instead of serializing every day and reading its history twice.
+          const sets = await prescribedSets(
+            trx,
+            wholeTree.map((row) => row.id),
+          );
+          const withSets = new Set(sets.map((row) => row.plan_exercise_id));
+          const populated = new Set(wholeTree.map((row) => row.plan_day_id));
+          const missingSets = new Set(
+            wholeTree.filter((row) => !withSets.has(row.id)).map((row) => row.plan_day_id),
+          );
+          const retained = calendar.days
+            .filter((day) => !body.data.delete_day_ids.includes(day.id))
+            .sort((a, b) => a.week_number - b.week_number || a.day_of_week - b.day_of_week)
+            .map((day) => ({
+              ...day,
+              is_rest: changes.find((change) => change.day_id === day.id)?.is_rest ?? day.is_rest,
+              hasExercises: populated.has(day.id),
+              missingSets: missingSets.has(day.id),
+            }));
+          const incoming = body.data.upsert_days.map((day) => ({
+            ...day,
+            is_placeholder: false,
+            hasExercises: day.exercises.length > 0,
+            missingSets: day.exercises.some((exercise) => !exercise.sets.length),
+          }));
+          const active = [...retained, ...incoming].filter((day) => !day.is_rest);
           const incomplete = active.filter(
             (day) =>
-              day.exercises.some((exercise) => !exercise.sets.length) ||
-              (!allowEmptyDays &&
-                !day.exercises.length &&
-                !('is_placeholder' in day && day.is_placeholder)),
+              day.missingSets || (!allowEmptyDays && !day.hasExercises && !day.is_placeholder),
           );
           if (allowEmptyDays) {
             for (const change of changes) {
-              const day = tree.days.find((candidate) => candidate.id === change.day_id);
+              const day = calendar.days.find((candidate) => candidate.id === change.day_id);
               if (
                 !change.is_rest &&
                 day &&
-                !day.exercises.length &&
+                !populated.has(day.id) &&
                 (day.is_rest || day.is_placeholder)
               )
                 placeholderSwitches.add(day.id);
@@ -2516,7 +2569,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           }
           if (
             incomplete.length ||
-            (allowEmptyDays && hasTreeMutation && !active.some((day) => day.exercises.length))
+            (allowEmptyDays && hasTreeMutation && !active.some((day) => day.hasExercises))
           )
             return {
               type: 'incomplete-days',
@@ -2527,83 +2580,68 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             } as const;
         }
 
-        for (const change of body.data.day_types ?? []) {
-          const day = await trx
-            .selectFrom('plan_days')
-            .selectAll()
-            .where('id', '=', change.day_id)
-            .where('plan_id', '=', plan.id)
-            .executeTakeFirst();
+        // Lock all affected parents before any log, and check the batch in one aggregation.
+        const switching: string[] = [];
+        for (const change of changes) {
+          const day = calendar.days.find((row) => uuidEquals(row.id, change.day_id));
           if (!day) return { type: 'not-found' } as const;
-          if (day.is_rest === change.is_rest) continue;
-          const locked = await lockPlanDayTree(trx, day.id);
-          const completed = await trx
-            .selectFrom('plan_day_completions')
-            .select('id')
-            .where('plan_day_id', '=', day.id)
-            .executeTakeFirst();
-          const addedLogs = await trx
-            .selectFrom('set_logs')
-            .select('id')
-            .where('plan_day_id', '=', day.id)
-            .executeTakeFirst();
-          if (
-            completed ||
-            addedLogs ||
-            (locked && (await planExercisesWithLogs(trx, locked.exerciseIds)).size > 0)
-          ) {
-            return { type: 'day-history-immutable', dayIds: [day.id] } as const;
-          }
+          if (day.is_rest !== change.is_rest) switching.push(day.id);
+        }
+        const deleting = new Set(body.data.delete_day_ids);
+        const ownedDeleteDays = calendar.days.filter((day) => deleting.has(day.id));
+        const affected = new Set([...switching, ...ownedDeleteDays.map((day) => day.id)]);
+        const exercises = wholeTree
+          ? wholeTree.filter((row) => affected.has(row.plan_day_id))
+          : await lockPlanDescendants(trx, plan.id, [...affected]);
+        const frozen = checkWholePlan
+          ? new Set<string>() // Non-extension calendar changes already checked every exercise above.
+          : await lockAndReadExerciseHistory(
+              trx,
+              exercises.map((row) => row.id),
+            );
+        const immutable = new Set<string>();
+        const replacedExerciseIds: string[] = [];
+        for (const row of exercises) {
+          if (frozen.has(row.id)) immutable.add(row.plan_day_id);
+          if (deleting.has(row.plan_day_id)) replacedExerciseIds.push(row.id);
         }
 
-        // A legacy rebuild must not erase completion-only history or detach
-        // the only student-added log, making the new day look unstarted.
+        // Keep the separate completion and student-added checks for switches,
+        // same-slot rebuilds and clients with rest or placeholder days.
         const replacementSlots = new Set(
           body.data.upsert_days.map((day) => [day.week_number, day.day_of_week].join(':')),
         );
-        const ownedDeleteDays =
-          body.data.delete_day_ids.length === 0
-            ? []
-            : await trx
-                .selectFrom('plan_days')
-                .select(['id', 'week_number', 'day_of_week'])
-                .where('plan_id', '=', plan.id)
-                .where('id', 'in', body.data.delete_day_ids)
-                .orderBy('id', 'asc')
-                .execute();
-        const immutableDayIds: string[] = [];
-        const replacedExerciseIds: string[] = [];
-        for (const deleteDay of ownedDeleteDays) {
-          const lockedDay = await lockPlanDayTree(trx, deleteDay.id);
-          if (lockedDay) replacedExerciseIds.push(...lockedDay.exerciseIds);
-          const checkHistory =
-            includesRestDays ||
-            allowEmptyDays ||
-            replacementSlots.has([deleteDay.week_number, deleteDay.day_of_week].join(':'));
-          const completed =
-            checkHistory &&
-            (await trx
-              .selectFrom('plan_day_completions')
-              .select('id')
-              .where('plan_day_id', '=', deleteDay.id)
-              .executeTakeFirst());
-          const added =
-            checkHistory &&
-            (await trx
-              .selectFrom('set_logs')
-              .select('id')
-              .where('plan_day_id', '=', deleteDay.id)
-              .executeTakeFirst());
-          if (
-            completed ||
-            added ||
-            (lockedDay && (await planExercisesWithLogs(trx, lockedDay.exerciseIds)).size > 0)
-          ) {
-            immutableDayIds.push(deleteDay.id);
+        const checkDays = [
+          ...switching,
+          ...ownedDeleteDays
+            .filter(
+              (day) =>
+                includesRestDays ||
+                allowEmptyDays ||
+                replacementSlots.has([day.week_number, day.day_of_week].join(':')),
+            )
+            .map((day) => day.id),
+        ];
+        if (checkDays.length) {
+          const completed = await trx
+            .selectFrom('plan_day_completions')
+            .select('plan_day_id')
+            .where('plan_day_id', 'in', checkDays)
+            .execute();
+          const added = await trx
+            .selectFrom('set_logs')
+            .select('plan_day_id')
+            .where('plan_day_id', 'in', checkDays)
+            .execute();
+          for (const row of [...completed, ...added]) {
+            if (row.plan_day_id) immutable.add(row.plan_day_id);
           }
         }
-        if (immutableDayIds.length > 0) {
-          return { type: 'day-history-immutable', dayIds: immutableDayIds } as const;
+        const blockedSwitch = switching.find((id) => immutable.has(id));
+        if (blockedSwitch)
+          return { type: 'day-history-immutable', dayIds: [blockedSwitch] } as const;
+        if (immutable.size) {
+          return { type: 'day-history-immutable', dayIds: [...immutable].sort() } as const;
         }
 
         const incoming = body.data.upsert_days.flatMap((day) => day.exercises);
@@ -2786,6 +2824,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           },
         );
 
+        // 0034 changed the FK to RESTRICT. Detach before the day cascade.
+        await detachCancelledLogs(trx, replacedExerciseIds);
         const deletedDays =
           deleteDayIds.length === 0
             ? []
@@ -3001,7 +3041,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         if (!calendar) return { type: 'not-found' } as const;
         const locked = await lockPlanDayTree(trx, params.data.dayId);
         if (!locked) return { type: 'not-found' } as const;
-        const loggedExerciseIds = [...(await planExercisesWithLogs(trx, locked.exerciseIds))];
+        const loggedExerciseIds = [...(await lockAndReadExerciseHistory(trx, locked.exerciseIds))];
         if (loggedExerciseIds.length > 0) {
           return { type: 'history-immutable', exerciseIds: loggedExerciseIds } as const;
         }
@@ -3066,7 +3106,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         const locked = await lockPlanDayTree(trx, params.data.dayId);
         if (!locked) return { type: 'not-found' } as const;
-        const loggedExerciseIds = [...(await planExercisesWithLogs(trx, locked.exerciseIds))];
+        const loggedExerciseIds = [...(await lockAndReadExerciseHistory(trx, locked.exerciseIds))];
         if (loggedExerciseIds.length > 0) {
           return { type: 'history-immutable', exerciseIds: loggedExerciseIds } as const;
         }
@@ -3079,6 +3119,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             (row) => row.kind === 'student_week' && row.plan_day_id === locked.day.id,
           ),
         );
+        await detachCancelledLogs(trx, locked.exerciseIds);
         await trx.deleteFrom('plan_days').where('id', '=', params.data.dayId).execute();
         return { type: 'deleted', planId } as const;
       });
@@ -3500,15 +3541,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const replacementFlags = replacement
           ? await lockVisibleMainLiftFlags(trx, [replacement], user.id)
           : undefined;
-        // Take the parent lock before the exercise, as in batch replacements.
-        if (body.data.tempo !== undefined || replacement !== undefined)
-          await trx
-            .selectFrom('plans')
-            .select('id')
-            .where('id', '=', planId)
-            .forUpdate()
-            .executeTakeFirst();
-        const current = await lockPlanExercise(trx, params.data.exerciseId);
+        const current = await lockPlanExercise(trx, planId, params.data.exerciseId);
         if (!current) return { type: 'not-found' } as const;
         if (await planExerciseHasLogs(trx, params.data.exerciseId)) {
           return { type: 'history-immutable' } as const;
@@ -3537,6 +3570,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .executeTakeFirstOrThrow();
         if (!isDeepStrictEqual(current.tempo, planExercise.tempo))
           await touchPlanForTempo(trx, planId);
+        if (switched) await detachCancelledLogs(trx, [params.data.exerciseId]);
         return { type: 'updated', planId, planExercise } as const;
       });
 
@@ -3584,7 +3618,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const result = await deps.db.transaction().execute(async (trx) => {
         const planId = await planIdForExercise(trx, params.data.exerciseId, user.id);
         if (!planId) return { type: 'not-found' } as const;
-        const current = await lockPlanExercise(trx, params.data.exerciseId);
+        const current = await lockPlanExercise(trx, planId, params.data.exerciseId);
         if (!current) return { type: 'not-found' } as const;
         if (current.tempo && !supportsTempo(req)) return { type: 'tempo-conflict' } as const;
         if (await planExerciseHasLogs(trx, params.data.exerciseId)) {
@@ -3593,6 +3627,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         await assertEditableReferences(trx, req, planId, [params.data.exerciseId]);
         await assertEditableTargets(trx, req, [params.data.exerciseId]);
+        await detachCancelledLogs(trx, [params.data.exerciseId]);
         await trx.deleteFrom('plan_exercises').where('id', '=', params.data.exerciseId).execute();
         return { type: 'deleted', planId } as const;
       });
@@ -3647,7 +3682,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
       const result = await deps.db.transaction().execute(async (trx) => {
         const planId = await planIdForExercise(trx, params.data.exerciseId, user.id);
         if (!planId) return { type: 'not-found' } as const;
-        const exercise = await lockPlanExercise(trx, params.data.exerciseId);
+        const exercise = await lockPlanExercise(trx, planId, params.data.exerciseId);
         if (!exercise) {
           return { type: 'not-found' } as const;
         }
@@ -3678,6 +3713,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .selectAll()
           .where('id', '=', set.id)
           .executeTakeFirstOrThrow();
+        await detachCancelledLogs(trx, [params.data.exerciseId]);
         return { type: 'created', planId, set: saved } as const;
       });
 
@@ -3732,7 +3768,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .select('plan_exercise_id')
           .where('id', '=', params.data.setId)
           .executeTakeFirst();
-        const exercise = parent && (await lockPlanExercise(trx, parent.plan_exercise_id));
+        const exercise = parent && (await lockPlanExercise(trx, planId, parent.plan_exercise_id));
         if (!parent || !exercise) {
           return { type: 'not-found' } as const;
         }
@@ -3834,6 +3870,9 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .selectAll()
           .where('id', '=', set.id)
           .executeTakeFirstOrThrow();
+        if (!isDeepStrictEqual({ ...existing, coach_note: saved.coach_note }, saved)) {
+          await detachCancelledLogs(trx, [existing.plan_exercise_id]);
+        }
         return { type: 'updated', planId, set: saved } as const;
       });
 
@@ -3887,7 +3926,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', params.data.setId)
           .executeTakeFirst();
         if (!set) return { type: 'not-found' } as const;
-        if (!(await lockPlanExercise(trx, set.plan_exercise_id))) {
+        if (!(await lockPlanExercise(trx, planId, set.plan_exercise_id))) {
           return { type: 'not-found' } as const;
         }
         if (await planExerciseHasLogs(trx, set.plan_exercise_id)) {
@@ -3897,6 +3936,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         await assertEditableReferences(trx, req, planId, [set.plan_exercise_id]);
         await assertEditableTargets(trx, req, [set.plan_exercise_id]);
         await trx.deleteFrom('plan_sets').where('id', '=', params.data.setId).execute();
+        await detachCancelledLogs(trx, [set.plan_exercise_id]);
         return { type: 'deleted', planId } as const;
       });
 

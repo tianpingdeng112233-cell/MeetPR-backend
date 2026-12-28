@@ -856,6 +856,7 @@ function blockSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: stri
 
 interface PlanExercisePlan {
   row_key?: string;
+  dayCompleted: boolean;
   prescribed: { sets: number; reps: number | null } | null;
   planned_sets: PlanSetResponse[];
   /** Training-day order, then the block's position inside the day (spec 080 §1). */
@@ -870,9 +871,11 @@ async function planExercisePlans(db: Kysely<Database>, planExerciseIds: string[]
     db
       .selectFrom('plan_exercises as pe')
       .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
+      .leftJoin('plan_day_completions as pdc', 'pdc.plan_day_id', 'pd.id')
       .select([
         'pe.id as id',
         'pe.row_key',
+        'pdc.id as completion_id',
         'pe.sort_order as exercise_sort_order',
         'pd.week_number as week_number',
         'pd.day_of_week as day_of_week',
@@ -891,6 +894,7 @@ async function planExercisePlans(db: Kysely<Database>, planExerciseIds: string[]
   for (const row of exerciseRows) {
     plans.set(row.id, {
       ...(version >= 3 ? { row_key: row.row_key } : {}),
+      dayCompleted: row.completion_id !== null,
       prescribed: null,
       planned_sets: [],
       order: [
@@ -1051,7 +1055,16 @@ export async function fetchExerciseStatsDetail(
     [...new Set(logs.map((log) => log.plan_exercise_id))],
     version,
   );
-  const sessions = groupedSessions(logs);
+  // A missed set is meaningful once the day is complete. Drop cancellations before counting visits.
+  const historyLogs = logs.filter(
+    (log) =>
+      log.completed ||
+      log.failed ||
+      log.filled_by !== null ||
+      videoIds.has(log.id) ||
+      plans.get(log.plan_exercise_id)?.dayCompleted,
+  );
+  const sessions = groupedSessions(historyLogs);
   const recentSessions = sessions.slice(0, EXERCISE_STATS_LIMITS.recentSessions).map((session) => ({
     date: session.date,
     sets: sessionSets(session.rows, videoIds, caps),
@@ -1067,7 +1080,7 @@ export async function fetchExerciseStatsDetail(
       completed_sets: number;
     }[]
   > = {};
-  for (const session of groupedSessions(logs.filter((log) => log.weight_kg !== null))) {
+  for (const session of groupedSessions(historyLogs.filter((log) => log.weight_kg !== null))) {
     const key = String(session.rows.length);
     const bucket = bySetCount[key] ?? [];
     if (bucket.length >= EXERCISE_STATS_LIMITS.sessionsPerSetCount) continue;
@@ -1094,12 +1107,12 @@ export async function fetchExerciseStatsDetail(
   return {
     rep_prs: repPrs(logs),
     recent_sessions: recentSessions,
-    recent_bricks: recentBricks(logs, plans, videoIds, caps),
+    recent_bricks: recentBricks(historyLogs, plans, videoIds, caps),
     by_set_count: bySetCount,
     e1rm: currentE1rm(logs, family),
     one_rm_reference: family === null ? null : onboarding.oneRm[family],
     ...(filter === undefined
       ? {}
-      : { filtered_sessions: filteredSessions(logs, plans, filter, videoIds, caps) }),
+      : { filtered_sessions: filteredSessions(historyLogs, plans, filter, videoIds, caps) }),
   };
 }
