@@ -396,6 +396,41 @@ describe('plan pending revision', () => {
     expect(response.body).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
   });
 
+  it.each([
+    ['name', { name: 'renamed' }, true],
+    ['dates', { plan_weeks: 6 }, false],
+  ])('a %s change keeps a current snapshot newer than the plan: %s', async (_, change, newer) => {
+    const ctx = await makeContext();
+    const planId = await createPlan(ctx, 'draft');
+    await putRevision(ctx, planId, { version: 1, content_hash: 'review', content: { a: 1 } });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const patched = await request(ctx.app)
+      .patch(`/plans/${planId}`)
+      .set(auth(ctx.coachToken))
+      .send(change);
+    expect(patched.status, patched.text).toBe(200);
+    const snapshot = await request(ctx.app)
+      .get(`/plans/${planId}/pending-revision`)
+      .set(auth(ctx.coachToken));
+    expect(snapshot.body.content).toEqual({ a: 1 });
+    expect(Date.parse(snapshot.body.saved_at) > Date.parse(patched.body.updated_at)).toBe(newer);
+  });
+
+  it('does not revive a snapshot that was already older than the plan', async () => {
+    const ctx = await makeContext();
+    const planId = await createPlan(ctx, 'draft');
+    const patch = (change: object) =>
+      request(ctx.app).patch(`/plans/${planId}`).set(auth(ctx.coachToken)).send(change);
+    const put = await putRevision(ctx, planId, { version: 1, content_hash: 'old', content: {} });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await patch({ plan_weeks: 6 });
+    await patch({ name: 'renamed' });
+    const snapshot = await request(ctx.app)
+      .get(`/plans/${planId}/pending-revision`)
+      .set(auth(ctx.coachToken));
+    expect(snapshot.body.saved_at).toBe(put.body.saved_at);
+  });
+
   it('accepts a 5 MiB training-day batch and rejects one extra byte', async () => {
     const ctx = await makeContext();
     const planId = await createPlan(ctx, 'draft');

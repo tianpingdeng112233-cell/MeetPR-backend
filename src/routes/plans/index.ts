@@ -1810,6 +1810,17 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', existing.id)
           .returningAll()
           .executeTakeFirstOrThrow();
+        // A review snapshot older than its plan is discarded on open. Renaming
+        // leaves the prescription alone, so a current snapshot stays current.
+        if (Object.keys(body.data).every((key) => key === 'name')) {
+          await trx
+            .updateTable('plan_pending_revisions')
+            .set({ saved_at: new Date(updated.updated_at.getTime() + 1) })
+            .where('plan_id', '=', existing.id)
+            .where('saved_at', '>=', existing.updated_at)
+            .where('saved_at', '<=', updated.updated_at)
+            .execute();
+        }
         return { type: 'updated', plan: updated } as const;
       });
 

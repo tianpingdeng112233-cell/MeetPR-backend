@@ -35,3 +35,4 @@ HTTP 接口（supertest），沿用现有周期组测试。
 - `PUT /plans/:id/pending-revision` 的 JSON 请求体解析上限提高到 `10mb`，为版本、哈希等外层字段留出空间。沿用现有快照归一化和 JSON 序列化，单独按 UTF-8 字节计算 `content`，最多 8 MiB（含）。任一上限超出均返回 413 `PAYLOAD_TOO_LARGE`。
 - HTTP 验收通过 PUT 保存并用同路径 GET 读回，覆盖 1 MiB 加 1 字节、6 MiB、超出 8 MiB（恰好 8 MiB 在真 PostgreSQL 上验） 及请求体超限。普通计划接口仍用 `1mb`。
 - 范围以外包括其他接口的上限、快照格式、读取投影、权限、发布逻辑和数据库结构。
+- `PATCH /plans/:id` 只改 `name` 时，原本不早于计划的待核对快照随之保持比计划新（`saved_at` = 新 `updated_at` + 1ms），避免改名后快照被当成过期丢弃。改日期、周数等不变；原本已过期的快照不会因此复活。
