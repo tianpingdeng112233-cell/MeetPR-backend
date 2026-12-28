@@ -31,6 +31,11 @@ export interface MeRouterDeps {
   fetch?: typeof fetch;
 }
 
+// Each app release numbers its own update notes, so a new release needs no change here (spec 106).
+const IntroKeySchema = z.union([
+  z.enum(['student_week_dates', 'student_history_picker', 'student_date_calendar']),
+  z.string().regex(/^student_update_[1-9]\d{0,3}$/),
+]);
 const TimezoneBodySchema = z.object({ timezone: z.unknown() }).strict();
 
 export function meRouter(deps: MeRouterDeps): ExpressRouter {
@@ -62,7 +67,7 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
       }
       const params = z
         .object({
-          key: z.enum(['student_week_dates', 'student_history_picker', 'student_date_calendar']),
+          key: IntroKeySchema,
         })
         .safeParse(req.params);
       if (!params.success) {
