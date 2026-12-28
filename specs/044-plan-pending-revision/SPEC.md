@@ -31,7 +31,7 @@ CREATE INDEX plan_pending_revisions_coach_id_idx ON plan_pending_revisions (coac
 
 ### `PUT /plans/:id/pending-revision`
 
-- body(zod) 为 `{ version: int ≥ 1, content_hash: string 1..64, content: object }`。按 [SPEC 102](../102-plan-group-gaps/SPEC.md)，归一化并序列化后的 `content` 上限为 **4 MiB**（UTF-8 字节），PUT 请求体解析上限为 `5mb`。任一超限返回 413 `{ error: 'PAYLOAD_TOO_LARGE' }`。
+- body(zod) 为 `{ version: int ≥ 1, content_hash: string 1..64, content: object }`。按 [SPEC 102](../102-plan-group-gaps/SPEC.md)，归一化并序列化后的 `content` 上限为 **8 MiB**（UTF-8 字节），PUT 请求体解析上限为 `10mb`。任一超限返回 413 `{ error: 'PAYLOAD_TOO_LARGE' }`。
 - 允许的计划状态:`published` 与 `draft` 都允许(web 端只对 published 用;draft 允许是为了将来 autosave 失败兜底,不额外分支)。`completed`/`paused` → 409 `PLAN_NOT_EDITABLE`。
 - upsert:`ON CONFLICT (plan_id) DO UPDATE SET coach_id, version, content_hash, content, saved_at = now()`。
 - 响应 200 `{ plan_id, version, content_hash, saved_at }`(不回 content)。
@@ -61,7 +61,7 @@ CREATE INDEX plan_pending_revisions_coach_id_idx ON plan_pending_revisions (coac
 1. coach PUT 后 GET 原样回 content/version/hash,saved_at 单调更新;二次 PUT 覆盖。
 2. 另一教练 PUT/GET/DELETE → 404;学员 token → 403。
 3. completed 计划 PUT → 409;draft 计划 PUT → 200。
-4. `content` 恰好 4 MiB 可保存、读回，超过 4 MiB 返回 413。
+4. `content` 恰好 8 MiB 可保存、读回，超过 8 MiB 返回 413。
 5. DELETE 幂等 204 ×2;删计划后 revision 级联消失。
 6. `GET /students/:id/plans` coach 分支带 `pending_revision_saved_at`(有/无各一例);student 分支响应键集合不含该字段。
 

@@ -340,7 +340,7 @@ describe('plan pending revision', () => {
     }
   });
 
-  it.each([MiB + 1, 4 * MiB])(
+  it.each([MiB + 1, 6 * MiB])(
     'saves and reads back a %i-byte snapshot with review flags',
     async (bytes) => {
       const ctx = await makeContext();
@@ -356,23 +356,23 @@ describe('plan pending revision', () => {
     },
   );
 
-  it('rejects serialized content one UTF-8 byte over 4 MiB', async () => {
+  it('rejects serialized content one UTF-8 byte over 8 MiB', async () => {
     const ctx = await makeContext();
     const planId = await createPlan(ctx);
     const response = await putRevision(ctx, planId, {
       version: 1,
       content_hash: 'oversized',
-      content: snapshotOfSize(4 * MiB + 1),
+      content: snapshotOfSize(8 * MiB + 1),
     });
     expect(response.status).toBe(413);
     expect(response.body).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
   });
 
-  it('allows a 5 MiB PUT envelope and rejects one extra byte', async () => {
+  it('allows a 10 MiB PUT envelope and rejects one extra byte', async () => {
     const ctx = await makeContext();
     const planId = await createPlan(ctx);
     // Pad the wire payload without increasing the serialized content size.
-    const body = JSON.stringify({ version: 1, content_hash: 'hash', content: {} }).padEnd(5 * MiB);
+    const body = JSON.stringify({ version: 1, content_hash: 'hash', content: {} }).padEnd(10 * MiB);
     const put = (json: string) =>
       request(ctx.app)
         .put(`/plans/${planId}/pending-revision`)
@@ -394,6 +394,21 @@ describe('plan pending revision', () => {
       .send(snapshotOfSize(2 * MiB + 1));
     expect(response.status).toBe(413);
     expect(response.body).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+  });
+
+  it('accepts a 5 MiB training-day batch and rejects one extra byte', async () => {
+    const ctx = await makeContext();
+    const planId = await createPlan(ctx, 'draft');
+    const post = (json: string) =>
+      request(ctx.app)
+        .post(`/plans/${planId}/days/batch`)
+        .set(auth(ctx.coachToken))
+        .set('Content-Type', 'application/json')
+        .send(json);
+    // An invalid batch proves the parser accepted the body without writing anything.
+    const body = JSON.stringify({ upsert_days: 'invalid' }).padEnd(5 * MiB);
+    expect((await post(body)).status).toBe(400);
+    expect((await post(body + ' ')).status).toBe(413);
   });
 
   it('keeps the default 1 MiB JSON limit for POST /plans', async () => {

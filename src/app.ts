@@ -99,9 +99,12 @@ export function createApp(deps: AppDeps): Express {
   // them from the pre-compression body, which is what lets the iOS catalogue
   // cache revalidate with If-None-Match.
   requestMiddleware.use(compression());
-  // PUT caps serialized `content` at 4 MiB. Allow 5 MiB for the full JSON envelope.
+  // A template (capped at 1 MiB) expands about 2x as training days and 6x as an
+  // editor snapshot. Both writes must fit in one request to stay atomic.
+  requestMiddleware.post('/plans/:id/days/batch', express.json({ limit: '5mb' }));
+  // PUT caps serialized `content` at 8 MiB. Allow 10 MiB for the full JSON envelope.
   const revisionPath = '/plans/:id/pending-revision';
-  requestMiddleware.put(revisionPath, express.json({ limit: '5mb' }), pendingRevisionJsonError);
+  requestMiddleware.put(revisionPath, express.json({ limit: '10mb' }), pendingRevisionJsonError);
   // Keep the original limit for other methods. Express skips already parsed bodies.
   requestMiddleware.use(revisionPath, express.json({ limit: '2mb' }), pendingRevisionJsonError);
   requestMiddleware.use('/coach/plan-imports', ...planImportJson());

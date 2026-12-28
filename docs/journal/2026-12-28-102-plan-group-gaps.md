@@ -70,3 +70,12 @@ Test Files  3 passed (3)
 ```
 
 `npm run lint`、`npm run typecheck`、`npm run format:check` 通过。按追加要求未跑全量测试和 build。仅用内存 HTTP 与 pg-mem，未验真实数据库、线上代理或客户端。未 commit、push 或部署。
+
+## 上限调整（主代理直写）
+
+网页按字节拆批会打断同一次保存里的跨日移动（动作键冲突 422）和已发布计划的完整性检查，所以网页撤掉拆批，改由后端放宽：
+
+- `POST /plans/:id/days/batch` 请求体 `1mb` → `5mb`。模板最大 1 MiB，展开成训练日约 2.2 倍。
+- 快照 `content` 4 MiB → 8 MiB，请求体 `5mb` → `10mb`。实测 771 KB 模板的快照为 4.67 MB，约 6 倍。
+- 其他接口不变。
+- 真 PostgreSQL 实测：快照 6.5 MiB、恰好 8 MiB 存取 200，多 1 字节 413；训练日请求恰好 5 MiB 通过解析，多 1 字节 413。pg-mem 装不下单条 8 MiB，往返用例用 6 MiB。
