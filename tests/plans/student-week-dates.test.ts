@@ -42,6 +42,19 @@ it('remembers only whitelisted intros across sessions for the same user', async 
   expect((await readIntros(ctx.otherStudentToken)).body).toEqual({ seen: [] });
 });
 
+it('remembers any numbered app update without a backend release', async () => {
+  for (const key of ['student_update_1', 'student_update_1', 'student_update_9999'])
+    expect((await markIntro(key)).status).toBe(204);
+  for (const suffix of ['0', '01', '10000', '1a', '-1', '1.5', ''])
+    expect((await markIntro('student_update_' + suffix)).status, suffix).toBe(400);
+  expect((await markIntro('Student_update_1')).status).toBe(400);
+  expect((await markIntro('student_week_dates')).status).toBe(204);
+  expect((await readIntros(ctx.traineeToken)).body).toEqual({
+    seen: ['student_update_1', 'student_update_9999', 'student_week_dates'],
+  });
+  expect((await readIntros(ctx.otherStudentToken)).body).toEqual({ seen: [] });
+});
+
 it('tracks the calendar intro independently of the week dates and history picker intros', async () => {
   expect((await markIntro('student_week_dates')).status).toBe(204);
   expect((await readIntros(ctx.traineeToken)).body).toEqual({ seen: ['student_week_dates'] });
