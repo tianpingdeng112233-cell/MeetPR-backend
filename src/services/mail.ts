@@ -310,7 +310,9 @@ export async function sendAppFeedbackNotification(
   input: AppFeedbackNotification,
   fetchImpl: MailTransport = fetch,
 ): Promise<void> {
-  const category = { usage: '使用问题', suggestion: '建议', complaint: '投诉' }[input.category];
+  const category = { usage: '使用问题', suggestion: '建议', complaint: '投诉', catalog: '动作库' }[
+    input.category
+  ];
   const submitted = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai',
     dateStyle: 'short',

@@ -1,3 +1,4 @@
+import { feedback } from '../specs/100-self-train/contract-samples.json';
 import pino from 'pino';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createApp } from '../src/app';
@@ -264,4 +265,34 @@ it('replies to the identity email for a student using provider login', async () 
     reply_to: 'relay@example.test',
     subject: '[App 反馈][使用问题] relay@example.test',
   });
+});
+
+it('accepts catalog feedback and keeps all four mail subjects on the existing form', async () => {
+  const { api, submit, mail } = setup({ FEEDBACK_NOTIFY_EMAIL: 'support@example.test' });
+  await api
+    .post('/feedback')
+    .set(auth(signToken(ids.trainee, 'coached_student')))
+    .field(feedback.request)
+    .expect(404);
+  expect(feedback.path).toBe('/student/feedback');
+  await api
+    .post(feedback.path)
+    .set(auth(signToken(ids.trainee, 'coached_student')))
+    .field(feedback.request)
+    .expect(feedback.status, feedback.response);
+  for (const category of ['catalog', 'usage', 'suggestion', 'complaint']) {
+    await submit()
+      .field({ ...fields, category })
+      .expect(201);
+  }
+  expect(
+    mail.mock.calls.map(
+      ([, init]) => (JSON.parse(init?.body as string) as { subject: string }).subject,
+    ),
+  ).toEqual(
+    ['动作库', '动作库', '使用问题', '建议', '投诉'].map(
+      (label) => '[App 反馈][' + label + '] ' + ids.trainee,
+    ),
+  );
+  await submit().field(feedback.request).expect(429);
 });

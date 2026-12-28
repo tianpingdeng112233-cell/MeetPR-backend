@@ -31,9 +31,11 @@ MeetPR 原来只有「教练给学员排计划」。没有教练的人注册后�
 
 `self_workouts`：`id UUID` 主键（客户端生成）；`user_id` → users 级联删；`revision INT ≥ 1`；`workout_date DATE`；`name TEXT NULL`；`started_at`；`finished_at NULL`；`ended_at NULL`；`paused_seconds INT ≥ 0`；`backfilled BOOLEAN`；`reflection JSONB NULL`；`sync_seq BIGINT`；`created_at`、`updated_at`、`deleted_at NULL`。索引 `(user_id, sync_seq)` 唯一。CHECK：`finished_at` 与 `ended_at` 同时为空或同时非空。
 
-`self_workout_exercises`：`id` 主键；`workout_id` → self_workouts 级联删；`position`；`exercise_id` → exercises（不级联）；`note TEXT NULL`。`(workout_id, position)` 唯一。
+`self_workout_exercises`：`id` 主键；`workout_id` → self_workouts 级联删；`position`；`exercise_id UUID`，**不加外键**；`note TEXT NULL`。教练删除自己的动作不能因为学员的私人记录失败（原来返回 204，加了外键会变成 500，也等于告诉教练有人用过）。`(workout_id, position)` 唯一。
 
-`self_workout_sets`：`id` 主键；`workout_exercise_id` → 上表级联删；`position`；`is_warmup`；`weight_kg NUMERIC(6,2) NULL`；`reps INT`；`rpe NUMERIC(3,1) NULL`；`failed`；`completed_at`。`(workout_exercise_id, position)` 唯一。
+`self_train_exercises`：`(user_id, exercise_id)` 主键；`user_id` → users 级联删；`exercise_id UUID` 不加外键；`snapshot JSONB`；`updated_at`。本人在自己练里提交过的教练自建动作，每次提交时更新快照（形状同 `GET /exercises` 的一项），只增不删；系统动作不记。取消勾选、删除训练、教练删动作之后，仍凭它再用、再显示名字。
+
+`self_workout_sets`：`id` 主键；`workout_exercise_id` → self_workout_exercises 级联删；`position`；`is_warmup`；`weight_kg NUMERIC(6,2) NULL`；`reps INT`；`rpe NUMERIC(3,1) NULL`；`failed`；`completed_at`。`(workout_exercise_id, position)` 唯一。
 
 `self_train_days`：`id UUID` 主键（客户端生成）；`user_id` 级联删；`name`；`exercise_ids UUID[]`（按顺序）；`position INT`；`created_at`、`updated_at`。
 
@@ -58,12 +60,12 @@ MeetPR 原来只有「教练给学员排计划」。没有教练的人注册后�
 
 - `training_mode` 是生效值：没选过时按 `coached` 返回。
 - `needs_choice`：没选过，并且没有待处理或已接受的绑定申请，并且没有已发布计划。只有它为真时客户端才问「有教练带你吗？」。
-- `exercises`：本人记录（两张组表）里用过、但 `GET /exercises` 不会返回给本人的动作，形状同 `GET /exercises` 的一项。历史里因此不会出现没有名字的动作。
+- `exercises`：本人记录（两张组表）里用过、但 `GET /exercises` 不会返回给本人的动作，形状同 `GET /exercises` 的一项；动作已被教练删掉的用快照，同一动作只出现一次。历史里因此不会出现没有名字的动作。整个响应取自同一时刻，不能一半是切换前、一半是切换后。
 
 `PUT /self-train/mode` `{ "training_mode": "self" }` → 200，返回同 `state`。
 
 - 不改 `users.role`，不动绑定、计划、推送。两个值可随时来回切。
-- 第一次切到 `self` 时，若本人没有训练日、没有任何打过勾的记录（`set_logs` 与自己练都算），写入两个默认训练日：「深蹲卧推日」（竞技深蹲、竞技卧推）和「硬拉日」（传统硬拉），并记 `defaults_seeded_at`。同一事务内完成，锁住本人 profile 行，只做一次。用户删掉后不再补。动作按系统动作的名字查，查不到就不建那一天，记 warn 日志。
+- 第一次切到 `self` 时，若本人没有训练日、没有任何打过勾的记录（`set_logs` 与自己练都算），写入两个默认训练日：「深蹲卧推日」（竞技深蹲、竞技卧推）和「硬拉日」（传统硬拉），并记 `defaults_seeded_at`。同一事务内完成，锁住本人 profile 行，只做一次。名字按请求的界面语言写：简体如上，繁体「深蹲臥推日」「硬拉日」，英文「Squat & Bench Day」「Deadlift Day」。用户删掉后不再补。动作按系统动作的名字查，查不到就不建那一天，记 warn 日志。
 
 ### 4.2 整次训练
 
@@ -79,22 +81,22 @@ MeetPR 原来只有「教练给学员排计划」。没有教练的人注册后�
 
 - 只存打过勾的组（含失败）。客户端每次打勾、取消、改数、删组后提交最新整份；没打勾的组和没有组的动作不提交。
 - `exercises` 可以是空的，只要 `finished_at` 为空。`finished_at` 非空时至少要有一组，否则 422 `SELF_WORKOUT_EMPTY`。
-- 上限：30 个动作，每个动作 50 组；`name` 去空白后 1–12 个字符；`note` ≤200；`reflection` 是 `{goal, achieved, improve}`，每项 ≤200 或 null；`reps` 0–999；`weight_kg` 0–999.99 或 null；`rpe` 6–10 步长 0.5 或 null。`failed` 为真当且仅当 `reps` 为 0。`workout_date` 不得晚于本人时区的今天。
-- `exercise_id` 必须是系统动作，或本人记录、已发布计划里出现过的动作（「再练一次」会带出教练自建的动作）。否则 400 `SELF_EXERCISE_NOT_FOUND`。同一次训练里同一动作只能出现一次。
+- 上限：30 个动作，每个动作 50 组；`name` 去空白后 1–24 个字符（中文界面由客户端限 12 字，英文名更长）；`note` ≤200；`reflection` 是 `{goal, achieved, improve}`，每项 ≤200 或 null；`reps` 0–999；`weight_kg` 0–999.99 或 null；`rpe` 6–10 步长 0.5 或 null。`failed` 为真当且仅当 `reps` 为 0。`workout_date` 不得晚于全球最早时区（UTC+14）的今天：手机时区可能和账号里存的不一致，不能因此拒掉当天的训练；「将来的不能记」由客户端把关。
+- `exercise_id` 必须是系统动作、已发布计划里的动作，或本人练过的动作（「再练一次」会带出教练自建的动作）。练过指：`set_logs` 里打过勾或失败、且不是系统补齐的组，或 `self_train_exercises` 里有的（因此取消最后一组再勾上、删除后撤销都能成功）。动作后来被教练删掉也算。否则 400 `SELF_EXERCISE_NOT_FOUND`。同一次训练里同一动作只能出现一次。
 - 版本：新建接受任何 ≥1 的 `revision`。已存在时，`revision` 大于库里的才写入。等于且内容相同，返回 200 和现有内容（重发）。其余 409 `SELF_WORKOUT_STALE`，带服务端当前整份。
 - 删除过的 id 用更大的 `revision` 再 PUT 会恢复，用于「撤销」。
 - 成功返回整份，外加 `sync_seq`。
 
-`DELETE /self-train/workouts/:id?revision=N` → 204。软删，清掉反思、备注和组，只留墓碑。已删或不存在也返回 204。`revision` 不大于库里的 → 409。
+`DELETE /self-train/workouts/:id?revision=N` → 204。软删，清掉名字、反思、备注和组，只留墓碑。没删过的，`revision` 不大于库里的 → 409。已删过的一律 204，墓碑版本取两者较大的。不存在的 id 也建一个墓碑：删除先到、旧的保存后到时，结果仍是已删除。
 
 `GET /self-train/workouts?after=0&limit=200` → `{ "workouts": [], "next": 123, "has_more": false }`
 
 - 按 `sync_seq` 升序，`limit` 1–500。墓碑只有 `{ id, deleted: true, revision, sync_seq }`。
-- 每次写入都先锁本人 `self_train_profiles` 行并把 `sync_seq` 加一，所以同一用户的写入排队，按游标拉取不会漏。
+- 每次写入都先对本人 `users` 行取 `FOR KEY SHARE`，再锁本人 `self_train_profiles` 行（与注销账号同一个先后，不会互相等死），并把 `sync_seq` 加一，所以同一用户的写入排队，按游标拉取不会漏。
 
 ### 4.3 训练日
 
-`PUT /self-train/days/:id` `{ name, position, exercise_ids }`：整份替换，幂等。`name` 1–12 字；`exercise_ids` 1–30 个、不重复，可见范围同 4.2。每人最多 50 个，超过 409 `SELF_DAY_LIMIT`。
+`PUT /self-train/days/:id` `{ name, position, exercise_ids }`：整份替换，幂等。`name` 1–24 个字符；`exercise_ids` 1–30 个、不重复，可见范围同 4.2。每人最多 50 个，超过 409 `SELF_DAY_LIMIT`。
 `DELETE /self-train/days/:id` → 204，幂等。撤销就是用原 id 再 PUT。练过的记录不受影响。
 
 ### 4.4 PR 的手动修改
@@ -105,7 +107,7 @@ MeetPR 原来只有「教练给学员排计划」。没有教练的人注册后�
 
 ### 4.5 意见反馈加「动作库」
 
-`POST /feedback` 的 `category` 多接受 `catalog`，邮件标题写「动作库」。其余限制不变：500 字、3 张图、每人每小时 5 次。
+`POST /student/feedback`（App 现用的地址）的 `category` 多接受 `catalog`，邮件标题写「动作库」。其余限制不变：500 字、3 张图、每人每小时 5 次。
 
 ## 5. 教练侧零变化
 
@@ -129,7 +131,10 @@ MeetPR 原来只有「教练给学员排计划」。没有教练的人注册后�
 - [ ] 别人的 id 读写都是 404；教练、管理员角色 403
 - [ ] 教练自建的动作：练过的可以提交，没练过的 400
 - [ ] `catalog` 反馈能提交，邮件标题正确；原来三类不变
-- [ ] 注销账号后五张表没有残留
+- [ ] 注销账号后七张表没有残留；注销与新增训练同时发生不会互相等死
+- [ ] 教练自建动作：取消最后一组并同步后再勾上，照常保存
+- [ ] 教练删除自建动作：学员私人记录里用过也照常 204，学员历史里仍有名字
+- [ ] 删除先到、旧保存后到：训练不会复活
 - [ ] 现有全量测试零新增失败
 
 ## 8. Out of Scope
