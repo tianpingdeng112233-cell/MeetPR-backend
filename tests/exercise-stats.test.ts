@@ -870,7 +870,7 @@ describe('GET /coach/students/:id/exercise-stats', () => {
       .set(auth(ctx.traineeToken));
 
     expect(detail.status).toBe(200);
-    expect(detail.body.e1rm).toBeNull();
+    expect(detail.body.e1rm).toMatchObject({ value: '184.96' });
     expect(unbound.status).toBe(403);
     expect(unbound.body).toEqual({ error: 'AUTHORIZATION_FORBIDDEN' });
     expect(student.status).toBe(403);
@@ -1092,6 +1092,204 @@ describe('spec 051 exercise history detail', () => {
     assumed: false,
     has_video: videoId !== null,
     video_id: videoId,
+  });
+
+  describe('cancelled sets in exercise history', () => {
+    async function cancelledSet(ctx: TestContext, planExerciseId: string, date = '2026-10-16') {
+      const log = itemAt(await record(ctx, planExerciseId, date), 0);
+      await ctx.db
+        .updateTable('set_logs')
+        .set({ completed: false, weight_kg: '170.00', reps: 8 })
+        .where('id', '=', log.id)
+        .execute();
+      return log.id;
+    }
+
+    async function attachVideo(ctx: TestContext, logId: string) {
+      return ctx.db
+        .insertInto('attachments')
+        .values({
+          owner_id: ids.trainee,
+          kind: 'set_video',
+          oss_key: 'stats/cancelled.mp4',
+          content_type: 'video/mp4',
+          size_bytes: 100,
+          set_log_id: logId,
+          source_coach_id: ids.coach,
+          part_count: 1,
+          status: 'ready',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    }
+
+    it('omits an entirely cancelled exercise on an unfinished day from all four views', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const exercise = itemAt(planExerciseIds, 0);
+      await prescribe(ctx, exercise, [8]);
+      await cancelledSet(ctx, exercise);
+
+      const response = await detail({ sets: 1 });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        recent_sessions: [],
+        recent_bricks: [],
+        filtered_sessions: [],
+        rep_prs: [],
+        e1rm: null,
+      });
+      expect(response.body.by_set_count).toEqual({});
+    });
+
+    it('keeps the original index and prescription but counts only the remaining set', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const exercise = itemAt(planExerciseIds, 0);
+      await prescribe(ctx, exercise, [8, 8]);
+      await cancelledSet(ctx, exercise);
+      await record(ctx, exercise, '2026-10-16', [1]);
+
+      const response = await detail({ sets: 2, reps: 8 });
+
+      expect(response.status).toBe(200);
+      expect(response.body.recent_sessions).toEqual([
+        { date: '2026-10-16', sets: [expectedSet(1)] },
+      ]);
+      for (const entries of [response.body.recent_bricks, response.body.filtered_sessions]) {
+        expect(entries).toMatchObject([
+          { prescribed: { sets: 2, reps: 8 }, sets: [expectedSet(1)] },
+        ]);
+        expect(entries[0].planned_sets).toHaveLength(2);
+      }
+      expect(response.body.by_set_count).toEqual({
+        '1': [
+          {
+            date: '2026-10-16',
+            set_count: 1,
+            best_weight_kg: '100.00',
+            total_reps: 2,
+            completed_sets: 1,
+          },
+        ],
+      });
+    });
+
+    it('keeps missed sets only for the completed plan day even on the same date', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const finished = itemAt(planExerciseIds, 0);
+      for (const exercise of [finished, itemAt(planExerciseIds, 1)]) {
+        await prescribe(ctx, exercise, [8]);
+        await cancelledSet(ctx, exercise);
+      }
+      const { plan_day_id } = await ctx.db
+        .selectFrom('plan_exercises')
+        .select('plan_day_id')
+        .where('id', '=', finished)
+        .executeTakeFirstOrThrow();
+      await ctx.db
+        .insertInto('plan_day_completions')
+        .values({ plan_day_id, student_id: ids.trainee, source: 'manual' })
+        .execute();
+
+      const response = await detail({ sets: 1 });
+
+      expect(response.status).toBe(200);
+      const sets = [{ set_index: 0, completed: false, weight_kg: '170.00', reps: 8 }];
+      expect(response.body.recent_sessions).toMatchObject([{ sets }]);
+      for (const entries of [response.body.recent_bricks, response.body.filtered_sessions]) {
+        expect(entries).toMatchObject([{ plan_exercise_id: finished, sets }]);
+      }
+      expect(response.body.by_set_count['1']).toMatchObject([{ completed_sets: 0, total_reps: 8 }]);
+    });
+
+    it('retains video, failed and system-filled sets on an unfinished day', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const exercise = itemAt(planExerciseIds, 0);
+      await prescribe(ctx, exercise, [8, 8, 8]);
+      const video = await attachVideo(ctx, await cancelledSet(ctx, exercise));
+      const rows = await record(ctx, exercise, '2026-10-16', [1, 2]);
+      await ctx.db
+        .updateTable('set_logs')
+        .set({ completed: false, failed: true })
+        .where('id', '=', itemAt(rows, 0).id)
+        .execute();
+      await ctx.db
+        .updateTable('set_logs')
+        .set({ completed: false, filled_by: 'hold', assumed: true })
+        .where('id', '=', itemAt(rows, 1).id)
+        .execute();
+
+      const response = await detail({ sets: 3 });
+
+      expect(response.status).toBe(200);
+      for (const key of ['recent_sessions', 'recent_bricks', 'filtered_sessions']) {
+        expect(response.body[key]).toMatchObject([
+          {
+            sets: [
+              { set_index: 0, has_video: true, video_id: video.id },
+              { set_index: 1, failed: true },
+              { set_index: 2, assumed: true },
+            ],
+          },
+        ]);
+      }
+      expect(response.body.by_set_count['3']).toMatchObject([{ completed_sets: 0 }]);
+    });
+
+    it('excludes a log detached by a prescription edit even if a video arrives later', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const exercise = itemAt(planExerciseIds, 0);
+      await prescribe(ctx, exercise, [8]);
+      const id = await cancelledSet(ctx, exercise);
+      const set = await ctx.db
+        .selectFrom('plan_sets')
+        .select('id')
+        .where('plan_exercise_id', '=', exercise)
+        .executeTakeFirstOrThrow();
+      const edit = await request(ctx.app)
+        .patch(`/plans/sets/${set.id}`)
+        .set(auth(ctx.coachToken))
+        .send({ target_value: '150' });
+      expect(edit.status).toBe(200);
+      expect(
+        await ctx.db
+          .selectFrom('set_logs')
+          .select('plan_exercise_id')
+          .where('id', '=', id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ plan_exercise_id: null });
+      await attachVideo(ctx, id);
+
+      const response = await detail({ sets: 1 });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        recent_sessions: [],
+        recent_bricks: [],
+        filtered_sessions: [],
+      });
+      expect(response.body.by_set_count).toEqual({});
+    });
+
+    it('skips the newest cancellation before taking five sessions and three per count', async () => {
+      const { ctx, planExerciseIds, detail } = await historyFixture();
+      const dates = ['2026-10-15', '2026-10-14', '2026-10-13', '2026-10-12', '2026-10-11'];
+      for (const [index, exercise] of planExerciseIds.entries()) {
+        await prescribe(ctx, exercise, [8]);
+        if (index === 0) await cancelledSet(ctx, exercise);
+        else await record(ctx, exercise, itemAt(dates, index - 1));
+      }
+
+      const response = await detail({ sets: 1 });
+
+      expect(response.status).toBe(200);
+      for (const key of ['recent_sessions', 'recent_bricks', 'filtered_sessions']) {
+        expect(response.body[key]).toMatchObject(dates.map((date) => ({ date })));
+      }
+      expect(response.body.by_set_count['1']).toMatchObject(
+        dates.slice(0, 3).map((date) => ({ date })),
+      );
+    });
   });
 
   it('preserves the complete legacy detail response except for video_id without sets', async () => {

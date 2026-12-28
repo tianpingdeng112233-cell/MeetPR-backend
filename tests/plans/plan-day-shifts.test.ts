@@ -190,6 +190,7 @@ async function makeContext(configOverride: Partial<Config> = {}): Promise<TestCo
     );
 
     CREATE TABLE set_logs (
+      coach_rpe NUMERIC(3,1),
       plan_day_id UUID REFERENCES plan_days(id) ON DELETE SET NULL,
       is_warmup BOOLEAN NOT NULL DEFAULT FALSE,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -209,6 +210,8 @@ async function makeContext(configOverride: Partial<Config> = {}): Promise<TestCo
       logged_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (student_id, plan_exercise_id, set_index)
     );
+    CREATE TABLE attachments (set_log_id UUID);
+    CREATE TABLE messages (set_ref JSONB);
 
     CREATE TABLE plan_shift_batches (
       kind TEXT NOT NULL DEFAULT 'shift',
@@ -510,7 +513,22 @@ describe('coached student whole-plan shifts', () => {
     expect(response.body).toEqual({ error: 'SHIFT_ONLY_TODAY' });
   });
 
-  it("rejects POST after today's course has any set log", async () => {
+  it('allows shifting and undoing today after cancellation without detaching the log', async () => {
+    const ctx = await makeContext();
+    const { plan, days } = await seedPlan(ctx, { dayOffsets: [0] });
+    await addLog(ctx, first(days).id);
+    await ctx.db.updateTable('set_logs').set({ completed: false }).execute();
+    const path = `/plans/${plan.id}/shift`;
+    expect((await request(ctx.app).post(path).set(auth(ctx.traineeToken))).status).toBe(201);
+    expect((await request(ctx.app).delete(path).set(auth(ctx.traineeToken))).status).toBe(204);
+    const row = await ctx.db
+      .selectFrom('set_logs')
+      .select('plan_exercise_id')
+      .executeTakeFirstOrThrow();
+    expect(row.plan_exercise_id).not.toBeNull();
+  });
+
+  it("rejects POST after today's course has a completed set", async () => {
     const ctx = await makeContext();
     const { plan, days } = await seedPlan(ctx, { dayOffsets: [0] });
     await addLog(ctx, first(days).id);
