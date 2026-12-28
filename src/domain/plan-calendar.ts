@@ -177,7 +177,7 @@ export function planDayDates<T extends CalendarPlanDay>(
   }));
 }
 
-/** Training days arrive in plan order, even after their dates have changed. */
+/** Completed days reserve their dates without raising the lower bound. */
 export function trainingDateWindow(
   plan: CalendarPlan & { coach_id: string | null },
   training: readonly PlanDayDates[],
@@ -185,16 +185,13 @@ export function trainingDateWindow(
   siblings: readonly { coach_id: string | null; firstTrainingDate: string | null }[],
 ) {
   const start = normalizeDateOnly(plan.start_date);
-  let latestCompleted = '';
   let lastCoachDate = '';
   let hasUnfinished = false;
-  for (const { day, effectiveDate, coachDate } of training) {
+  for (const { day, coachDate } of training) {
     if (!completed.has(day.id)) hasUnfinished = true;
-    if (!hasUnfinished && effectiveDate > latestCompleted) latestCompleted = effectiveDate;
     if (coachDate > lastCoachDate) lastCoachDate = coachDate;
   }
-  // No YYYY-MM-DD target exists after a completion on the last API date.
-  if (!hasUnfinished || latestCompleted === '9999-12-31') return undefined;
+  if (!hasUnfinished) return undefined;
 
   let next: string | null = null;
   for (const { coach_id, firstTrainingDate } of siblings) {
@@ -203,7 +200,7 @@ export function trainingDateWindow(
     if (!next || firstTrainingDate < next) next = firstTrainingDate;
   }
   return {
-    from: latestCompleted >= start ? addDays(latestCompleted, 1) : start,
+    from: start,
     to: next ? addDays(next, -1) : null,
   };
 }

@@ -2,7 +2,7 @@ import type { CompetitionStance, DeadliftStyle, LiftFamily, SquatStance } from '
 
 export const E1RM_POLICY = {
   maximumReps: 10,
-  maximumDeadliftReps: 5,
+  maximumDeadliftReps: 6,
   rollingWindowDays: 28,
   prNoiseRatio: 0.03,
   softJumpRatio: 0.1,

@@ -164,7 +164,7 @@ describe('exercise stats overview aggregates', () => {
         log({
           main_lift_family: 'deadlift',
           competition_stance: 'conventional',
-          reps: 6,
+          reps: 7,
           weight_kg: '300.00',
         }),
         log({ logged_date: '2026-04-01', weight_kg: '400.00' }),

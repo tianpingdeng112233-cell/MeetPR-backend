@@ -62,6 +62,7 @@ describe('coach bind request queue', () => {
       muscle_groups_to_strengthen: null,
       gym_tier: null,
       is_competing: null,
+      competition_event: 'three_lift',
       competition_date: null,
       target_weight_class: null,
       note_to_coach: null,
@@ -94,6 +95,7 @@ describe('coach bind request queue', () => {
         muscle_groups_to_strengthen: ['quad', 'hamstring', 'shoulder'],
         gym_tier: 'commercial',
         is_competing: true,
+        competition_event: 'bench',
         competition_date: '2026-07-25',
         target_weight_class: 'IPF 83kg',
         note_to_coach: '想突破 200kg 深蹲',
@@ -124,6 +126,7 @@ describe('coach bind request queue', () => {
     expect(onboarding.muscle_groups_to_strengthen).toEqual(['quad', 'hamstring', 'shoulder']);
     expect(onboarding.gym_tier).toBe('commercial');
     expect(onboarding.is_competing).toBe(true);
+    expect(onboarding.competition_event).toBe('bench');
     expect(onboarding.competition_date).toBe('2026-07-25');
     expect(onboarding.target_weight_class).toBe('IPF 83kg');
     expect(onboarding.note_to_coach).toBe('想突破 200kg 深蹲');

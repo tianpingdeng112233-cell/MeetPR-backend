@@ -3,14 +3,22 @@ import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { hasAcceptedBond } from '../db/bonds';
 import {
   LIFT_FAMILIES,
+  MEET_EVENTS,
   type Database,
-  type Gender,
   type LiftFamily,
+  type MeetEvent,
   type MeetResultsTable,
 } from '../db/types';
-import { attemptGood, bestAttempts, glPoints, meetTotal } from '../domain/meet-result';
+import {
+  attemptGood,
+  bestAttempts,
+  glPoints,
+  includesLift,
+  meetResultKg,
+  type MeetBest,
+} from '../domain/meet-result';
 import type { MeetResultInput } from '../routes/meet-result-input';
-import { localCalendarDate, utcDateOnly } from '../utils/date';
+import { localCalendarDate, utcDate, utcDateOnly } from '../utils/date';
 import { setStudentOneRm, type OneRmPatch } from './onboarding';
 import { dateOnly, decimal } from './serialization';
 
@@ -39,7 +47,7 @@ function bestTotalId(rows: Meet[]) {
   let highest = -Infinity;
   let id: string | undefined;
   for (const row of rows) {
-    if (row.total_kg !== null && Number(row.total_kg) >= highest) {
+    if (row.event === 'three_lift' && row.total_kg !== null && Number(row.total_kg) >= highest) {
       highest = Number(row.total_kg);
       id = row.id;
     }
@@ -47,7 +55,16 @@ function bestTotalId(rows: Meet[]) {
   return id;
 }
 
+const resultField = {
+  three_lift: 'total_kg',
+  bench: 'bench_best_kg',
+  deadlift: 'deadlift_best_kg',
+} as const;
+
 function summary(row: Meet, winner: string | undefined) {
+  const threeLift = row.event === 'three_lift';
+  const result = decimal(row[resultField[row.event]], 2);
+  const gl = row.event === 'deadlift' ? null : decimal(row.gl_points, 2);
   return {
     id: row.id,
     name: row.name,
@@ -57,11 +74,14 @@ function summary(row: Meet, winner: string | undefined) {
     equipment: row.equipment,
     place: row.place,
     entry_mode: row.entry_mode,
+    event: row.event,
+    result_kg: result,
+    result_gl: gl,
     squat_best_kg: decimal(row.squat_best_kg, 2),
     bench_best_kg: decimal(row.bench_best_kg, 2),
     deadlift_best_kg: decimal(row.deadlift_best_kg, 2),
-    total_kg: decimal(row.total_kg, 2),
-    gl_points: decimal(row.gl_points, 2),
+    total_kg: threeLift ? result : null,
+    gl_points: threeLift ? gl : null,
     is_total_pr: row.id === winner,
   };
 }
@@ -70,14 +90,23 @@ async function detail(db: Db, student: string, id: string) {
   const rows = await history(db, student);
   const row = rows.find((r) => r.id === id);
   if (!row) return null;
-  const previous = rows.filter((r) => dateOnly(r.meet_date) < dateOnly(row.meet_date));
-  const previousTotal = previous.find((r) => r.total_kg !== null)?.total_kg ?? null;
+  const previous = rows.filter(
+    (r) => r.event === row.event && dateOnly(r.meet_date) < dateOnly(row.meet_date),
+  );
+  const field = resultField[row.event];
+  const previousResult = previous.find((r) => r[field] !== null)?.[field] ?? null;
+  const resultDelta =
+    row[field] !== null && previousResult !== null
+      ? (Number(row[field]) - Number(previousResult)).toFixed(2)
+      : null;
   function newRecord(field: 'total_kg' | 'squat_best_kg' | 'bench_best_kg' | 'deadlift_best_kg') {
     const value = row?.[field];
     return (
       value != null && previous.every((r) => r[field] === null || Number(value) > Number(r[field]))
     );
   }
+  const resultRecord = previousResult !== null && newRecord(field);
+  const threeLift = row.event === 'three_lift';
   const attempts =
     row.entry_mode === 'attempts'
       ? await db
@@ -94,16 +123,15 @@ async function detail(db: Db, student: string, id: string) {
     lights_recorded: row.lights_recorded,
     from_target: row.from_target,
     attempts: attempts.map((a) => ({ ...a, weight_kg: decimal(a.weight_kg, 2) })),
+    result_record: resultRecord,
+    previous_result_delta_kg: resultDelta,
     records: {
-      total: previousTotal !== null && newRecord('total_kg'),
-      squat: newRecord('squat_best_kg'),
-      bench: newRecord('bench_best_kg'),
-      deadlift: newRecord('deadlift_best_kg'),
+      total: threeLift && resultRecord,
+      squat: threeLift && newRecord('squat_best_kg'),
+      bench: threeLift && newRecord('bench_best_kg'),
+      deadlift: threeLift && newRecord('deadlift_best_kg'),
     },
-    previous_total_delta_kg:
-      row.total_kg !== null && previousTotal !== null
-        ? (Number(row.total_kg) - Number(previousTotal)).toFixed(2)
-        : null,
+    previous_total_delta_kg: threeLift ? resultDelta : null,
   };
 }
 
@@ -111,26 +139,60 @@ function userRow(trx: Transaction<Database>, student: string) {
   return trx.selectFrom('users').select('timezone').where('id', '=', student);
 }
 
-function scoreEntry(input: MeetResultInput, gender: Gender | null) {
-  const attempts =
-    input.entry_mode === 'best'
-      ? []
-      : input.attempts.map((a) => {
-          const lights = input.lights_recorded && a.weight_kg !== null ? (a.lights ?? null) : null;
-          return {
-            lift: a.lift,
-            attempt_no: a.attempt_no,
-            weight_kg: a.weight_kg,
-            lights,
-            good: attemptGood(a.weight_kg, lights, a.good ?? null),
-          };
-        });
-  const best = input.entry_mode === 'best' ? input.best : bestAttempts(attempts);
-  const total = meetTotal(best);
-  const points = glPoints(total, input.bodyweight_kg, gender, input.equipment);
-  if (points !== null && Math.abs(Number(points)) >= 10000)
-    throw new InvalidMeetFields(['bodyweight_kg']);
+function submittedBest(
+  event: MeetEvent,
+  best: Extract<MeetResultInput, { entry_mode: 'best' }>['best'],
+): MeetBest {
+  const missing = LIFT_FAMILIES.filter(
+    (lift) => includesLift(event, lift) && best[lift] === undefined,
+  );
+  if (LIFT_FAMILIES.some((lift) => !includesLift(event, lift) && best[lift] != null))
+    throw new InvalidMeetFields(['best']);
+  if (missing.length) throw new InvalidMeetFields(missing.map((lift) => `best.${lift}`));
+  return { squat: best.squat ?? null, bench: best.bench ?? null, deadlift: best.deadlift ?? null };
+}
+
+function submittedAttempts(
+  event: MeetEvent,
+  input: Extract<MeetResultInput, { entry_mode: 'attempts' }>,
+) {
+  // Check the effective event first, then report verdict errors using the
+  // original slot indices even when the client sent six padding slots.
+  const verdict = input.lights_recorded ? 'lights' : 'good';
+  const unused = input.lights_recorded ? 'good' : 'lights';
+  const fields: string[] = [];
+  const slots = input.attempts.filter((a, index) => {
+    if (!includesLift(event, a.lift)) {
+      if (a.weight_kg !== null) throw new InvalidMeetFields(['attempts']);
+      return false;
+    }
+    if (a[unused] != null) fields.push(`attempts.${String(index)}.${unused}`);
+    if (a.weight_kg !== null && a[verdict] == null)
+      fields.push(`attempts.${String(index)}.${verdict}`);
+    return true;
+  });
+  // The schema already guarantees unique (lift, attempt_no) pairs.
+  if (slots.length !== (event === 'three_lift' ? 9 : 3)) throw new InvalidMeetFields(['attempts']);
+  if (fields.length) throw new InvalidMeetFields(fields);
+  return slots.map((a) => {
+    const lights = input.lights_recorded && a.weight_kg !== null ? (a.lights ?? null) : null;
+    return {
+      lift: a.lift,
+      attempt_no: a.attempt_no,
+      weight_kg: a.weight_kg,
+      lights,
+      good: attemptGood(a.weight_kg, lights, a.good ?? null),
+    };
+  });
+}
+
+function scoreEntry(input: MeetResultInput, event: MeetEvent) {
+  const attempts = input.entry_mode === 'best' ? [] : submittedAttempts(event, input);
+  const best =
+    input.entry_mode === 'best' ? submittedBest(event, input.best) : bestAttempts(attempts);
+  const result = meetResultKg(event, best);
   const values = {
+    event,
     name: input.name,
     meet_date: input.meet_date,
     federation: input.federation,
@@ -143,25 +205,25 @@ function scoreEntry(input: MeetResultInput, gender: Gender | null) {
     squat_best_kg: best.squat,
     bench_best_kg: best.bench,
     deadlift_best_kg: best.deadlift,
-    total_kg: total,
-    gl_points: points,
+    total_kg: event === 'three_lift' ? result : null,
   };
-  return { values, attempts };
+  return { values, attempts, result };
 }
 
 export async function saveMeet(db: Db, student: string, input: MeetResultInput, id?: string) {
   return db.transaction().execute(async (trx) => {
     const { timezone } = await userRow(trx, student).forUpdate().executeTakeFirstOrThrow();
-    if (
-      id &&
-      !(await trx
-        .selectFrom('meet_results')
-        .select('id')
-        .where('id', '=', id)
-        .where('student_id', '=', student)
-        .executeTakeFirst())
-    )
-      return null;
+    const existing = id
+      ? await trx
+          .selectFrom('meet_results')
+          .select('event')
+          .where('id', '=', id)
+          .where('student_id', '=', student)
+          .executeTakeFirst()
+      : undefined;
+    if (id && !existing) return null;
+    const event = input.event ?? existing?.event ?? 'three_lift';
+    const { values, attempts, result } = scoreEntry(input, event);
     const now = new Date();
     let today: string;
     try {
@@ -200,7 +262,10 @@ export async function saveMeet(db: Db, student: string, input: MeetResultInput, 
       throw new InvalidMeetFields(['from_target']);
     }
 
-    const { values, attempts } = scoreEntry(input, gender);
+    // Persist the event's score at weigh-in. Only three-lift GL uses the legacy API field.
+    const gl_points = glPoints(result, input.bodyweight_kg, gender, input.equipment, event);
+    if (gl_points !== null && Math.abs(Number(gl_points)) >= 10000)
+      throw new InvalidMeetFields(['bodyweight_kg']);
     if (profile.gender === null || clearTarget) {
       await trx
         .updateTable('student_onboarding_profiles')
@@ -208,6 +273,7 @@ export async function saveMeet(db: Db, student: string, input: MeetResultInput, 
           ...(profile.gender === null && { gender }),
           ...(clearTarget && {
             is_competing: false,
+            competition_event: 'three_lift',
             competition_date: null,
             target_weight_class: null,
           }),
@@ -219,14 +285,14 @@ export async function saveMeet(db: Db, student: string, input: MeetResultInput, 
     const saved = id
       ? await trx
           .updateTable('meet_results')
-          .set({ ...values, updated_at: now })
+          .set({ ...values, gl_points, updated_at: now })
           .where('student_id', '=', student)
           .where('id', '=', id)
           .returning('id')
           .executeTakeFirstOrThrow()
       : await trx
           .insertInto('meet_results')
-          .values({ ...values, student_id: student, from_target: input.from_target })
+          .values({ ...values, gl_points, student_id: student, from_target: input.from_target })
           .returning('id')
           .executeTakeFirstOrThrow();
     if (id) await trx.deleteFrom('meet_result_attempts').where('meet_result_id', '=', id).execute();
@@ -258,19 +324,20 @@ export function studentMeetList(db: Db, student: string) {
     const rows = await history(trx, student);
     const profile = await trx
       .selectFrom('student_onboarding_profiles')
-      .select(['is_competing', 'competition_date', 'target_weight_class'])
+      .select(['is_competing', 'competition_event', 'competition_date', 'target_weight_class'])
       .where('user_id', '=', student)
       .executeTakeFirst();
     let target = null;
     if (profile?.is_competing && profile.competition_date) {
       const date = dateOnly(profile.competition_date);
       target = {
+        event: profile.competition_event,
         competition_date: date,
         target_weight_class: profile.target_weight_class,
         recorded: rows.some((row) => row.from_target && dateOnly(row.meet_date) === date),
       };
     }
-    return { items: summaries(rows), target };
+    return { items: summaries(rows), target, events: MEET_EVENTS };
   });
 }
 
@@ -292,40 +359,90 @@ function trainingOneRm(row: TrainingOneRm | undefined): TrainingOneRm {
   };
 }
 
-function coachPrompt(row: Meet | undefined, oneRm: TrainingOneRm) {
-  if (row?.one_rm_prompt_resolved_at !== null) return null;
+type PromptMeet = Pick<
+  Meet,
+  'id' | 'name' | 'meet_date' | 'event' | 'one_rm_prompt_resolved_at' | `${LiftFamily}_best_kg`
+>;
+
+function promptWindowStart(meetDate: string) {
+  const start = utcDate(meetDate);
+  start.setUTCDate(start.getUTCDate() - 7);
+  return utcDateOnly(start);
+}
+
+// Newest first. Even a resolved meet or a miss anchors the lift's window.
+function coachPrompt(rows: PromptMeet[], oneRm: TrainingOneRm) {
+  let titleIndex = rows.length;
   const lifts = LIFT_FAMILIES.flatMap((lift) => {
-    const meetKg = row[`${lift}_best_kg`];
     const current = oneRm[`${lift}_1rm_kg`];
-    return meetKg !== null && current !== null && Number(meetKg) > Number(current)
-      ? [{ lift, meet_kg: Number(meetKg).toFixed(2), current_one_rm_kg: current }]
-      : [];
+    if (current === null) return [];
+    let start: string | undefined;
+    let latestUnresolved = rows.length;
+    let highest = Number(current);
+    let bestDate: string | undefined;
+    for (const [index, row] of rows.entries()) {
+      if (!includesLift(row.event, lift)) continue;
+      const date = dateOnly(row.meet_date);
+      start ??= promptWindowStart(date);
+      if (date < start) break;
+      if (row.one_rm_prompt_resolved_at !== null) continue;
+
+      // Resolve through the latest unhandled meet, even when an earlier one was heavier.
+      latestUnresolved = Math.min(latestUnresolved, index);
+      const kg = row[`${lift}_best_kg`];
+      if (kg !== null && Number(kg) > highest) {
+        highest = Number(kg);
+        bestDate = date;
+      }
+    }
+    if (!bestDate) return [];
+    titleIndex = Math.min(titleIndex, latestUnresolved);
+    return [{ lift, meet_kg: highest.toFixed(2), current_one_rm_kg: current, meet_date: bestDate }];
   });
-  return lifts.length
+  const row = rows[titleIndex];
+  return row
     ? { meet_result_id: row.id, meet_date: dateOnly(row.meet_date), name: row.name, lifts }
     : null;
 }
 
 export async function overviewMeetPrompts(db: Db, studentIds: string[]) {
   if (!studentIds.length) return [];
-  const latest = await db
+  // Keep every meet in the same order as history(), including resolved window anchors.
+  const meets = await db
     .selectFrom('meet_results as m')
     .leftJoin('student_onboarding_profiles as profile', 'profile.user_id', 'm.student_id')
-    .selectAll('m')
-    .select(['profile.squat_1rm_kg', 'profile.bench_1rm_kg', 'profile.deadlift_1rm_kg'])
+    .select([
+      'm.student_id',
+      'm.id',
+      'm.name',
+      'm.meet_date',
+      'm.event',
+      'm.one_rm_prompt_resolved_at',
+      'm.squat_best_kg',
+      'm.bench_best_kg',
+      'm.deadlift_best_kg',
+      'profile.squat_1rm_kg',
+      'profile.bench_1rm_kg',
+      'profile.deadlift_1rm_kg',
+    ])
     .where('m.student_id', 'in', studentIds)
-    .distinctOn('m.student_id')
     .orderBy('m.student_id')
     .orderBy('m.meet_date', 'desc')
     .orderBy('m.created_at', 'desc')
     .orderBy('m.id', 'desc')
     .execute();
-  return latest
-    .flatMap((row) => {
-      const prompt = coachPrompt(row, trainingOneRm(row));
+  const byStudent = new Map<string, typeof meets>();
+  for (const row of meets) {
+    const group = byStudent.get(row.student_id);
+    if (group) group.push(row);
+    else byStudent.set(row.student_id, [row]);
+  }
+  return [...byStudent]
+    .flatMap(([student_id, rows]) => {
+      const prompt = coachPrompt(rows, trainingOneRm(rows[0]));
       if (!prompt) return [];
       const { meet_result_id, meet_date, name } = prompt;
-      return [{ student_id: row.student_id, meet_result_id, meet_date, name }];
+      return [{ student_id, meet_result_id, meet_date, name }];
     })
     .sort((a, b) => b.meet_date.localeCompare(a.meet_date));
 }
@@ -336,7 +453,7 @@ export function coachMeetList(db: Db, student: string, coach: string) {
     await userRow(trx, student).forShare().executeTakeFirstOrThrow();
     const rows = await history(trx, student);
     const current = trainingOneRm(await oneRmRow(trx, student).executeTakeFirst());
-    return { items: summaries(rows), one_rm_prompt: coachPrompt(rows[0], current) };
+    return { items: summaries(rows), one_rm_prompt: coachPrompt(rows, current) };
   });
 }
 
@@ -360,7 +477,7 @@ export function resolveMeetPrompt(
     if (decision.action === 'adopt') {
       const current = trainingOneRm(await oneRmRow(trx, student).forUpdate().executeTakeFirst());
       if (row.one_rm_prompt_resolved_at !== null) return { one_rm: current };
-      const prompt = coachPrompt(rows[0], current);
+      const prompt = coachPrompt(rows, current);
       if (prompt?.meet_result_id !== id) throw new InvalidMeetFields(['meet_result_id']);
       const eligible = prompt.lifts.map(({ lift }) => `${lift}_1rm_kg`);
       if (Object.keys(decision.one_rm).some((field) => !eligible.includes(field)))

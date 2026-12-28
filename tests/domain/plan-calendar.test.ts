@@ -162,9 +162,9 @@ describe('training date window', () => {
     }),
   );
 
-  it('starts after the latest completion in the leading run only', () => {
+  it('starts at the plan start even with completed days before and after an unfinished day', () => {
     expect(trainingDateWindow(plan, dates, new Set(['0', '1', '3']), [])).toEqual({
-      from: '2026-12-27',
+      from: '2026-12-23',
       to: null,
     });
   });
