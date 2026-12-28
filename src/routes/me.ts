@@ -61,7 +61,9 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         return;
       }
       const params = z
-        .object({ key: z.enum(['student_week_dates', 'student_history_picker']) })
+        .object({
+          key: z.enum(['student_week_dates', 'student_history_picker', 'student_date_calendar']),
+        })
         .safeParse(req.params);
       if (!params.success) {
         res.status(400).json(validationEnvelope(params.error));
