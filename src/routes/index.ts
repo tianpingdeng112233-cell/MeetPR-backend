@@ -52,6 +52,7 @@ import { studentReadinessRouter } from './readiness';
 import { studentReviewsRouter } from './reviews';
 import { setsRouter, studentSetsRouter } from './sets';
 import { coachSignalsRouter, studentSignalsRouter } from './signals';
+import { selfTrainRouter } from './self-train';
 import { appFeedbackRouter } from './app-feedback';
 import { studentRouter } from './student';
 import { studentTrainingStreakRouter } from './training-streak';
@@ -188,6 +189,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
       pushEnabled: deps.config.PUSH_ENABLED,
     }),
   );
+  app.use('/self-train', deps.requireAuth, selfTrainRouter(deps));
   app.use('/exercises', deps.requireAuth, exercisesRouter({ db: deps.db }));
   app.use(
     '/sets',
