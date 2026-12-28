@@ -9,6 +9,7 @@ import {
   type TestContext,
 } from '../helpers/studentActions';
 import { request } from '../helpers/inMemoryRequest';
+import { supertestApp } from '../helpers/supertest';
 
 let ctx: TestContext;
 beforeEach(async () => {
@@ -28,7 +29,7 @@ const plans = [1, 8, 15].map((d, i) => ({
 }));
 const body = { trainee_id: ids.trainee, name: '  Spring  ', plans };
 function post(payload: object = body) {
-  return request(ctx.app).post('/plan-groups').set(auth(ctx.coachToken)).send(payload);
+  return supertestApp(ctx.app).post('/plan-groups').set(auth(ctx.coachToken)).send(payload);
 }
 it('creates three successive drafts, and recalculates positions across coach reads after deletion', async () => {
   const res = await post();
@@ -129,10 +130,50 @@ it('rejects published overlap without saving the group or any drafts', async () 
   expect(await ctx.db.selectFrom('plans').select('id').execute()).toHaveLength(1);
   expect(await ctx.db.selectFrom('plan_groups').select('id').execute()).toHaveLength(0);
 });
-it('rejects a gap', async () => {
-  const res = await post({ ...body, plans: [plans[0], plans[2]] });
+it('allows gaps of one and six days in the same group and preserves cycle order', async () => {
+  const members = [
+    plans[0],
+    { ...plans[1], start_date: '2027-02-09' },
+    { ...plans[2], start_date: '2027-02-22' },
+  ];
+  const res = await post({ ...body, plans: members });
+  expect(res.status, res.text).toBe(201);
+  expect(res.body.plans).toMatchObject(
+    plans.map((plan, i) => ({
+      name: plan.name,
+      group: { ...res.body.group, position: i + 1, size: 3 },
+    })),
+  );
+});
+it.each([
+  ['a seven-day gap', '2027-02-15'],
+  ['a one-day overlap', '2027-02-07'],
+])('rejects %s without saving the group or any drafts', async (_, start_date) => {
+  const res = await post({ ...body, plans: [plans[0], { ...plans[1], start_date }] });
   expect(res.status).toBe(400);
   expect(res.body.error).toBe('plan_group_not_contiguous');
+  expect(await ctx.db.selectFrom('plans').select('id').execute()).toHaveLength(0);
+  expect(await ctx.db.selectFrom('plan_groups').select('id').execute()).toHaveLength(0);
+});
+it('rejects a published plan entirely inside the gap between cycles', async () => {
+  const { planId } = await createPublishedPlan(ctx);
+  const dates = { start_date: '2027-02-10', end_date: '2027-02-11' };
+  await ctx.db
+    .updateTable('plans')
+    .set({ ...dates, plan_weeks: 1 })
+    .where('id', '=', planId)
+    .execute();
+  const res = await post({
+    ...body,
+    plans: [plans[0], { ...plans[1], start_date: '2027-02-14' }],
+  });
+  expect(res.status, res.text).toBe(409);
+  expect(res.body).toEqual({
+    error: 'PLAN_DATES_OVERLAP',
+    conflicts: [{ id: planId, name: 'Published Block', ...dates }],
+  });
+  expect(await ctx.db.selectFrom('plans').select('id').execute()).toEqual([{ id: planId }]);
+  expect(await ctx.db.selectFrom('plan_groups').select('id').execute()).toHaveLength(0);
 });
 it.each([1, 7])('rejects %i members', async (n) => {
   expect((await post({ ...body, plans: Array(n).fill(plans[0]) })).status).toBe(400);
