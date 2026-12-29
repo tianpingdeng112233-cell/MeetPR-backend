@@ -159,6 +159,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
     );
 
     CREATE TABLE plans (
+      imported_history BOOLEAN NOT NULL DEFAULT false,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       coach_id UUID REFERENCES users(id) ON DELETE RESTRICT,
       trainee_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,

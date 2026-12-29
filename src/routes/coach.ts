@@ -66,6 +66,7 @@ export function coachRouter(deps: CoachRouterDeps): Router {
         .innerJoin('plan_days as d', 'd.plan_id', 'p.id')
         .innerJoin('plan_exercises as pe', 'pe.plan_day_id', 'd.id')
         .where('p.coach_id', '=', req.user.id)
+        .where('p.imported_history', '=', false)
         .where('pe.tempo', 'is not', null)
         .where(
           sql<boolean>`coalesce(pe.tempo -> 0 ->> 'phase', pe.tempo -> 1 ->> 'phase',

@@ -15,6 +15,8 @@ export async function listCustomExercises(db: Kysely<Database>) {
     db
       .selectFrom('plan_exercises as pe')
       .innerJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
+      .innerJoin('plans as p', 'p.id', 'pd.plan_id')
+      .where('p.imported_history', '=', false)
       .select(['pe.exercise_id', 'pd.plan_id'])
       .distinct()
       .execute(),

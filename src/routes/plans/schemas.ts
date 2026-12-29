@@ -30,7 +30,7 @@ export const CalendarDateSchema = DateSchema.refine(
 );
 const UuidSchema = z.string().uuid();
 const RowKeySchema = UuidSchema.transform((id) => id.toLowerCase());
-const NameSchema = z.string().trim().min(1).max(120);
+export const NameSchema = z.string().trim().min(1).max(120);
 // Relaxed from {1, 4} to any 1..52 weeks for imported multi-week plans (spec 043
 // §G). The DB CHECK (migration 0020) and SMALLINT column mirror this range.
 const PlanWeeksSchema = z.number().int().min(1).max(52);
@@ -651,6 +651,27 @@ const BatchPlanPatchSchema = z
   })
   .strict()
   .superRefine(validateDateOrder);
+
+// Imported JSON may remain unassigned for months. Reject storage overflows
+// now without changing the original days/batch or pending-revision responses.
+const maxInteger = 2147483647;
+const maxSmallint = 32767;
+export const ImportReviewSchema = PendingRevisionBodySchema.extend({
+  version: PendingRevisionBodySchema.shape.version.max(maxInteger),
+}).nullable();
+const ImportDaySchema = BatchDaySchema.extend({
+  warmup_overrides: z.never().optional(),
+  sort_order: SortOrderSchema.max(maxInteger),
+}).refine((day) =>
+  day.exercises.every(
+    (exercise) =>
+      exercise.sort_order <= maxInteger &&
+      exercise.sets.every((set) => set.set_number <= maxSmallint),
+  ),
+);
+export const ImportContentSchema = z
+  .object({ upsert_days: z.array(ImportDaySchema).max(MAX_UPSERT_DAYS) })
+  .strict();
 
 export const BatchDaysBodySchema = z
   .object({

@@ -95,6 +95,7 @@ function numberedDays(db: Kysely<Database>, studentId: string) {
       qb
         .selectFrom('plans as p')
         .innerJoin('plan_days as d', 'd.plan_id', 'p.id')
+        .where('p.imported_history', '=', false)
         .where('p.trainee_id', '=', studentId)
         .where('d.is_rest', '=', false)
         .where('d.is_placeholder', '=', false)

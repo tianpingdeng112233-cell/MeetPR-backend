@@ -14,6 +14,7 @@ export async function ownsExerciseRef(
       .innerJoin('plans as p', 'p.id', 'pd.plan_id')
       .select('pd.id')
       .where('pd.id', '=', ref.plan_day_id)
+      .where('p.imported_history', '=', false)
       .where('p.trainee_id', '=', studentId)
       .executeTakeFirst();
     if (!day) return false;
@@ -25,6 +26,7 @@ export async function ownsExerciseRef(
       .innerJoin('plans as p', 'p.id', 'pd.plan_id')
       .select('pe.id')
       .where('pe.id', '=', ref.plan_exercise_id)
+      .where('p.imported_history', '=', false)
       .where('p.trainee_id', '=', studentId)
       .executeTakeFirst();
     if (!exercise) return false;

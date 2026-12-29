@@ -183,7 +183,7 @@ export async function lockPlanCalendarChange(
     .where('coach_id', '=', coachId)
     .forUpdate()
     .executeTakeFirst();
-  if (!plan) return null;
+  if (!plan || (scope !== 'coach' && plan.imported_history)) return null;
   return readCalendar(db, plan, scope);
 }
 

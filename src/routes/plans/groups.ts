@@ -4,7 +4,7 @@ import type { Database } from '../../db/types';
 import { assertGroupDates, planDatesErrorHandler } from '../../handlers/plan-dates';
 import { requireRole } from '../../middleware/auth';
 import { requirePlan } from '../../services/coach-entitlements';
-import { draftAccess, draftEnd, insertDraft } from './drafts';
+import { draftAccess, draftEnd, insertPlan } from './drafts';
 import { utcDate } from '../../utils/date';
 import { route, validationEnvelope } from '../http';
 import { CreatePlanGroupBodySchema } from './schemas';
@@ -95,7 +95,7 @@ export function planGroupsRouter(db: Db, billingEnforced: boolean) {
           .returning(['id', 'name'])
           .executeTakeFirstOrThrow();
         const rows = [];
-        for (const plan of plans) rows.push(await insertDraft(trx, user.id, plan, group.id));
+        for (const plan of plans) rows.push(await insertPlan(trx, user.id, plan, group.id));
         return {
           body: {
             group,

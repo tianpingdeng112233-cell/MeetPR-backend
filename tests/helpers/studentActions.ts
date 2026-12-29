@@ -166,6 +166,8 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
     );
 
     CREATE TABLE plans (
+      imported_history boolean NOT NULL DEFAULT false,
+      date_estimated boolean NOT NULL DEFAULT false,
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       coach_id UUID REFERENCES users(id) ON DELETE RESTRICT,
       trainee_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -185,6 +187,18 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       anchor_weekday SMALLINT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    CREATE TABLE plan_import_items (
+      id uuid primary key default gen_random_uuid(),
+      coach_id uuid references users(id) on delete cascade,
+      client_key uuid, student_label text,
+      trainee_id uuid references users(id) on delete cascade,
+      plan_id uuid references plans(id) on delete cascade,
+      name text, start_date date, plan_weeks integer, date_estimated boolean,
+      content_hash text, content jsonb, review jsonb,
+      created_at timestamptz default now(), assigned_at timestamptz,
+      unique(coach_id,client_key)
     );
 
     CREATE TABLE plan_pending_revisions (

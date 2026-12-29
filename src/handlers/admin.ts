@@ -148,6 +148,7 @@ function toAdminUser(row: SafeUserRow, bonds: BondIndex): AdminUser {
 function planSummaryQuery(db: Kysely<Database>) {
   return db
     .selectFrom('plans as p')
+    .where('p.imported_history', '=', false)
     .leftJoin('coach_profiles as cp', 'cp.user_id', 'p.coach_id')
     .leftJoin('student_profiles as sp', 'sp.user_id', 'p.trainee_id')
     .select([
@@ -375,13 +376,15 @@ export async function listAdminExerciseUsage(db: Kysely<Database>, locale?: Pref
     .leftJoin('exercises as official', 'official.id', 'member.canonical_exercise_id')
     .leftJoin('plan_exercises as pe', 'pe.exercise_id', 'member.id')
     .leftJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
-    .leftJoin('plans as p', 'p.id', 'pd.plan_id')
+    .leftJoin('plans as p', (join) =>
+      join.onRef('p.id', '=', 'pd.plan_id').on('p.imported_history', '=', false),
+    )
     .select([
       exerciseId.as('exercise_id'),
       name.as('name'),
       type.as('exercise_type'),
       owner.as('exercise_owner'),
-      sql<string>`count(pe.id)`.as('plan_count'),
+      sql<string>`count(p.id)`.as('plan_count'),
       sql<string>`count(distinct p.coach_id)`.as('coach_count'),
     ])
     .groupBy([exerciseId, name, type, owner])

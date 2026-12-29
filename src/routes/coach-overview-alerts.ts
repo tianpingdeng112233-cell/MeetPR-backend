@@ -183,6 +183,7 @@ export function coachOverviewAlertsRouter({
           .select(['p.id', 'p.trainee_id', 'p.name', 'p.status', 'p.start_date', 'p.end_date'])
           .distinct()
           .where('p.coach_id', '=', coachId)
+          .where('p.imported_history', '=', false)
           .where('p.trainee_id', 'in', studentIds)
           .where((eb) =>
             eb.or([

@@ -15,7 +15,7 @@ export function supportsReferences(req: Request): boolean {
   return targetsVersion(req) >= 3;
 }
 
-class TargetsRequireUpdate extends Error {}
+export class TargetsRequireUpdate extends Error {}
 
 export const targetsErrorHandler: ErrorRequestHandler = (error: unknown, _req, res, next) => {
   if (!(error instanceof TargetsRequireUpdate)) {
@@ -151,7 +151,6 @@ export async function lockEditableRevision(
   trx: Transaction<Database>,
   req: Request,
   planId: string,
-  deletingPlan = false,
 ): Promise<void> {
   await trx
     .selectFrom('plans')
@@ -159,6 +158,16 @@ export async function lockEditableRevision(
     .where('id', '=', planId)
     .forUpdate()
     .executeTakeFirstOrThrow();
+  await checkLockedRevision(trx, req, planId, 'edit');
+}
+
+// The caller already holds FOR UPDATE on the plan.
+export async function checkLockedRevision(
+  trx: Transaction<Database>,
+  req: Request,
+  planId: string,
+  operation: 'edit' | 'delete',
+): Promise<void> {
   if (supportsReferences(req)) return;
   const revision = await trx
     .selectFrom('plan_pending_revisions')
@@ -170,6 +179,9 @@ export async function lockEditableRevision(
     typeof revision.content === 'string'
       ? (JSON.parse(revision.content) as unknown)
       : revision.content;
-  if (hasReferences(content) || (!deletingPlan && !supportsTargets(req) && hasNewTargets(content)))
+  if (
+    hasReferences(content) ||
+    (operation === 'edit' && !supportsTargets(req) && hasNewTargets(content))
+  )
     throw new TargetsRequireUpdate();
 }
