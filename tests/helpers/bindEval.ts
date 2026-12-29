@@ -151,6 +151,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       exercise_type TEXT NOT NULL,
       main_lift_family TEXT,
       is_competition_lift BOOLEAN NOT NULL DEFAULT FALSE,
+      competition_stance TEXT,
       muscle_groups TEXT[] NOT NULL,
       equipment TEXT[] NOT NULL,
       movement_pattern TEXT[] NOT NULL DEFAULT '{}',
@@ -437,6 +438,19 @@ export async function makeContext(
   );
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
+  mem.public.registerFunction({
+    name: 'clock_timestamp',
+    returns: DataType.timestamptz,
+    impure: true,
+    implementation: () => new Date(),
+  });
+  // The coach 1RM write snapshots the heaviest logged set. No test here logs sets.
+  mem.public.none(`CREATE TABLE set_logs (
+    id uuid PRIMARY KEY, student_id uuid, exercise_id uuid, weight_kg numeric(6,2),
+    logged_date date, is_warmup boolean, completed boolean, failed boolean,
+    assumed boolean, filled_by text
+  )`);
+  mem.public.none(fs.readFileSync('db/migrations/0120-training-one-rm-changes.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);

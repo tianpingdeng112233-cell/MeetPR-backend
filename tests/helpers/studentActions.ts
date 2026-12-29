@@ -299,6 +299,11 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
 
     CREATE TABLE student_onboarding_profiles (
       user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      gender TEXT,
+      is_competing BOOLEAN,
+      competition_date DATE,
       squat_stance TEXT,
       deadlift_style TEXT,
       squat_1rm_kg NUMERIC(6,2),
@@ -597,6 +602,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
 export async function makeContext(
   logger = pino({ level: 'silent' }),
   extras: {
+    beforeOneRmMigration?: boolean;
     beforeReferenceMigration?: boolean;
     beforeTempoMigration?: boolean;
     beforeWarmupMigration?: boolean;
@@ -637,6 +643,13 @@ export async function makeContext(
   if (!extras.beforeWarmupMigration)
     mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
+  if (!extras.beforeOneRmMigration)
+    mem.public.none(fs.readFileSync('db/migrations/0120-training-one-rm-changes.sql', 'utf8'));
+  if (extras.config?.ONE_RM_AUTO_UPDATE) {
+    mem.public.none(
+      'CREATE TABLE self_train_profiles (user_id uuid PRIMARY KEY, training_mode text)',
+    );
+  }
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {

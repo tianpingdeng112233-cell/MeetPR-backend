@@ -3,6 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 
 import type { Database } from '../db/types';
+import { overviewOneRmUpdates } from '../handlers/training-one-rm';
 import { overviewMeetPrompts } from '../handlers/meet-results';
 import { buildOverviewAlerts, type OverviewAlertsInput } from '../domain/overview-alerts';
 import { requireRole } from '../middleware/auth';
@@ -28,9 +29,11 @@ const AlertStatesSchema = z.object({
 export function coachOverviewAlertsRouter({
   db,
   failedOnly = false,
+  oneRmAutoUpdate = false,
 }: {
   db: Kysely<Database>;
   failedOnly?: boolean;
+  oneRmAutoUpdate?: boolean;
 }): Router {
   const router = Router();
   router.get(
@@ -144,9 +147,11 @@ export function coachOverviewAlertsRouter({
         .execute();
       const studentIds = students.map((student) => student.id);
       const meet_prompts = await overviewMeetPrompts(db, studentIds);
+      const one_rm_updates = oneRmAutoUpdate ? await overviewOneRmUpdates(db, studentIds, now) : [];
       const alerts = (input: OverviewAlertsInput) => ({
         ...buildOverviewAlerts(input),
         meet_prompts,
+        one_rm_updates,
       });
       const empty = {
         now,

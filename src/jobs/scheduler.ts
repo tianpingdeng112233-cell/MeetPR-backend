@@ -25,7 +25,11 @@ export interface SchedulerDeps {
   logger: Logger;
   config: Pick<
     Config,
-    'SIGNALS_CRON_ENABLED' | 'PUSH_ENABLED' | 'PUSH_DAILY_DIGEST_ENABLED' | 'JWT_AUDIENCE'
+    | 'ONE_RM_AUTO_UPDATE'
+    | 'SIGNALS_CRON_ENABLED'
+    | 'PUSH_ENABLED'
+    | 'PUSH_DAILY_DIGEST_ENABLED'
+    | 'JWT_AUDIENCE'
   >;
 }
 
@@ -182,7 +186,10 @@ export function createActivityScheduler(deps: SchedulerDeps): ActivityScheduler 
         async () => {
           const now = new Date();
           try {
-            await runSessionSweep(deps.db, now);
+            await runSessionSweep(deps.db, now, deps.config.ONE_RM_AUTO_UPDATE, {
+              enabled: deps.config.PUSH_ENABLED,
+              logger: deps.logger,
+            });
           } catch (err) {
             deps.logger.error({ err }, 'activity_session_sweep_failed');
           }

@@ -48,7 +48,7 @@ function notFound(res: Response) {
   res.status(404).json({ error: 'MEET_RESULT_NOT_FOUND' });
 }
 
-export function studentMeetResultsRouter(db: Kysely<Database>) {
+export function studentMeetResultsRouter(db: Kysely<Database>, oneRmAutoUpdate = false) {
   const router = Router();
   router.use(requireRole('coached_student', 'self_train_student'));
 
@@ -66,7 +66,13 @@ export function studentMeetResultsRouter(db: Kysely<Database>) {
       req.method === 'PUT' && req.body && typeof req.body === 'object'
         ? { ...req.body, from_target: false }
         : req.body;
-    const result = await saveMeet(db, req.user.id, meetResultInput.parse(body), id.data);
+    const result = await saveMeet(
+      db,
+      req.user.id,
+      meetResultInput.parse(body),
+      id.data,
+      oneRmAutoUpdate,
+    );
     if (!result) {
       notFound(res);
       return;

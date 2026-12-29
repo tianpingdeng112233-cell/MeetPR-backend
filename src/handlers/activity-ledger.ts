@@ -6,12 +6,15 @@ import { SIGNAL_POLICY } from '../domain/signal-policy';
 import type { Logger } from '../logger';
 import { pushDisplayNameFields, tryEnqueuePushOutbox } from '../services/push-outbox';
 import { normalizeDateOnly, trainingDay } from '../utils/date';
-import { detectSetLogPr } from './pr-detection';
+import { lockOneRmStudent, reconcileOneRm, recentlyActiveStudents } from './training-one-rm';
+import { detectSetLogPr, type PrCongratsPushCandidate } from './pr-detection';
 import { sessionProgress } from './session-progress';
 
 type DbExecutor = Kysely<Database> | Transaction<Database>;
 
-interface ActivityPushOptions {
+interface ActivityOptions {
+  oneRmAutoUpdate?: boolean;
+
   enabled: boolean;
   logger: Pick<Logger, 'warn'>;
 }
@@ -99,9 +102,10 @@ export async function recordSetLogActivity(
   studentId: string,
   setLogId: string,
   now: Date = new Date(),
-  push?: ActivityPushOptions,
+  options?: ActivityOptions,
 ): Promise<void> {
-  await db.transaction().execute(async (trx) => {
+  const day = await db.transaction().execute(async (trx) => {
+    if (options?.oneRmAutoUpdate) await lockOneRmStudent(trx, studentId);
     const triggeringLog = await trx
       .selectFrom('set_logs as sl')
       .where('sl.is_warmup', '=', false)
@@ -220,6 +224,7 @@ export async function recordSetLogActivity(
         },
       });
     }
+    return { open: status === 'in_progress', startedAt };
   });
 
   // PR detection runs in its own transaction AFTER the session bookkeeping has
@@ -227,11 +232,45 @@ export async function recordSetLogActivity(
   // machine and its fact events (the route hook only warns, so that loss would
   // be permanent for a day with no further sets). Event + signal still commit
   // atomically with each other inside this transaction.
-  const prPush = await db
-    .transaction()
-    .execute((trx) => detectSetLogPr(trx, studentId, setLogId, now));
-  if (push?.enabled && prPush !== null) {
-    await tryEnqueuePushOutbox(db, push.logger, 'pr_congrats', async () => ({
+  const prPush = await db.transaction().execute(async (trx) => {
+    if (options?.oneRmAutoUpdate) await lockOneRmStudent(trx, studentId);
+    return detectSetLogPr(trx, studentId, setLogId, now);
+  });
+  await enqueuePr(db, options, prPush);
+  if (options?.oneRmAutoUpdate) {
+    const pushes: PrCongratsPushCandidate[] = [];
+    await db.transaction().execute(async (trx) => {
+      await lockOneRmStudent(trx, studentId);
+      await reconcileOneRm(trx, studentId, {
+        beforeRaise: winnerCheck(trx, studentId, now, pushes),
+        ...(day && { asOf: day.startedAt, dayOpen: day.open }),
+      });
+    });
+    for (const push of pushes) await enqueuePr(db, options, push);
+  }
+}
+
+// The winner may be a different request whose hook has not run yet. Its event and
+// signal must commit with the raise. The normal hook deduplicates by set id.
+function winnerCheck(
+  trx: Transaction<Database>,
+  student: string,
+  now: Date,
+  pushes: PrCongratsPushCandidate[],
+) {
+  return async (id: string) => {
+    const candidate = await detectSetLogPr(trx, student, id, now);
+    if (candidate) pushes.push(candidate);
+  };
+}
+
+async function enqueuePr(
+  db: Kysely<Database>,
+  options: ActivityOptions | undefined,
+  prPush: PrCongratsPushCandidate | null,
+) {
+  if (options?.enabled && prPush !== null) {
+    await tryEnqueuePushOutbox(db, options.logger, 'pr_congrats', async () => ({
       aggregateId: prPush.signalId,
       recipientId: prPush.coachId,
       payload: {
@@ -245,17 +284,24 @@ export async function recordSetLogActivity(
 }
 
 /** Archive every session whose inactivity is strictly over the policy timeout. */
-export async function sweepTimedOutSessions(db: Kysely<Database>, now: Date): Promise<void> {
+export async function sweepTimedOutSessions(
+  db: Kysely<Database>,
+  now: Date,
+  oneRmAutoUpdate = false,
+  options?: ActivityOptions,
+): Promise<void> {
   const candidates = await db
     .selectFrom('training_sessions as ts')
     .innerJoin('users as student', 'student.id', 'ts.student_id')
-    .select(['ts.id', 'student.timezone'])
+    .select(['ts.id', 'ts.student_id', 'student.timezone'])
     .where('ts.status', '=', 'in_progress')
     .execute();
   const timeoutMs = SIGNAL_POLICY.sessionTimeoutHours * 60 * 60 * 1000;
 
   for (const candidate of candidates) {
+    const pushes: PrCongratsPushCandidate[] = [];
     await db.transaction().execute(async (trx) => {
+      if (oneRmAutoUpdate) await lockOneRmStudent(trx, candidate.student_id);
       const session = await trx
         .selectFrom('training_sessions')
         .selectAll()
@@ -306,6 +352,11 @@ export async function sweepTimedOutSessions(db: Kysely<Database>, now: Date): Pr
         .returning('id')
         .executeTakeFirst();
       if (!archived) return;
+      if (oneRmAutoUpdate)
+        await reconcileOneRm(trx, session.student_id, {
+          beforeRaise: winnerCheck(trx, session.student_id, now, pushes),
+          asOf: startedAt,
+        });
 
       await writeSessionEvent(trx, {
         eventType: status === 'completed' ? 'session_completed' : 'session_partial',
@@ -321,5 +372,20 @@ export async function sweepTimedOutSessions(db: Kysely<Database>, now: Date): Pr
         },
       });
     });
+    for (const push of pushes) await enqueuePr(db, options, push);
+  }
+  if (!oneRmAutoUpdate) return;
+  // A hook can fail after its set, day or meet committed. Recomputing is
+  // stateless, so one more pass over recent activity repairs it.
+  for (const { student, asOf } of await recentlyActiveStudents(db, now)) {
+    const pushes: PrCongratsPushCandidate[] = [];
+    await db.transaction().execute(async (trx) => {
+      if (!(await lockOneRmStudent(trx, student))) return;
+      await reconcileOneRm(trx, student, {
+        beforeRaise: winnerCheck(trx, student, now, pushes),
+        ...(asOf && { asOf }),
+      });
+    });
+    for (const push of pushes) await enqueuePr(db, options, push);
   }
 }

@@ -15,11 +15,17 @@ import {
   glPoints,
   includesLift,
   meetResultKg,
+  meetWindowStart,
   type MeetBest,
 } from '../domain/meet-result';
 import type { MeetResultInput } from '../routes/meet-result-input';
-import { localCalendarDate, utcDate, utcDateOnly } from '../utils/date';
-import { setStudentOneRm, type OneRmPatch } from './onboarding';
+import { localCalendarDate, utcDateOnly } from '../utils/date';
+import {
+  lockAutomaticEligibility,
+  reconcileOneRm,
+  setStudentOneRm,
+  type OneRmPatch,
+} from './training-one-rm';
 import { dateOnly, decimal } from './serialization';
 
 type Db = Kysely<Database>;
@@ -31,15 +37,16 @@ export class InvalidMeetFields extends Error {
   }
 }
 
-function history(db: Db, student: string) {
+function orderedMeets(db: Db, student: string) {
   return db
     .selectFrom('meet_results')
-    .selectAll()
     .where('student_id', '=', student)
     .orderBy('meet_date', 'desc')
     .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .execute();
+    .orderBy('id', 'desc');
+}
+function history(db: Db, student: string) {
+  return orderedMeets(db, student).selectAll().execute();
 }
 
 // Rows are newest first, so replacing on equality selects the earliest tie.
@@ -210,9 +217,15 @@ function scoreEntry(input: MeetResultInput, event: MeetEvent) {
   return { values, attempts, result };
 }
 
-export async function saveMeet(db: Db, student: string, input: MeetResultInput, id?: string) {
+export async function saveMeet(
+  db: Db,
+  student: string,
+  input: MeetResultInput,
+  id?: string,
+  oneRmAutoUpdate = false,
+) {
   return db.transaction().execute(async (trx) => {
-    const { timezone } = await userRow(trx, student).forUpdate().executeTakeFirstOrThrow();
+    const { timezone } = await userRow(trx, student).forNoKeyUpdate().executeTakeFirstOrThrow();
     const existing = id
       ? await trx
           .selectFrom('meet_results')
@@ -234,6 +247,7 @@ export async function saveMeet(db: Db, student: string, input: MeetResultInput, 
     }
     if (input.meet_date > today) throw new InvalidMeetFields(['meet_date']);
 
+    const automatic = oneRmAutoUpdate && (await lockAutomaticEligibility(trx, student));
     // Lock the profile even on first use. Onboarding may independently edit
     // gender or the target while a student is saving this meet.
     await trx
@@ -301,6 +315,26 @@ export async function saveMeet(db: Db, student: string, input: MeetResultInput, 
         .insertInto('meet_result_attempts')
         .values(attempts.map((a) => ({ ...a, meet_result_id: saved.id })))
         .execute();
+    if (automatic) {
+      // A new meet is evidence from its creation on. Edits only correct what
+      // an earlier save put there. The coach is told afterwards, never asked.
+      const created = id
+        ? null
+        : await trx
+            .selectFrom('meet_results')
+            .select('created_at')
+            .where('id', '=', saved.id)
+            .executeTakeFirstOrThrow();
+      await reconcileOneRm(trx, student, created ? { asOf: created.created_at } : {});
+      // Only this meet has been dealt with. Older unanswered prompts stay
+      // pending for the legacy prompt and the backfill.
+      await trx
+        .updateTable('meet_results')
+        .set({ one_rm_prompt_resolved_at: sql<Date>`now()` })
+        .where('id', '=', saved.id)
+        .where('one_rm_prompt_resolved_at', 'is', null)
+        .execute();
+    }
     return detail(trx, student, saved.id);
   });
 }
@@ -361,17 +395,11 @@ function trainingOneRm(row: TrainingOneRm | undefined): TrainingOneRm {
 
 type PromptMeet = Pick<
   Meet,
-  'id' | 'name' | 'meet_date' | 'event' | 'one_rm_prompt_resolved_at' | `${LiftFamily}_best_kg`
+  'id' | 'meet_date' | 'event' | 'one_rm_prompt_resolved_at' | `${LiftFamily}_best_kg`
 >;
 
-function promptWindowStart(meetDate: string) {
-  const start = utcDate(meetDate);
-  start.setUTCDate(start.getUTCDate() - 7);
-  return utcDateOnly(start);
-}
-
 // Newest first. Even a resolved meet or a miss anchors the lift's window.
-function coachPrompt(rows: PromptMeet[], oneRm: TrainingOneRm) {
+function coachPrompt(rows: (PromptMeet & { name?: string })[], oneRm: TrainingOneRm) {
   let titleIndex = rows.length;
   const lifts = LIFT_FAMILIES.flatMap((lift) => {
     const current = oneRm[`${lift}_1rm_kg`];
@@ -379,11 +407,11 @@ function coachPrompt(rows: PromptMeet[], oneRm: TrainingOneRm) {
     let start: string | undefined;
     let latestUnresolved = rows.length;
     let highest = Number(current);
-    let bestDate: string | undefined;
+    let best: PromptMeet | undefined;
     for (const [index, row] of rows.entries()) {
       if (!includesLift(row.event, lift)) continue;
       const date = dateOnly(row.meet_date);
-      start ??= promptWindowStart(date);
+      start ??= meetWindowStart(date);
       if (date < start) break;
       if (row.one_rm_prompt_resolved_at !== null) continue;
 
@@ -392,12 +420,20 @@ function coachPrompt(rows: PromptMeet[], oneRm: TrainingOneRm) {
       const kg = row[`${lift}_best_kg`];
       if (kg !== null && Number(kg) > highest) {
         highest = Number(kg);
-        bestDate = date;
+        best = row;
       }
     }
-    if (!bestDate) return [];
+    if (!best) return [];
     titleIndex = Math.min(titleIndex, latestUnresolved);
-    return [{ lift, meet_kg: highest.toFixed(2), current_one_rm_kg: current, meet_date: bestDate }];
+    return [
+      {
+        lift,
+        meet_kg: highest.toFixed(2),
+        current_one_rm_kg: current,
+        meet_date: dateOnly(best.meet_date),
+        sourceId: best.id,
+      },
+    ];
   });
   const row = rows[titleIndex];
   return row
@@ -449,11 +485,16 @@ export async function overviewMeetPrompts(db: Db, studentIds: string[]) {
 
 export function coachMeetList(db: Db, student: string, coach: string) {
   return db.transaction().execute(async (trx) => {
+    if (!(await userRow(trx, student).forShare().executeTakeFirst())) throw new MeetAccessDenied();
     if (!(await hasAcceptedBond(trx, coach, student, 'for share'))) throw new MeetAccessDenied();
-    await userRow(trx, student).forShare().executeTakeFirstOrThrow();
     const rows = await history(trx, student);
     const current = trainingOneRm(await oneRmRow(trx, student).executeTakeFirst());
-    return { items: summaries(rows), one_rm_prompt: coachPrompt(rows, current) };
+    const prompt = coachPrompt(rows, current);
+    const one_rm_prompt = prompt && {
+      ...prompt,
+      lifts: prompt.lifts.map(({ sourceId: _sourceId, ...item }) => item),
+    };
+    return { items: summaries(rows), one_rm_prompt };
   });
 }
 
@@ -466,8 +507,9 @@ export function resolveMeetPrompt(
   decision: PromptDecision,
 ) {
   return db.transaction().execute(async (trx) => {
+    if (!(await userRow(trx, student).forNoKeyUpdate().executeTakeFirst()))
+      throw new MeetAccessDenied();
     if (!(await hasAcceptedBond(trx, coach, student, 'for share'))) throw new MeetAccessDenied();
-    await userRow(trx, student).forUpdate().executeTakeFirstOrThrow();
     const rows = await history(trx, student);
     const row = rows.find((r) => r.id === id);
     if (!row) return null;
@@ -482,15 +524,37 @@ export function resolveMeetPrompt(
       const eligible = prompt.lifts.map(({ lift }) => `${lift}_1rm_kg`);
       if (Object.keys(decision.one_rm).some((field) => !eligible.includes(field)))
         throw new InvalidMeetFields(['one_rm']);
-      oneRm = trainingOneRm(await setStudentOneRm(trx, student, decision.one_rm));
+      oneRm = trainingOneRm(
+        await setStudentOneRm(trx, student, decision.one_rm, { source: 'coach', actor_id: coach }),
+      );
     }
-    await trx
-      .updateTable('meet_results')
-      .set({ one_rm_prompt_resolved_at: sql<Date>`now()` })
-      .where('student_id', '=', student)
-      .where('meet_date', '<=', dateOnly(row.meet_date))
-      .where('one_rm_prompt_resolved_at', 'is', null)
-      .execute();
+    await resolveThrough(trx, student, dateOnly(row.meet_date));
     return { one_rm: oneRm };
   });
+}
+
+function resolveThrough(trx: Transaction<Database>, student: string, through: string) {
+  return trx
+    .updateTable('meet_results')
+    .set({ one_rm_prompt_resolved_at: sql<Date>`now()` })
+    .where('student_id', '=', student)
+    .where('meet_date', '<=', through)
+    .where('one_rm_prompt_resolved_at', 'is', null)
+    .execute();
+}
+
+// Only select scoring inputs. Also used by the name-free backfill.
+export async function pendingMeetRaises(db: Db, student: string) {
+  const rows = await orderedMeets(db, student)
+    .select([
+      'id',
+      'meet_date',
+      'event',
+      'one_rm_prompt_resolved_at',
+      'squat_best_kg',
+      'bench_best_kg',
+      'deadlift_best_kg',
+    ])
+    .execute();
+  return coachPrompt(rows, trainingOneRm(await oneRmRow(db, student).executeTakeFirst()));
 }

@@ -1,3 +1,4 @@
+import { utcDate, utcDateOnly } from '../utils/date';
 import type { Gender, LiftFamily, MeetEvent } from '../db/types';
 
 export type MeetEquipment = 'raw' | 'equipped';
@@ -53,4 +54,11 @@ export function bestAttempts(
 
 export function meetTotal({ squat, bench, deadlift }: MeetBest) {
   return squat === null || bench === null || deadlift === null ? null : squat + bench + deadlift;
+}
+
+// A lift's training 1RM looks at every meet within 7 days of its newest one.
+export function meetWindowStart(meetDate: string) {
+  const start = utcDate(meetDate);
+  start.setUTCDate(start.getUTCDate() - 7);
+  return utcDateOnly(start);
 }

@@ -256,6 +256,7 @@ describe('coach overview alert routes', () => {
     expect((await get(ctx)).body).toEqual({
       generated_at: now.toISOString(),
       meet_prompts: [],
+      one_rm_updates: [],
       plan_ending: [],
       training: [],
     });
@@ -452,6 +453,7 @@ it('excludes ended students from overview alerts and plan-viewed writes', async 
   expect((await get(ctx)).body).toEqual({
     generated_at: now.toISOString(),
     meet_prompts: [],
+    one_rm_updates: [],
     plan_ending: [],
     training: [],
   });

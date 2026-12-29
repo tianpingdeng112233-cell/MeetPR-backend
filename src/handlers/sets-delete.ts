@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 
 import type { Database } from '../db/types';
+import { lockOneRmStudent, reconcileOneRm } from './training-one-rm';
 import { uuidEquals } from '../utils/uuid';
 
 export type DeleteSetLogError =
@@ -14,8 +15,10 @@ export async function deleteStudentAddedSetLog(
   studentId: string,
   setLogId: string,
   videoId?: string,
+  oneRmAutoUpdate = false,
 ): Promise<DeleteSetLogError | null> {
   return db.transaction().execute(async (trx) => {
+    if (oneRmAutoUpdate) await lockOneRmStudent(trx, studentId);
     const row = await trx
       .selectFrom('set_logs')
       .selectAll()
@@ -106,6 +109,7 @@ export async function deleteStudentAddedSetLog(
     // PR/events and settled sessions are historical snapshots, just as when
     // an existing set is written back with completed:false. Do not erase them.
     await trx.deleteFrom('set_logs').where('id', '=', row.id).execute();
+    if (oneRmAutoUpdate) await reconcileOneRm(trx, studentId);
     return null;
   });
 }

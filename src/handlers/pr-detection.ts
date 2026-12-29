@@ -2,7 +2,7 @@ import type { Kysely, Transaction } from 'kysely';
 import { z } from 'zod';
 
 import { LIFT_FAMILIES, type Database, type LiftFamily } from '../db/types';
-import { resolveCompetitionFamily } from '../domain/e1rm';
+import { competitionSets, competitionLift } from './competition-sets';
 import { SIGNAL_POLICY } from '../domain/signal-policy';
 import { normalizeDateOnly } from '../utils/date';
 import { resolveEventCoachId } from './activity-ledger';
@@ -128,7 +128,7 @@ async function upsertOpenCongrats(
     .selectFrom('users')
     .select('id')
     .where('id', '=', input.studentId)
-    .forUpdate()
+    .forNoKeyUpdate()
     .executeTakeFirstOrThrow();
 
   if (await updateOpenCongrats(db, { ...input, expiresAt })) return null;
@@ -163,30 +163,14 @@ export async function detectSetLogPr(
   setLogId: string,
   now: Date = new Date(),
 ): Promise<PrCongratsPushCandidate | null> {
-  const trigger = await db
-    .selectFrom('set_logs as sl')
-    .where('sl.is_warmup', '=', false)
-    .innerJoin('exercises as e', 'e.id', 'sl.exercise_id')
+  const trigger = await competitionSets(db, studentId, 'pr-trigger')
     .leftJoin('plan_exercises as pe', 'pe.id', 'sl.plan_exercise_id')
     .leftJoin('plan_days as pd', 'pd.id', 'pe.plan_day_id')
     .leftJoin('plans as p', 'p.id', 'pd.plan_id')
-    .select([
-      'sl.exercise_id as exercise_id',
-      'sl.weight_kg as weight_kg',
-      'sl.completed as completed',
-      'sl.failed as failed',
-      'sl.assumed as assumed',
-      'sl.logged_date as logged_date',
-      'sl.logged_at as logged_at',
-      'e.main_lift_family as main_lift_family',
-      'e.is_competition_lift as is_competition_lift',
-      'e.competition_stance as competition_stance',
-      'p.coach_id as plan_coach_id',
-    ])
+    .select(['p.coach_id as plan_coach_id', 'sl.exercise_id', 'sl.logged_at', 'sl.logged_date'])
     .where('sl.id', '=', setLogId)
-    .where('sl.student_id', '=', studentId)
     .executeTakeFirst();
-  if (trigger?.weight_kg == null || trigger.assumed) return null;
+  if (!trigger) return null;
 
   const onboarding = await db
     .selectFrom('student_onboarding_profiles')
@@ -197,52 +181,17 @@ export async function detectSetLogPr(
     squat_stance: onboarding?.squat_stance ?? null,
     deadlift_style: onboarding?.deadlift_style ?? null,
   };
-  const family = resolveCompetitionFamily(trigger, stance);
-  const currentWeight = Number(trigger.weight_kg);
-  if (
-    family === null ||
-    !trigger.completed ||
-    trigger.failed ||
-    !Number.isFinite(currentWeight) ||
-    currentWeight <= 0
-  ) {
-    return null;
-  }
+  const lift = competitionLift(trigger, stance);
+  if (!lift) return null;
+  const { family, kg: currentWeight } = lift;
 
-  const candidates = await db
-    .selectFrom('set_logs as sl')
-    .where('sl.is_warmup', '=', false)
-    .innerJoin('exercises as e', 'e.id', 'sl.exercise_id')
-    .select([
-      'sl.weight_kg as weight_kg',
-      'e.main_lift_family as main_lift_family',
-      'e.is_competition_lift as is_competition_lift',
-      'e.competition_stance as competition_stance',
-    ])
-    .where('sl.student_id', '=', studentId)
+  const candidates = await competitionSets(db, studentId, 'pr-history')
     .where('sl.id', '!=', setLogId)
-    .where('sl.weight_kg', 'is not', null)
-    .where('sl.filled_by', 'is', null)
-    // Imported-history rows (assumed=true) never trigger a PR themselves (see
-    // the trigger guard above) but DO raise the baseline: an experienced
-    // lifter importing 12 weeks of history must not get fake PRs afterwards
-    // (2026-07-09 decision ④, spec 053).
-    .where('sl.completed', '=', true)
-    .where('sl.failed', '=', false)
     .execute();
-
   let historicalBest: number | null = null;
   for (const candidate of candidates) {
-    const candidateFamily = resolveCompetitionFamily(candidate, stance);
-    if (candidateFamily !== family) continue;
-    const candidateWeight = Number(candidate.weight_kg);
-    if (
-      Number.isFinite(candidateWeight) &&
-      candidateWeight > 0 &&
-      (historicalBest === null || candidateWeight > historicalBest)
-    ) {
-      historicalBest = candidateWeight;
-    }
+    const other = competitionLift(candidate, stance);
+    if (other?.family === family && other.kg > (historicalBest ?? 0)) historicalBest = other.kg;
   }
 
   const registeredOneRm = Number(

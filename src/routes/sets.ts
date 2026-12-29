@@ -30,6 +30,7 @@ import { route, validationEnvelope } from './http';
 interface SetsRouterDeps {
   db: Kysely<Database>;
   pushEnabled?: boolean;
+  oneRmAutoUpdate?: boolean;
   completionEnabled?: boolean;
   silentCompletionLeavesOpen?: boolean;
 }
@@ -202,6 +203,7 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
           await recordSetLogActivity(deps.db, req.user.id, result.id, new Date(), {
             enabled: deps.pushEnabled === true,
             logger: req.log,
+            oneRmAutoUpdate: deps.oneRmAutoUpdate === true,
           });
         } catch (error: unknown) {
           req.log.warn(
@@ -270,6 +272,7 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
         await recordSetLogActivity(deps.db, req.user.id, result.id, new Date(), {
           enabled: deps.pushEnabled === true,
           logger: req.log,
+          oneRmAutoUpdate: deps.oneRmAutoUpdate === true,
         });
       } catch (error: unknown) {
         req.log.warn(
@@ -304,6 +307,7 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
         req.user.id,
         params.data.id,
         video.data,
+        deps.oneRmAutoUpdate,
       );
       if (error !== null) {
         res.status(error === 'SET_NOT_FOUND' ? 404 : 409).json({ error });

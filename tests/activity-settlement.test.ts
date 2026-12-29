@@ -583,3 +583,95 @@ it('SPEC 068: warm-ups do not interrupt missed-training detection or resolve an 
     .execute();
   expect(after).toEqual([expect.objectContaining({ id: before[0]?.id, status: 'open' })]);
 });
+
+it('107 A3: session sweep raises 1RM once on partial archive', async () => {
+  const ctx = await makeContext(undefined, { config: { ONE_RM_AUTO_UPDATE: true } });
+  const { db } = ctx;
+  const plan = await createPublishedPlan(ctx);
+  const student_id = ids.trainee;
+  const session_date = '2026-05-01',
+    started_at = new Date('2026-05-01T06:00:00Z');
+  await db
+    .insertInto('student_onboarding_profiles')
+    .values({ user_id: student_id, squat_1rm_kg: '152.5' })
+    .execute();
+  // Coached before the fixture day: evidence must settle after the bond.
+  await db
+    .updateTable('bind_requests')
+    .set({ responded_at: new Date('2026-01-01T00:00:00Z') })
+    .where('student_id', '=', student_id)
+    .execute();
+  await db
+    .insertInto('training_sessions')
+    .values({
+      student_id,
+      session_date,
+      status: 'in_progress',
+      started_at,
+      last_set_at: started_at,
+    })
+    .execute();
+  await db
+    .insertInto('set_logs')
+    .values({
+      student_id,
+      plan_exercise_id: plan.planExerciseId,
+      exercise_id: ids.exercise,
+      set_index: 1,
+      weight_kg: '155',
+      reps: 1,
+      completed: true,
+      logged_date: session_date,
+      logged_at: started_at,
+    })
+    .execute();
+  const now = new Date('2026-05-01T14:00:00Z');
+  await runSessionSweep(db, now, true);
+  await runSessionSweep(db, now, true);
+  expect(await db.selectFrom('training_sessions').select('status').execute()).toEqual([
+    { status: 'partial' },
+  ]);
+  expect(
+    await db.selectFrom('student_onboarding_profiles').select('squat_1rm_kg').execute(),
+  ).toEqual([{ squat_1rm_kg: 155 }]);
+  expect(
+    await db.selectFrom('training_one_rm_changes').select('source').orderBy('revision').execute(),
+  ).toEqual([{ source: 'baseline' }, { source: 'training' }]);
+  await db.destroy();
+});
+
+it('107 F3: sweep repairs a stale source even with no open sessions', async () => {
+  const { db } = await makeContext(undefined, { config: { ONE_RM_AUTO_UPDATE: true } });
+  const student_id = ids.trainee;
+  await db
+    .insertInto('student_onboarding_profiles')
+    .values({ user_id: student_id, squat_1rm_kg: '155' })
+    .execute();
+  await db
+    .updateTable('bind_requests')
+    .set({ responded_at: new Date('2024-01-01T00:00:00Z') })
+    .where('student_id', '=', student_id)
+    .execute();
+  const squat = { student_id, lift: 'squat' as const };
+  await db
+    .insertInto('training_one_rm_changes')
+    .values({
+      ...squat,
+      source: 'baseline',
+      from_kg: 152.5,
+      to_kg: 152.5,
+      history_best_kg: 0,
+      effective_at: new Date('2024-12-31T00:00:00Z'),
+    })
+    .execute();
+  // The raise outlived its source set: the hook that should have undone it failed.
+  await db
+    .insertInto('training_one_rm_changes')
+    .values({ ...squat, source: 'training', source_date: '2025-01-01', from_kg: 152.5, to_kg: 155 })
+    .execute();
+  await runSessionSweep(db, new Date(), true);
+  expect(
+    await db.selectFrom('student_onboarding_profiles').select('squat_1rm_kg').execute(),
+  ).toEqual([{ squat_1rm_kg: 152.5 }]);
+  await db.destroy();
+});

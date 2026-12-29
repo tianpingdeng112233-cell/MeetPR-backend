@@ -309,6 +309,13 @@ async function endBond(
   studentId: string,
   scope: { coachId: string } | { expectedBindingId: string | undefined },
 ) {
+  // Serialize multi-bond transitions before locking any of the student's bindings.
+  await trx
+    .selectFrom('users')
+    .select('id')
+    .where('id', '=', studentId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
   let update = trx
     .updateTable('bind_requests')
     .set({ status: 'ended', ended_at: sql<Date>`now()` })

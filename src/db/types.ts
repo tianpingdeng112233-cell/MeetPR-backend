@@ -592,6 +592,24 @@ export interface StudentEvaluationVersionsTable {
   saved_at: TimestampColumn;
 }
 
+export interface TrainingOneRmChangesTable {
+  revision: Generated<string>;
+  effective_at: Generated<Date>;
+  history_best_kg: NullableNumericColumn;
+  id: Generated<string>;
+  student_id: string;
+  lift: LiftFamily;
+  from_kg: NullableNumericColumn;
+  to_kg: NullableNumericColumn;
+  source: 'training' | 'meet' | 'coach' | 'backfill' | 'baseline';
+  source_date: NullableColumn<string>;
+  set_log_id: NullableColumn<string>;
+  meet_result_id: NullableColumn<string>;
+  actor_id: NullableColumn<string>;
+  reverted_at: NullableColumn<Date>;
+  created_at: TimestampColumn;
+}
+
 export interface MeetResultsTable {
   id: Generated<string>;
   student_id: string;
@@ -1352,6 +1370,7 @@ export interface Database {
   student_evaluation_versions: StudentEvaluationVersionsTable;
   student_onboarding_profiles: StudentOnboardingProfilesTable;
   injury_consent_events: InjuryConsentEventsTable;
+  training_one_rm_changes: TrainingOneRmChangesTable;
   meet_results: MeetResultsTable;
   meet_result_attempts: MeetResultAttemptsTable;
   body_weight_records: BodyWeightRecordsTable;

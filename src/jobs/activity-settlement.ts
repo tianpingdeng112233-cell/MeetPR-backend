@@ -444,6 +444,11 @@ export async function runDailySettlement(
   return failedStudentIds;
 }
 
-export async function runSessionSweep(db: Kysely<Database>, now: Date): Promise<void> {
-  await sweepTimedOutSessions(db, now);
+export async function runSessionSweep(
+  db: Kysely<Database>,
+  now: Date,
+  oneRmAutoUpdate = false,
+  options?: { enabled: boolean; logger: SettlementLogger },
+): Promise<void> {
+  await sweepTimedOutSessions(db, now, oneRmAutoUpdate, options);
 }

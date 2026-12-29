@@ -50,8 +50,11 @@ export function selfTrainRouter({ db, logger }: { db: Kysely<Database>; logger: 
     student(async (req, res, user) => {
       const { training_mode } = mode.parse(req.body);
       res.json(
-        await write(db, user, (trx, profile) =>
-          changeMode(trx, profile, training_mode, logger, req.locale),
+        await write(
+          db,
+          user,
+          (trx, profile) => changeMode(trx, profile, training_mode, logger, req.locale),
+          'mode',
         ),
       );
     }),

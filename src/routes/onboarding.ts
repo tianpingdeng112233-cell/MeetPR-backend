@@ -21,9 +21,9 @@ import {
   completeOnboardingProfile,
   fetchOnboardingProfile,
   type OnboardingPatch,
-  setStudentOneRm,
   upsertOnboardingProfile,
 } from '../handlers/onboarding';
+import { lockOneRmStudent, setStudentOneRm } from '../handlers/training-one-rm';
 import { requireRole } from '../middleware/auth';
 import { isIsoCalendarDate, isoCalendarDateSchemaMessage } from '../utils/date';
 import { uuidEquals } from '../utils/uuid';
@@ -318,13 +318,20 @@ export function coachOneRmRouter(deps: OnboardingRouterDeps): ExpressRouter {
         return;
       }
 
-      const bonded = await hasAcceptedBond(deps.db, req.user.id, params.data.id);
-      if (!bonded) {
+      const coach = req.user.id;
+      const result = await deps.db.transaction().execute(async (trx) => {
+        if (!(await lockOneRmStudent(trx, params.data.id))) return null;
+        if (!(await hasAcceptedBond(trx, coach, params.data.id, 'for share'))) return null;
+        return setStudentOneRm(trx, params.data.id, body.data, {
+          source: 'coach',
+          actor_id: coach,
+        });
+      });
+      if (!result) {
         res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
         return;
       }
 
-      const result = await setStudentOneRm(deps.db, params.data.id, body.data);
       res.status(200).json(result);
     }),
   );

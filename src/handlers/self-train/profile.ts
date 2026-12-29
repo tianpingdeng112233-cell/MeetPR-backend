@@ -16,15 +16,15 @@ export function write<T>(
   db: Kysely<Database>,
   user: string,
   mutate: (trx: Transaction<Database>, profile: Profile) => Promise<T>,
+  operation: 'content' | 'mode' = 'content',
 ) {
   return db.transaction().execute(async (trx) => {
     // Account deletion takes users before cascading to the profile and workouts.
-    const owner = await trx
-      .selectFrom('users')
-      .select('id')
-      .where('id', '=', user)
-      .forKeyShare()
-      .executeTakeFirst();
+    // Mode must serialize with automatic 1RM eligibility, even before a profile exists.
+    const ownerQuery = trx.selectFrom('users').select('id').where('id', '=', user);
+    const owner = await (
+      operation === 'mode' ? ownerQuery.forNoKeyUpdate() : ownerQuery.forKeyShare()
+    ).executeTakeFirst();
     if (!owner) throw new SelfTrainError(404, 'SELF_NOT_FOUND');
     await trx
       .insertInto('self_train_profiles')

@@ -168,7 +168,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/students/me/meet-results',
     deps.requireAuth,
-    studentMeetResultsRouter(deps.db),
+    studentMeetResultsRouter(deps.db, deps.config.ONE_RM_AUTO_UPDATE),
     meetErrors,
   );
   app.use('/students', deps.requireAuth, bodyWeightsRouter({ db: deps.db }));
@@ -195,6 +195,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     '/sets',
     deps.requireAuth,
     setsRouter({
+      oneRmAutoUpdate: deps.config.ONE_RM_AUTO_UPDATE === true,
       db: deps.db,
       completionEnabled: deps.config.DAY_COMPLETION_V2_ENABLED === true,
       silentCompletionLeavesOpen: deps.config.SILENT_COMPLETION_LEAVES_OPEN === true,
@@ -235,6 +236,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     '/coach',
     deps.requireAuth,
     coachOverviewAlertsRouter({
+      oneRmAutoUpdate: deps.config.ONE_RM_AUTO_UPDATE === true,
       db: deps.db,
       failedOnly: deps.config.DAY_COMPLETION_V2_ENABLED === true,
     }),
