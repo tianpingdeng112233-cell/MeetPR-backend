@@ -57,6 +57,10 @@ export interface OutlineInput {
   sheets: Sheet[];
 }
 export interface WeekInput {
+  start_date?: string;
+  sheet?: string;
+  // Every cell sent for the same sheet, so a column keeps its heading in later weeks.
+  page?: Cell[];
   index: number;
   cells: Cell[];
   header_cells: Cell[];

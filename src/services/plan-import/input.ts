@@ -33,6 +33,7 @@ export const WeeksRequestSchema = z
         z
           .object({
             index: z.number().int().nonnegative(),
+            start_date: z.string().date().optional(),
             sheet: z.string().min(1).max(255).optional(),
             cells: CellsSchema,
             day_starts: z

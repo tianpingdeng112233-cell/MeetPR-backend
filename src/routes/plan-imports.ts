@@ -258,6 +258,8 @@ export function planImportsRouter(deps: {
         body.data.weeks.map((week) => ({
           index: week.index,
           cells: week.cells,
+          ...(week.start_date ? { start_date: week.start_date } : {}),
+          ...(week.sheet ? { sheet: week.sheet } : {}),
           ...(body.data.detailed_failures ? { detailed_failures: true } : {}),
           ...(week.day_starts ? { day_starts: week.day_starts } : {}),
           ...(week.only_days ? { only_days: week.only_days } : {}),

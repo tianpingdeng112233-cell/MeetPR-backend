@@ -1,6 +1,7 @@
 const DAY_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-const WEEKDAY =
-  /^(?:(?:周|星期)[一二三四五六日天]|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?$/i;
+export const weekdayWord =
+  /(?:(?:周|星期)[一二三四五六日天]|(?<![a-z])(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)(?![a-z]))\.?/i;
+const WEEKDAY = new RegExp(`^${weekdayWord.source}$`, 'i');
 const PARTIAL_DATE = /^(\d{1,2})(?:\/|月)(\d{1,2})日?$/;
 
 export function isoDate(text: string): Date | undefined {
