@@ -1,7 +1,10 @@
+import { dateContext, writtenDates } from './date-headings';
+import { importToday, resolveYears } from './resolve-years';
 import { groupBlockSheets } from './block-sheets';
 import {
   OutlineSchema,
   type BlocksOutline,
+  type Cell,
   type Outline,
   type OutlineBlock,
   type PlanImportModel,
@@ -16,6 +19,7 @@ export async function outlineBlocks(
   sheets: Sheet[],
   sourceSheets: Sheet[],
   onUsage: UsageObserver,
+  today = importToday(),
 ): Promise<BlocksOutline> {
   const outlines: Outline[] = [];
   let next = 0;
@@ -68,6 +72,43 @@ export async function outlineBlocks(
       ];
     })
     .map((block, index) => ({ ...block, id: `block-${String(index + 1)}` }));
+  const sources = new Map(sourceSheets.map((sheet) => [sheet.name, sheet.cells]));
+  const inside = ([row, col]: Cell, r: Outline['header_region']) =>
+    r && row >= r.r1 && row <= r.r2 && col >= r.c1 && col <= r.c2;
+  const pageContext = new Map(
+    outlines.map((outline) => {
+      const firstRow = outline.weeks.reduce((min, w) => Math.min(min, w.region.r1), Infinity);
+      const cells = sources.get(outline.sheet) ?? [];
+      return [
+        outline.sheet,
+        {
+          header_cells: cells.filter((c) => c[0] < firstRow || inside(c, outline.header_region)),
+          context: dateContext(cells, today, cells),
+          fullDates: writtenDates(cells),
+        },
+      ];
+    }),
+  );
+  const weeks = blocks.flatMap((block) => block.weeks);
+  const calendar = blocks.flatMap((block, index) => {
+    // One sheet per week often dates only the first. Its title speaks for the whole block.
+    const pages = block.sheets.flatMap((sheet) => pageContext.get(sheet) ?? []);
+    const header_cells = pages.flatMap((page) => page.header_cells);
+    const fullDates = pages.flatMap((page) => page.fullDates);
+    return block.weeks.map(({ region, start_date }) => ({
+      block: index,
+      sheet: block.sheets.join(' '),
+      header_cells,
+      fullDates,
+      start_date,
+      context: pageContext.get(region.sheet)?.context,
+      cells: (sources.get(region.sheet) ?? []).filter((c) => inside(c, region)),
+    }));
+  });
+  for (const [i, start] of resolveYears(calendar, today)) {
+    const week = weeks[i];
+    if (week) week.start_date = start;
+  }
   // A later block wins ties, including the all-undated case.
   const latest = (block: OutlineBlock) =>
     block.weeks.reduce(

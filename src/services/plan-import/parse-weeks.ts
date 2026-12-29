@@ -14,6 +14,14 @@ import {
   runModelCall,
   type ModelFailureReason,
 } from './retry';
+import {
+  correctedWeekdays,
+  datedCells,
+  weekdayIn,
+  writtenDates,
+  yearChanged,
+} from './date-headings';
+import { importToday, resolveYears } from './resolve-years';
 import { findSecondWeek, splitDays, type DayBlock } from './split-days';
 import { groundExercises, groundWeek } from './ground-week';
 import { normalizeDateCells } from './input';
@@ -49,7 +57,11 @@ async function parseCandidate(
     await model.parseWeek(
       {
         ...input,
-        cells: normalizeDateCells(input.cells),
+        cells: normalizeDateCells(
+          input.start_date
+            ? datedCells(input.cells, input.page ?? input.header_cells, input.start_date)
+            : input.cells,
+        ),
         header_cells: normalizeDateCells(input.header_cells),
       },
       onUsage,
@@ -172,6 +184,7 @@ function failure(input: WeekInput, reason: FailedWeek['reason']): FailedWeek {
 
 interface ParseOptions {
   startedAt?: number;
+  today?: string;
   onSplit?: (days: WeekResult['days']) => void;
 }
 
@@ -288,12 +301,38 @@ function limitCalls(model: PlanImportModel, options: ParseOptions): PlanImportMo
   };
 }
 
+function applyCalendar(week: WeekResult, input: WeekInput, start: string) {
+  const updated = { ...week, start_date: start };
+  const moved = !week.start_date || yearChanged(start, week.start_date);
+  const { cells } = input;
+  const dateWeekday = correctedWeekdays(cells, input.page ?? input.header_cells, start);
+  if (!moved && !dateWeekday) return updated;
+  const days = week.days.map((day) => {
+    const restored = day.weekday_conflict && day.label ? weekdayIn(day.label.text) : undefined;
+    const value = dateWeekday?.(day, week.unreadable) ?? restored;
+    if (value == null || value === day.weekday) return day;
+    const { weekday_conflict: _conflict, ...rest } = day;
+    return { ...rest, weekday: value };
+  });
+  if (days.every((d, i) => d === week.days[i])) return updated;
+  if (!input.partial_weekdays && !input.detailed_failures) {
+    const weekdays = days.map((d) => d.weekday);
+    if (weekdays.includes(null) || new Set(weekdays).size !== days.length) return updated;
+  }
+  return resolveWeekdayConflicts({ ...updated, days });
+}
+
 export async function parseWeeks(
   model: PlanImportModel,
-  inputs: WeekInput[],
+  weeks: WeekInput[],
   onUsage?: UsageObserver,
   options: ParseOptions = {},
 ) {
+  const today = options.today ?? importToday();
+  const inputs = weeks.map((week) => ({
+    ...week,
+    page: weeks.flatMap((w) => (w.sheet === week.sheet ? [...w.header_cells, ...w.cells] : [])),
+  }));
   const results: (WeekResult | FailedWeek)[] = [];
   const limited = limitCalls(model, options);
   let next = 0;
@@ -319,5 +358,31 @@ export async function parseWeeks(
       }
     }),
   );
+  const written = writtenDates(weeks.flatMap((w) => [...w.header_cells, ...w.cells]));
+  const calendar = inputs
+    .map((input, position) => {
+      const result = results[position];
+      const clipped =
+        input.detailed_failures && !input.day_starts
+          ? findSecondWeek(input.cells)?.clipped
+          : undefined;
+      return {
+        ...input,
+        cells: clipped ?? input.cells,
+        position,
+        fullDates: written,
+        start_date: result && 'days' in result ? result.start_date : null,
+        ...(input.start_date ? { hint: input.start_date } : {}),
+      };
+    })
+    .sort((a, b) => a.index - b.index);
+  const corrections = resolveYears(calendar, today);
+  for (const [i, { position, cells, start_date }] of calendar.entries()) {
+    const start = corrections.get(i) ?? start_date;
+    const week = results[position];
+    const input = inputs[position];
+    if (start && input && week && 'days' in week)
+      results[position] = applyCalendar(week, { ...input, cells }, start);
+  }
   return results;
 }

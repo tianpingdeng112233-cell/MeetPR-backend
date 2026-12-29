@@ -3865,3 +3865,666 @@ it('retains a provider alert when another outline worker fails first', async () 
     expect.objectContaining({ provider_status: 402, msg: 'plan_import' }),
   );
 });
+
+type CalendarRow = [source: string, guess: string | null];
+interface CalendarPage {
+  name: string;
+  rows: CalendarRow[];
+  title?: string;
+  positions?: [number, number][];
+  extraCells?: WeekInput['cells'];
+  weekCells?: WeekInput['cells'][];
+}
+function position(page: CalendarPage, index: number): [number, number] {
+  return page.positions?.[index] ?? [(page.title ? 3 : 2) + 2 * index, 1];
+}
+async function calendarImport(pages: CalendarPage[], parseWeek?: PlanImportModel['parseWeek']) {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-28T16:00:00Z') });
+  const sheets = pages.map((page) => ({
+    name: page.name,
+    cells: [
+      ...(page.title ? [[1, 1, page.title]] : []),
+      [page.title ? 2 : 1, 1, '动作'],
+      [page.title ? 2 : 1, 2, '次数'],
+      ...page.rows.flatMap(([source], i) => {
+        const [r, c] = position(page, i);
+        return (
+          page.weekCells?.[i] ?? [
+            [r, c, source],
+            [r + 1, c, '合成动作甲'],
+          ]
+        );
+      }),
+      ...(page.extraCells ?? []),
+    ],
+  }));
+  const ctx = await enabledContext({
+    outline: ({ sheets: [sheet] }) => {
+      const page = pages.find((p) => p.name === sheet?.name);
+      if (!page) throw new Error('Missing fixture sheet');
+      return Promise.resolve({
+        sheet: page.name,
+        header_region: { r1: page.title ? 2 : 1, c1: 1, r2: page.title ? 2 : 1, c2: 2 },
+        weeks: page.rows.map(([, start_date], i) => {
+          const [r, c] = position(page, i);
+          return {
+            index: i,
+            label: 'W' + String(i + 1),
+            training_days: 1,
+            start_date,
+            region: {
+              r1: r,
+              r2: Math.max(r + 1, ...(page.weekCells?.[i] ?? []).map((cell) => cell[0])),
+              c1: c,
+              c2: c + 1,
+            },
+          };
+        }),
+      });
+    },
+    parseWeek:
+      parseWeek ??
+      (({ index, cells }) => {
+        return Promise.resolve({
+          index,
+          start_date: pages.flatMap((p) => p.rows)[index]?.[1] ?? null,
+          days: [
+            {
+              day_index: 1,
+              weekday: 6,
+              rest: false,
+              label_cell: [cells[0]?.[0] ?? 1, 1] as [number, number],
+              exercises: [
+                groundingExercise([[cells.find((c) => c[2] === '合成动作甲')?.[0] ?? 2, 1]]),
+              ],
+            },
+          ],
+        });
+      }),
+  });
+  const response = await request(ctx.app)
+    .post('/coach/plan-imports')
+    .set(auth(ctx.coachToken))
+    .send({ ...input, sheets });
+  expect(response.status).toBe(200);
+  return {
+    outline: response.body,
+    weeks: (weeks: unknown[], extra = {}) =>
+      request(ctx.app)
+        .post(`/coach/plan-imports/${String(response.body.import_id)}/weeks`)
+        .set(auth(ctx.coachToken))
+        .send({ header_cells: [], weeks, ...extra }),
+  };
+}
+
+it('places the January block in the coming year before choosing the latest block', async () => {
+  const january: CalendarRow[] = [
+    ['1/4', '2026-01-05'],
+    ['1/11', '2026-01-12'],
+    ['1/18', '2026-01-19'],
+    ['1/25', '2026-01-26'],
+  ];
+  const { outline } = await calendarImport([
+    { name: '准备', rows: [['12/14', '2026-12-14']] },
+    { name: '比赛', rows: january },
+  ]);
+  expect(outline.sheet).toBe('比赛');
+  expect(outline.weeks.map((w: WeekResult) => w.start_date)).toEqual([
+    '2027-01-04',
+    '2027-01-11',
+    '2027-01-18',
+    '2027-01-25',
+  ]);
+});
+
+it('corrects date-only weekdays with or without an outline hint, including day retries', async () => {
+  const { weeks } = await calendarImport([{ name: '冬训', rows: [['1/18', '2026-01-19']] }]);
+  const region = {
+    index: 0,
+    cells: [
+      [1, 1, '1/18'],
+      [2, 1, '合成动作甲'],
+    ],
+  };
+  for (const [options, week, expected, day] of [
+    [{ partial_weekdays: true }, region, '2027-01-18', 0],
+    [{}, region, '2027-01-18', 6],
+    [{ partial_weekdays: true }, { ...region, start_date: '2028-01-17' }, '2028-01-17', 1],
+    [
+      { detailed_failures: true },
+      { ...region, start_date: '2028-01-17', day_starts: { axis: 'row', at: [1] }, only_days: [1] },
+      '2028-01-17',
+      6,
+    ],
+    [
+      { partial_weekdays: true },
+      {
+        ...region,
+        cells: [
+          [1, 1, '1/18 周四'],
+          [2, 1, '合成动作甲'],
+        ],
+      },
+      '2027-01-18',
+      6,
+    ],
+  ] as const) {
+    const response = await weeks([week], options);
+    expect(response.status).toBe(200);
+    expect(response.body.weeks).toMatchObject([{ start_date: expected, days: [{ weekday: day }] }]);
+  }
+  for (const invalid of ['2027-02-29', '27-1-18', null]) {
+    const response = await weeks([{ ...region, start_date: invalid }]);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: 'VALIDATION_ERROR' });
+  }
+});
+
+describe('workbook calendar years', () => {
+  const winter: CalendarRow[] = [
+    ['12/14', '2025-12-15'],
+    ['12/21', '2026-12-21'],
+    ['12/28', '2025-12-29'],
+    ['1/4', '2026-01-05'],
+  ];
+  const resolvedWinter = ['2026-12-14', '2026-12-21', '2026-12-28', '2027-01-04'];
+  it.each([
+    { name: '冬训', rows: winter, expected: resolvedWinter },
+    { name: '倒序', rows: [...winter].reverse(), expected: [...resolvedWinter].reverse() },
+    {
+      name: '秋训',
+      rows: [
+        ['9/7', '2025-09-08'],
+        ['9/14', '2025-09-15'],
+        ['9/21', '2025-09-22'],
+        ['9/28', '2025-09-29'],
+      ],
+      expected: ['2026-09-07', '2026-09-14', '2026-09-21', '2026-09-28'],
+    },
+    {
+      name: '归档 2024',
+      rows: [
+        ['9/2', '2026-09-07'],
+        ['9月16日', '2026-09-14'],
+      ],
+      expected: ['2024-09-02', '2024-09-16'],
+    },
+    {
+      name: '备赛',
+      title: '开始 2027-01-04',
+      rows: [
+        ['WEEK 1 (1/4-1/10)', '2027-01-04'],
+        ['WEEK 2 (1/11-1/17)', '2026-01-12'],
+        ['WEEK 3', '2026-01-19'],
+      ],
+      expected: ['2027-01-04', '2027-01-11', '2027-01-18'],
+    },
+    {
+      name: '年锚',
+      rows: [
+        ['12/21', '2026-12-21'],
+        ['28.1.3', '2026-01-05'],
+        ['1/10', '2026-01-12'],
+      ],
+      expected: ['2027-12-20', '2028-01-03', '2028-01-10'],
+    },
+    { name: '短年', rows: [['27.1.4', '2026-01-05']], expected: ['2027-01-04'] },
+  ])('resolves $name for both import steps', async ({ name, title, rows, expected }) => {
+    const calendar = await calendarImport([
+      { name, rows: rows as CalendarRow[], ...(title ? { title } : {}) },
+    ]);
+    expect(calendar.outline.weeks.map((w: WeekResult) => w.start_date)).toEqual(expected);
+    const response = await calendar.weeks(
+      rows.map(([source], index) => ({
+        index,
+        sheet: name,
+        cells: [
+          [2 + 2 * index, 1, source],
+          [3 + 2 * index, 1, '合成动作甲'],
+        ],
+      })),
+      { header_cells: title ? [[1, 1, title]] : [] },
+    );
+    expect(response.status).toBe(200);
+    expect(response.body.weeks.map((w: WeekResult) => w.start_date)).toEqual(expected);
+  });
+
+  it('keeps the full January to December span in 2026', async () => {
+    const dates = Array.from({ length: 52 }, (_, i) =>
+      new Date(Date.UTC(2026, 0, 5 + 7 * i)).toISOString().slice(0, 10),
+    );
+    const calendar = await calendarImport([
+      {
+        name: '全年',
+        rows: dates.map((date) => [date.slice(5).replace('-', '/'), '2025' + date.slice(4)]),
+      },
+    ]);
+    expect(calendar.outline.weeks.map((w: WeekResult) => w.start_date)).toEqual(dates);
+  });
+
+  it('uses an explicit date across split sheets and ignores a conflicting retry hint', async () => {
+    const calendar = await calendarImport([
+      { name: 'Week 1', rows: [['2029/12/24', '2029-12-24']] },
+      { name: 'Week 2', rows: [['1/7', '2026-01-05']] },
+    ]);
+    expect(calendar.outline.weeks.map((w: WeekResult) => w.start_date)).toEqual([
+      '2029-12-24',
+      '2030-01-07',
+    ]);
+    const reply = await calendar.weeks([
+      {
+        index: 0,
+        cells: [
+          [1, 1, '2029/12/24'],
+          [2, 1, '合成动作甲'],
+        ],
+        start_date: '2026-12-21',
+      },
+    ]);
+    expect(reply.body.weeks[0]).toMatchObject({ start_date: '2029-12-24', days: [{ weekday: 6 }] });
+  });
+
+  it.each([
+    ['2027-01-04', '2027-01-04', 0],
+    ['46391', '2027-01-04', 0],
+    ['计划', null, 6],
+  ] as const)('preserves the full response for %s', async (source, start_date, weekday) => {
+    const calendar = await calendarImport([{ name: '计划', rows: [[source, start_date]] }]);
+    const week = {
+      index: 0,
+      cells: [
+        [2, 1, source],
+        [3, 1, '合成动作甲'],
+      ],
+    };
+    expect(calendar.outline.weeks).toEqual([
+      {
+        index: 0,
+        label: 'W1',
+        start_date,
+        training_days: 1,
+        region: { r1: 2, c1: 1, r2: 3, c2: 2, sheet: '计划' },
+      },
+    ]);
+    const reply = await calendar.weeks([week]);
+    expect(reply.body.weeks).toEqual([
+      {
+        index: 0,
+        start_date,
+        days: [
+          {
+            day_index: 1,
+            weekday,
+            rest: false,
+            exercises: [{ ...groundingExercise([[3, 1]]), flags: ['inferred'] }],
+          },
+        ],
+        unreadable: [],
+      },
+    ]);
+  });
+});
+
+it('1 keeps the HEAD outline and latest block for normalized Excel dates', async () => {
+  const latest = '最新';
+  const previous = '上一周';
+  const { outline } = await calendarImport([
+    { name: latest, rows: [['46026', '2026-01-05']], extraCells: [[2, 2, '46027']] },
+    { name: previous, rows: [['2025-12-29', '2025-12-29']] },
+  ]);
+  const header = { r1: 1, c1: 1, r2: 1, c2: 2 };
+  const block = (id: string, sheet: string, start_date: string) => ({
+    id,
+    label: sheet,
+    sheets: [sheet],
+    weeks: [
+      {
+        index: 0,
+        label: 'W1',
+        training_days: 1,
+        start_date,
+        region: { r1: 2, c1: 1, r2: 3, c2: 2, sheet },
+      },
+    ],
+    header_region_by_sheet: { [sheet]: header },
+  });
+  const blocks = [block('block-1', latest, '2026-01-05'), block('block-2', previous, '2025-12-29')];
+  expect(outline).toEqual({
+    import_id: expect.any(String),
+    sheet: latest,
+    weeks: blocks[0]?.weeks,
+    header_region: header,
+    blocks,
+    skipped_sheets: [],
+    truncated_rows: 0,
+  });
+});
+
+it('7 reads the title above the column headings even with a header region', async () => {
+  const { outline } = await calendarImport([
+    {
+      name: '计划',
+      title: '开始 2024-01-08',
+      rows: [
+        ['WEEK 1 (1/8-1/14)', '2026-01-05'],
+        ['WEEK 2 (1/15-1/21)', '2026-01-12'],
+      ],
+    },
+  ]);
+  expect(outline.weeks.map((w: WeekResult) => w.start_date)).toEqual(['2024-01-08', '2024-01-15']);
+});
+
+it.each(['columns', 'sheets'])('8 resolves grouped week indices across %s', async (layout) => {
+  const rows: CalendarRow[] = [
+    ['2026-01-05', '2026-01-05'],
+    ['1/12', '2025-01-13'],
+    ['7/7', '2025-07-07'],
+    ['7/14', '2025-07-14'],
+  ];
+  const pages: CalendarPage[] =
+    layout === 'columns'
+      ? [
+          {
+            name: '并排',
+            rows,
+            positions: [
+              [2, 1],
+              [4, 1],
+              [2, 4],
+              [4, 4],
+            ],
+          },
+        ]
+      : [0, 2, 1, 3].map((i) => ({ name: 'Week ' + String(i + 1), rows: rows.slice(i, i + 1) }));
+  const { outline } = await calendarImport(pages);
+  expect(outline.weeks.map((w: WeekResult) => w.start_date)).toEqual([
+    '2026-01-05',
+    '2026-01-12',
+    '2026-07-06',
+    '2026-07-13',
+  ]);
+});
+
+it('3 keeps the outline years in successive four-week requests, including a matched range end', async () => {
+  const rows: CalendarRow[] = [
+    ['12/14', '2025-12-15'],
+    ['12/21', '2025-12-22'],
+    ['12/28–1/3', '2026-01-05'],
+    ['1/4', '2026-01-05'],
+    ['1/11', '2026-01-12'],
+    ['1/18', '2026-01-19'],
+    ['1/25', '2026-01-26'],
+    ['2/1', '2026-02-02'],
+  ];
+  const expected = [
+    '2026-12-14',
+    '2026-12-21',
+    '2026-12-28',
+    '2027-01-04',
+    '2027-01-11',
+    '2027-01-18',
+    '2027-01-25',
+    '2027-02-01',
+  ];
+  const calendar = await calendarImport([{ name: '冬训', rows }]);
+  expect(calendar.outline.weeks.map((w: WeekResult) => w.start_date)).toEqual(expected);
+  const requests = rows.map(([source], index) => ({
+    index,
+    start_date: expected[index],
+    cells: [
+      [1, 1, source],
+      [2, 1, '合成动作甲'],
+    ],
+  }));
+  for (const start of [0, 4]) {
+    const reply = await calendar.weeks(requests.slice(start, start + 4));
+    expect(reply.status).toBe(200);
+    expect(reply.body.weeks.map((w: WeekResult) => w.start_date)).toEqual(
+      expected.slice(start, start + 4),
+    );
+  }
+});
+
+it('checks the whole worksheet row before reading a numeric date inside a narrow region', async () => {
+  const { outline } = await calendarImport([
+    {
+      name: '计划',
+      positions: [[2, 2]],
+      extraCells: [[2, 1, '深蹲']],
+      rows: [['3/5', '2025-03-03']],
+    },
+  ]);
+  expect(outline.weeks[0].start_date).toBe('2025-03-03');
+});
+
+it.each([
+  ['Week 1', 'Week 2', 'Week 3', 'Week 4'],
+  ['W1', 'W2', 'W3', 'W4'],
+  ['1月', '2月', '3月', '4月'],
+])('lets the first sheet of a plan date the sheets after it: %s', async (...names) => {
+  const starts = ['2026-01-05', '2026-01-12', '2026-01-19', '2026-01-26'];
+  const { outline } = await calendarImport(
+    ['1/5', '1/12', '1/19', '1/26'].map((text, i) => ({
+      name: names[i] ?? '',
+      ...(i ? {} : { title: '计划开始 2026-01-05' }),
+      rows: [[`第${String(i + 1)}周 ${text}`, starts[i] ?? null]],
+    })),
+  );
+  const found = outline.blocks.flatMap((b: { weeks: WeekResult[] }) => b.weeks);
+  expect(found.map((w: WeekResult) => w.start_date)).toEqual(starts);
+});
+
+it('orders an unhinted weeks request by index while returning the request order', async () => {
+  const rows: CalendarRow[] = [
+    ['2026-01-05', '2026-01-05'],
+    ['1/12', '2025-01-13'],
+    ['7/7', '2025-07-07'],
+    ['7/14', '2025-07-14'],
+  ];
+  const calendar = await calendarImport([{ name: '乱序', rows }]);
+  const requests = rows.map(([text], index) => ({
+    index,
+    cells: [
+      [1, 1, text],
+      [2, 1, '合成动作甲'],
+    ],
+  }));
+  const response = await calendar.weeks([requests[0], requests[2], requests[1], requests[3]]);
+  expect(response.body.weeks.map((w: WeekResult) => [w.index, w.start_date])).toEqual([
+    [0, '2026-01-05'],
+    [2, '2026-07-06'],
+    [1, '2026-01-12'],
+    [3, '2026-07-13'],
+  ]);
+});
+
+it('treats a decimal weight outside the week region as numeric row content', async () => {
+  const { outline } = await calendarImport([
+    {
+      name: '重量',
+      positions: [[2, 2]],
+      extraCells: [[2, 1, '82.5']],
+      rows: [['3/5', '2025-03-03']],
+    },
+  ]);
+  expect(outline.weeks[0].start_date).toBe('2025-03-03');
+});
+
+it('carries the model spacing through four weeks with only January 4 written', async () => {
+  const rows: CalendarRow[] = [
+    ['1/4', '2025-12-29'],
+    ['W2', '2026-01-05'],
+    ['W3', '2026-01-12'],
+    ['W4', '2026-01-19'],
+  ];
+  const expected = ['2027-01-04', '2027-01-11', '2027-01-18', '2027-01-25'];
+  const calendar = await calendarImport([{ name: '冬训', rows, extraCells: [[5, 2, '3-5']] }]);
+  const reply = await calendar.weeks(
+    rows.map(([text], index) => ({
+      index,
+      start_date: expected[index],
+      cells: [
+        [2, 1, text],
+        [3, 1, '合成动作甲'],
+        [3, 2, '3-5'],
+      ],
+    })),
+  );
+  for (const result of [calendar.outline, reply.body])
+    expect.soft(result.weeks.map((week: WeekResult) => week.start_date)).toEqual(expected);
+});
+
+it.each([
+  ['1/18', '82.5', '2026-01-19', '2027-01-18', 0],
+  ['1/18', '12/10/8', '2026-01-19', '2027-01-18', 0],
+  ['12/7', '25/12/10', '2026-12-07', '2026-12-07', 0],
+  ...['1 / 18', '1 月 18 日', 'Day1 (1/18)', '第1天（1月18日）', '1/18（腿日）'].map(
+    (text) => [text, '', '2026-01-19', '2027-01-18', 0] as const,
+  ),
+] as const)(
+  'reads %s in the heading and ignores %s in the body',
+  async (text, value, model, expected, weekday) => {
+    const cells: WeekInput['cells'] = [
+      [2, 1, text],
+      [3, 1, '合成动作甲'],
+    ];
+    if (value === '82.5') cells.push([4, 1, '82.5'], [4, 2, '7.5']);
+    else if (value) cells.push([3, 2, value]);
+    const calendar = await calendarImport([
+      { name: '训练', rows: [[text, model]], weekCells: [cells] },
+    ]);
+    const reply = await calendar.weeks([{ index: 0, start_date: expected, cells }], {
+      partial_weekdays: true,
+    });
+    expect.soft(calendar.outline.weeks[0].start_date).toBe(expected);
+    expect(reply.body.weeks[0]).toMatchObject({ start_date: expected, days: [{ weekday }] });
+  },
+);
+
+it('reads a date column across four winter weeks and assigns both training weekdays', async () => {
+  const rows: CalendarRow[] = [
+    ['12/14', '2025-12-15'],
+    ['12月21日', '2025-12-22'],
+    ['12.28', '2025-12-29'],
+    ['27/1/4', '2026-01-05'],
+  ];
+  const expected = ['2026-12-14', '2026-12-21', '2026-12-28', '2027-01-04'];
+  const wednesdays = ['12/16', '12/23', '12/30', '1/6'];
+  const weekCells = rows.map(([text], i): WeekInput['cells'] => {
+    const r = 3 + i * 3;
+    return [
+      [r, 3, text],
+      [r, 4, '合成动作甲'],
+      [r + 1, 3, wednesdays[i] ?? ''],
+      [r + 1, 4, 'Monster Walk'],
+      [r + 2, 4, '合成动作乙'],
+    ];
+  });
+  const page: CalendarPage = {
+    name: '跨年',
+    extraCells: [[1, 3, 'D a T e']],
+    rows,
+    weekCells,
+    positions: rows.map((_, i) => [3 + i * 3, 3]),
+  };
+  const calendar = await calendarImport([page], ({ index, cells }) => {
+    const r = cells[0]?.[0] ?? 0;
+    return Promise.resolve({
+      index,
+      start_date: rows[index]?.[1] ?? null,
+      days: [
+        {
+          day_index: 1,
+          weekday: 6,
+          rest: false,
+          label_cell: [r, 3],
+          exercises: [groundingExercise([[r, 4]])],
+        },
+        {
+          day_index: 2,
+          weekday: 1,
+          rest: false,
+          label_cell: [r + 1, 3],
+          exercises: [groundingExercise([[r + 2, 4]], '合成动作乙')],
+        },
+      ],
+    });
+  });
+  const reply = await calendar.weeks(
+    weekCells.map((cells, index) => ({
+      index,
+      cells,
+      start_date: expected[index],
+    })),
+    { header_cells: [[1, 3, '日期']], partial_weekdays: true },
+  );
+  expect.soft(calendar.outline.weeks.map((w: WeekResult) => w.start_date)).toEqual(expected);
+  expect(reply.body.weeks).toMatchObject(
+    expected.map((start_date) => ({
+      start_date,
+      days: [{ weekday: 0 }, { weekday: 2 }],
+    })),
+  );
+});
+
+it('restores a written Sunday after its old conflict disappears', async () => {
+  const cells: WeekInput['cells'] = [
+    [2, 1, '1/18'],
+    [3, 1, '合成动作甲'],
+    [4, 1, '周日'],
+    [5, 1, '合成动作乙'],
+  ];
+  const calendar = await calendarImport(
+    [{ name: '训练', rows: [['1/18', '2026-01-19']], weekCells: [cells] }],
+    ({ index }) =>
+      Promise.resolve({
+        index,
+        start_date: '2026-01-19',
+        days: [
+          {
+            day_index: 1,
+            weekday: 6,
+            rest: false,
+            label_cell: [2, 1],
+            exercises: [groundingExercise([[3, 1]])],
+          },
+          {
+            day_index: 2,
+            weekday: 6,
+            rest: false,
+            label_cell: [4, 1],
+            exercises: [groundingExercise([[5, 1]], '合成动作乙')],
+          },
+        ],
+      }),
+  );
+  expect(calendar.outline.weeks[0].start_date).toBe('2027-01-18');
+  for (const options of [{ partial_weekdays: true }, { detailed_failures: true }]) {
+    const reply = await calendar.weeks([{ index: 0, cells, start_date: '2027-01-18' }], options);
+    const days = reply.body.weeks[0].days as WeekResult['days'];
+    expect.soft(days.map((day) => [day.weekday, day.weekday_conflict])).toEqual([
+      [0, undefined],
+      [6, undefined],
+    ]);
+  }
+});
+
+it('applies a date-column heading that appears between two outline weeks', async () => {
+  const page: CalendarPage = {
+    name: '训练',
+    rows: [
+      ['W1', null],
+      ['1/18', '2026-01-19'],
+    ],
+    positions: [
+      [2, 1],
+      [5, 1],
+    ],
+    extraCells: [
+      [4, 1, '日期'],
+      [5, 2, '深蹲'],
+    ],
+  };
+  const calendar = await calendarImport([page]);
+  expect(calendar.outline.weeks.map((w: WeekResult) => w.start_date)).toEqual([null, '2027-01-18']);
+});
