@@ -612,6 +612,7 @@ export async function makeContext(
     beforeReferenceMigration?: boolean;
     beforeTempoMigration?: boolean;
     beforeWarmupMigration?: boolean;
+    beforeOneRmAnswersMigration?: boolean;
     oss?: OssService;
     hub?: RealtimeHub;
     afterQuery?: (sql: string, rowCount: number) => Promise<void>;
@@ -650,6 +651,8 @@ export async function makeContext(
     mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0122-plan-day-skips.sql', 'utf8'));
+  if (!extras.beforeOneRmAnswersMigration)
+    mem.public.none(fs.readFileSync('db/migrations/0123-training-one-rm-answers.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {

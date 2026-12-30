@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import { newDb } from 'pg-mem';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
-import { auth, ids, makeContext, type TestContext } from './helpers/bindEval';
+import { activityLedgerSchema, auth, ids, makeContext, type TestContext } from './helpers/bindEval';
 import { supertestApp } from './helpers/supertest';
 
 const base = '/students/me/meet-results';
@@ -607,6 +607,10 @@ async function promptSetup(oneRm = initialOneRm) {
   await sql
     .raw(readFileSync('db/migrations/0079-coach-student-plan-views.sql', 'utf8'))
     .execute(ctx.db);
+  await sql.raw(activityLedgerSchema()).execute(ctx.db);
+  await sql`CREATE TABLE set_logs (id uuid, student_id uuid, logged_date date, logged_at timestamptz)`.execute(
+    ctx.db,
+  );
   await setProfile(oneRm);
 }
 async function prompts(): Promise<unknown> {

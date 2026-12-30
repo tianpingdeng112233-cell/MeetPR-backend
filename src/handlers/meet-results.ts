@@ -350,7 +350,7 @@ function oneRmRow(db: Db, student: string) {
     .where('user_id', '=', student);
 }
 
-type TrainingOneRm = Record<`${LiftFamily}_1rm_kg`, string | null>;
+export type TrainingOneRm = Record<`${LiftFamily}_1rm_kg`, string | null>;
 function trainingOneRm(row: TrainingOneRm | undefined): TrainingOneRm {
   return {
     squat_1rm_kg: decimal(row?.squat_1rm_kg ?? null, 2),
@@ -361,7 +361,13 @@ function trainingOneRm(row: TrainingOneRm | undefined): TrainingOneRm {
 
 type PromptMeet = Pick<
   Meet,
-  'id' | 'name' | 'meet_date' | 'event' | 'one_rm_prompt_resolved_at' | `${LiftFamily}_best_kg`
+  | 'id'
+  | 'name'
+  | 'meet_date'
+  | 'event'
+  | 'updated_at'
+  | 'one_rm_prompt_resolved_at'
+  | `${LiftFamily}_best_kg`
 >;
 
 function promptWindowStart(meetDate: string) {
@@ -371,22 +377,26 @@ function promptWindowStart(meetDate: string) {
 }
 
 // Newest first. Even a resolved meet or a miss anchors the lift's window.
+export function* unresolvedMeetWindow(rows: PromptMeet[], lift: LiftFamily) {
+  let start: string | undefined;
+  for (const [index, row] of rows.entries()) {
+    if (!includesLift(row.event, lift)) continue;
+    const date = dateOnly(row.meet_date);
+    start ??= promptWindowStart(date);
+    if (date < start) break;
+    if (row.one_rm_prompt_resolved_at === null) yield { index, row, date };
+  }
+}
+
 function coachPrompt(rows: PromptMeet[], oneRm: TrainingOneRm) {
   let titleIndex = rows.length;
   const lifts = LIFT_FAMILIES.flatMap((lift) => {
     const current = oneRm[`${lift}_1rm_kg`];
     if (current === null) return [];
-    let start: string | undefined;
     let latestUnresolved = rows.length;
     let highest = Number(current);
     let bestDate: string | undefined;
-    for (const [index, row] of rows.entries()) {
-      if (!includesLift(row.event, lift)) continue;
-      const date = dateOnly(row.meet_date);
-      start ??= promptWindowStart(date);
-      if (date < start) break;
-      if (row.one_rm_prompt_resolved_at !== null) continue;
-
+    for (const { index, row, date } of unresolvedMeetWindow(rows, lift)) {
       // Resolve through the latest unhandled meet, even when an earlier one was heavier.
       latestUnresolved = Math.min(latestUnresolved, index);
       const kg = row[`${lift}_best_kg`];
@@ -405,12 +415,12 @@ function coachPrompt(rows: PromptMeet[], oneRm: TrainingOneRm) {
     : null;
 }
 
-export async function overviewMeetPrompts(db: Db, studentIds: string[]) {
-  if (!studentIds.length) return [];
+export async function overviewMeetRows(db: Db, studentIds: string[]) {
+  const byStudent = new Map<string, PromptMeet[]>();
+  if (!studentIds.length) return byStudent;
   // Keep every meet in the same order as history(), including resolved window anchors.
   const meets = await db
     .selectFrom('meet_results as m')
-    .leftJoin('student_onboarding_profiles as profile', 'profile.user_id', 'm.student_id')
     .select([
       'm.student_id',
       'm.id',
@@ -421,9 +431,7 @@ export async function overviewMeetPrompts(db: Db, studentIds: string[]) {
       'm.squat_best_kg',
       'm.bench_best_kg',
       'm.deadlift_best_kg',
-      'profile.squat_1rm_kg',
-      'profile.bench_1rm_kg',
-      'profile.deadlift_1rm_kg',
+      'm.updated_at',
     ])
     .where('m.student_id', 'in', studentIds)
     .orderBy('m.student_id')
@@ -431,15 +439,21 @@ export async function overviewMeetPrompts(db: Db, studentIds: string[]) {
     .orderBy('m.created_at', 'desc')
     .orderBy('m.id', 'desc')
     .execute();
-  const byStudent = new Map<string, typeof meets>();
   for (const row of meets) {
     const group = byStudent.get(row.student_id);
     if (group) group.push(row);
     else byStudent.set(row.student_id, [row]);
   }
+  return byStudent;
+}
+
+export function overviewMeetPrompts(
+  byStudent: Map<string, PromptMeet[]>,
+  profiles: ReadonlyMap<string, TrainingOneRm>,
+) {
   return [...byStudent]
     .flatMap(([student_id, rows]) => {
-      const prompt = coachPrompt(rows, trainingOneRm(rows[0]));
+      const prompt = coachPrompt(rows, trainingOneRm(profiles.get(student_id)));
       if (!prompt) return [];
       const { meet_result_id, meet_date, name } = prompt;
       return [{ student_id, meet_result_id, meet_date, name }];
