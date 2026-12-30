@@ -256,6 +256,7 @@ describe('coach overview alert routes', () => {
     expect((await get(ctx)).body).toEqual({
       generated_at: now.toISOString(),
       meet_prompts: [],
+      one_rm_suggestions: [],
       skip_requests: [],
       plan_ending: [],
       training: [],
@@ -453,6 +454,7 @@ it('excludes ended students from overview alerts and plan-viewed writes', async 
   expect((await get(ctx)).body).toEqual({
     generated_at: now.toISOString(),
     meet_prompts: [],
+    one_rm_suggestions: [],
     skip_requests: [],
     plan_ending: [],
     training: [],
@@ -607,4 +609,120 @@ it('uses a student week move for both behind alerts and the roster', async () =>
   expect((await get(ctx)).body.training).toEqual([]);
   const roster = await request(ctx.app).get('/coach/students').set(auth(ctx.coachToken));
   expect(roster.body.students[0].today.state).toBe('scheduled');
+});
+
+it('111 A16 preserves existing profile, rep PRs, e1RM and meet responses across migration', async () => {
+  const ctx = await makeContext(undefined, { beforeOneRmAnswersMigration: true });
+  contexts.push(ctx);
+  const { planExerciseId } = await createPublishedPlan(ctx);
+  await ctx.db
+    .insertInto('student_onboarding_profiles')
+    .values({ user_id: ids.trainee, squat_1rm_kg: '152.50' })
+    .execute();
+  await ctx.db
+    .insertInto('set_logs')
+    .values({
+      student_id: ids.trainee,
+      exercise_id: ids.exercise,
+      plan_exercise_id: planExerciseId,
+      set_index: 0,
+      weight_kg: '155',
+      reps: 3,
+      completed: true,
+      logged_date: '2026-10-21',
+    })
+    .execute();
+  await ctx.db
+    .insertInto('meet_results')
+    .values({
+      student_id: ids.trainee,
+      name: 'Open',
+      meet_date: '2026-10-18',
+      federation: 'IPF',
+      weight_class: '76',
+      bodyweight_kg: '75',
+      entry_mode: 'best',
+      lights_recorded: false,
+      squat_best_kg: '160',
+    })
+    .execute();
+  const read = async (suffix: string) => {
+    const result = await request(ctx.app)
+      .get('/coach/students/' + ids.trainee + suffix)
+      .set(auth(ctx.coachToken));
+    expect(result.status).toBe(200);
+    return result.body as unknown;
+  };
+  const history = () =>
+    Promise.all([read('/exercise-stats?exercise_id=' + ids.exercise), read('/meet-results')]);
+  const before = await history();
+  expect(before).toMatchObject([
+    {
+      one_rm_reference: '152.50',
+      rep_prs: [{ weight_kg: '155.00', reps: 3 }],
+      e1rm: { value: '170.50' },
+    },
+    { items: [{ squat_best_kg: '160.00' }] },
+  ]);
+  await sql
+    .raw(fs.readFileSync('db/migrations/0123-training-one-rm-answers.sql', 'utf8'))
+    .execute(ctx.db);
+  expect(await history()).toEqual(before);
+});
+
+it('111 A12 batches active PR suggestions across bound students in the same poll', async () => {
+  const queries: string[] = [];
+  const ctx = await context((query) => {
+    queries.push(query);
+    return Promise.resolve();
+  });
+  async function addPr(student_id: string) {
+    await ctx.db
+      .insertInto('student_onboarding_profiles')
+      .values({ user_id: student_id, squat_1rm_kg: '90' })
+      .execute();
+    const { id } = await ctx.db
+      .insertInto('set_logs')
+      .values({
+        student_id,
+        exercise_id: ids.exercise,
+        set_index: 0,
+        weight_kg: '100',
+        reps: 1,
+        completed: true,
+        logged_date: '2026-10-21',
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await ctx.db
+      .insertInto('student_events')
+      .values({
+        student_id,
+        event_type: 'pr_e1rm',
+        dedup_key: id,
+        session_date: '2026-10-21',
+        occurred_at: now,
+        payload: JSON.stringify({ family: 'squat', metric: 'actual_weight', set_log_id: id }),
+      })
+      .execute();
+  }
+  await addPr(ids.trainee);
+  await addPr(ids.otherStudent);
+  await get(ctx);
+  queries.length = 0;
+  expect((await get(ctx)).body.one_rm_suggestions).toMatchObject([{ student_id: ids.trainee }]);
+  const count = queries.length;
+  await ctx.db
+    .insertInto('bind_requests')
+    .values({
+      student_id: ids.otherStudent,
+      coach_id: ids.coach,
+      status: 'accepted',
+      expired_at: now,
+    })
+    .execute();
+  queries.length = 0;
+  expect((await get(ctx)).body.one_rm_suggestions).toHaveLength(2);
+  expect(queries).toHaveLength(count);
+  expect(count).toBeLessThanOrEqual(8);
 });
