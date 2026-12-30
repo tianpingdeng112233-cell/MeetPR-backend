@@ -89,13 +89,13 @@ spec 124 其余规则照旧：logo、渐变、柔金登录按钮、协议默认�
 1. **迁移 `0121`**（0120 已被 spec 107 占用；开工时再核一次，不重排别人的号）：
    - `users` 加 `phone_verified_at TIMESTAMPTZ`（可空，不回填）、`password_set BOOLEAN NOT NULL DEFAULT true`。
    - `coach_signup_otps.purpose` 的 CHECK 放宽，加入 `student_login`、`student_register`、`student_reset`、`student_bind`、`student_change`、`student_current`。旧镜像照常工作。
-   - 新表 `student_sms_daily (day DATE PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0, alerted_at TIMESTAMPTZ)`。
+   - 新表 `student_sms_daily (day DATE PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0, alerted_at TIMESTAMPTZ, cap_alerted_at TIMESTAMPTZ)`。
 2. **验证码**：复用 `coach_signup_otps` 那一行和现有发码、验码写法。同一号码的 60 秒冷却和每天 10 条由教练与学员共用，因为运营商按号码限量。5 分钟有效、最多试 5 次、用过即废，用途不对不能通过。
-3. **谁算学员**：`role IN ('coached_student','self_train_student')`。同号教练或管理员不影响。发 register / bind / change 前后都查一次占用，靠唯一索引兜住并发。
+3. **谁算学员**：`role IN ('coached_student','self_train_student')`。同号教练不影响。管理员与学员仍共用一个号码名额（沿用 0096 的唯一索引，不改索引）：管理员的号码对 register / bind / change 算已被占用，对 login / reset 算没注册。发 register / bind / change 前后都查一次占用，靠唯一索引兜住并发。
 4. **建号**：`role = 'coached_student'`，受 `SELF_SIGNUP_ROLES` 约束；`phone_verified_at` 记当时；`password_hash` 存随机值的哈希，`password_set = false`。
 5. 学员用短信完成登录、重置、绑定、换号时写 `phone_verified_at`。所有写入新密码的路径（含教练和邮箱找回）把 `password_set` 置为 true。
 6. 停用的账号不能用验证码登录。
-7. **防刷**：`/auth/student/sms` 按来源 IP 每小时 30 次；`/me/phone/sms` 按账号每小时 10 次；学员短信全天总量上限 `STUDENT_SMS_DAILY_CAP`（默认 500，北京时间日历日，所有实例共用 `student_sms_daily`），到上限回 429。到 80% 和到上限各发一封邮件到 `REPORT_NOTIFY_EMAIL`，同一天每档最多一封，邮件里只写数量。教练短信不计入、不受影响。
+7. **防刷**：`/auth/student/sms` 按来源 IP 每小时 30 次；`/me/phone/sms` 按账号每小时 10 次；学员短信全天总量上限 `STUDENT_SMS_DAILY_CAP`（默认 500，北京时间日历日，所有实例共用 `student_sms_daily`），到上限回 429。额度在调用短信商之前用一条独立的短语句占用，发送失败再退回，调用短信商期间不持有这一行的锁。到 80% 和到上限各发一封邮件到 `REPORT_NOTIFY_EMAIL`，同一天每档最多一封，邮件里只写数量。教练短信不计入、不受影响。
 8. **日志与隐私**：手机号、验证码、密码不进日志、错误体、操作日志。新登录、注册、重置路径加进操作日志的鉴权路径名单，并设 `auditActor`。坏 JSON、超大请求按 `coachSignupErrorHandler` 同样处理。
 9. `NODE_ENV=production` 且开关打开时，`SMS_PROVIDER=stub` 或缺 `TRIAL_LEDGER_KEY` 拒绝启动。
 

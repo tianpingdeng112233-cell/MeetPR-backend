@@ -8,7 +8,11 @@ const PlatformSchema = z.enum(['ios', 'android']);
 export function appMinVersionRouter(config: Config): Router {
   const router = Router();
   router.get('/config', (_req, res) => {
-    res.json({ coachSelfSignup: config.COACH_SELF_SIGNUP_ENABLED === true });
+    res.json({
+      coachSelfSignup: config.COACH_SELF_SIGNUP_ENABLED === true,
+      // An unset flag preserves the legacy payload. Explicit false clears cached opt-ins.
+      studentPhoneAuth: config.STUDENT_PHONE_AUTH_ENABLED,
+    });
   });
   router.get('/min-version', (req, res) => {
     const platform = PlatformSchema.safeParse(req.query.platform);

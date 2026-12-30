@@ -21,6 +21,7 @@ export interface MeRouterDeps {
   config: Pick<
     Config,
     | 'COACH_SELF_SIGNUP_ENABLED'
+    | 'STUDENT_PHONE_AUTH_ENABLED'
     | 'APPLE_CLIENT_ID'
     | 'SIWA_KEY_ID'
     | 'SIWA_TEAM_ID'
@@ -206,9 +207,13 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         return;
       }
 
+      const showPassword =
+        deps.config.STUDENT_PHONE_AUTH_ENABLED === true &&
+        (req.user.role === 'coached_student' || req.user.role === 'self_train_student');
       const user = await deps.db
         .selectFrom('users')
         .select(['id', 'phone', 'email', 'role', 'created_at'])
+        .$if(showPassword, (q) => q.select('password_set'))
         .where('id', '=', req.user.id)
         .executeTakeFirst();
       if (!user) {
@@ -226,6 +231,7 @@ export function meRouter(deps: MeRouterDeps): ExpressRouter {
         : undefined;
       res.status(200).json({
         user: {
+          ...(showPassword && { hasPassword: user.password_set }),
           ...(showTourStatus && { tourPending: profile?.tour_completed_at === null }),
           id: user.id,
           phone: user.phone,

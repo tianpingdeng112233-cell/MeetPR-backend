@@ -68,6 +68,7 @@ function setup(
   );
   seedLegacy?.(mem);
   migrateCoachSignup(mem);
+  mem.public.none('ALTER TABLE users ADD COLUMN password_set boolean NOT NULL DEFAULT true');
   mem.public.none(
     'CREATE TABLE coach_review_words (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), word text NOT NULL UNIQUE)',
   );
