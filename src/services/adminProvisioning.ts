@@ -59,6 +59,7 @@ export async function provisionAdmin(
           .set({
             role: 'admin',
             password_hash: passwordHash,
+            password_set: true,
             // Kill the legacy single-slot refresh token: an old device must
             // not be able to refresh itself into an admin token.
             refresh_token_jti: null,

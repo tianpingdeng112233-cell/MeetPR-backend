@@ -225,6 +225,9 @@ type NullableNumericColumn = ColumnType<
 >;
 type NullableJsonColumn<T> = ColumnType<T | null, T | string | null | undefined, T | string | null>;
 
+export type StudentSmsPurpose =
+  `student_${'login' | 'register' | 'reset' | 'bind' | 'change' | 'current'}`;
+
 export interface UsersTable {
   suspended_at: NullableColumn<Date>;
   suspended_by: NullableColumn<string>;
@@ -234,6 +237,8 @@ export interface UsersTable {
   email: NullableColumn<string>;
   email_verified_at: NullableColumn<Date>;
   apple_user_id: NullableColumn<string>;
+  phone_verified_at: NullableColumn<Date>;
+  password_set: Generated<boolean>;
   password_hash: string;
   role: UserRole;
   timezone: Generated<string>;
@@ -1308,9 +1313,15 @@ export interface Database {
   contact_requests: ContactRequestsTable;
   coach_entitlements: CoachEntitlementsTable;
   coach_trial_ledger: { phone_digest: string; first_trial_on: string };
+  student_sms_daily: {
+    day: string;
+    sent: Generated<number>;
+    alerted_at: NullableColumn<Date>;
+    cap_alerted_at: NullableColumn<Date>;
+  };
   coach_signup_otps: {
     phone_digest: string;
-    purpose: NullableColumn<'register' | 'login' | 'reset' | 'bind'>;
+    purpose: NullableColumn<'register' | 'login' | 'reset' | 'bind' | StudentSmsPurpose>;
     account_id: NullableColumn<string>;
     code_hash: NullableColumn<string>;
     expires_at: NullableColumn<Date>;

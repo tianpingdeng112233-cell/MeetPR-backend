@@ -29,6 +29,10 @@ const method = z.enum([
 // between unrelated operations. All measurements are timings, indices or counts.
 export const studentProps = z.discriminatedUnion('action', [
   z.strictObject({
+    action: z.enum(['login', 'register']),
+    method: z.enum(['phone', 'email']),
+  }),
+  z.strictObject({
     ...context,
     action: z.literal('field_edit'),
     field,

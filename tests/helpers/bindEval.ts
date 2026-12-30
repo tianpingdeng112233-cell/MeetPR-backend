@@ -116,6 +116,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       phone TEXT NOT NULL UNIQUE,
       apple_user_id TEXT,
       password_hash TEXT NOT NULL,
+      password_set BOOLEAN NOT NULL DEFAULT true,
       role TEXT NOT NULL,
       preferred_locale TEXT NULL,
       timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',

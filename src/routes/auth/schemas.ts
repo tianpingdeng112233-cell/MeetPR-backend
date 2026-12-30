@@ -33,6 +33,11 @@ export function phoneBindingStatus(
     : {};
 }
 export const RoleLoginBodySchema = LoginBodySchema.extend({ role: LoginRoleSchema });
+// Coach and student accounts can still share a phone after both signup flags are
+// rolled back, so a known role keeps selecting the account. Unknown values stay ignored.
+export const LenientRoleLoginBodySchema = LoginBodySchema.extend({
+  role: LoginRoleSchema.catch(undefined),
+});
 
 // The shipped iOS client encodes bodies with a snake_case strategy and sends
 // `refresh_token`; plan-web sends `refreshToken`. Accept both spellings and

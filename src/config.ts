@@ -141,6 +141,8 @@ export const ConfigSchema = z
     ...WechatCredentials.partial().shape,
     ...AlipayCredentials.partial().shape,
     COACH_SELF_SIGNUP_ENABLED: BooleanEnvSchema.default('false'),
+    STUDENT_SMS_DAILY_CAP: z.coerce.number().int().positive().max(2147483647).default(500),
+    STUDENT_PHONE_AUTH_ENABLED: BooleanEnvSchema.default('false'),
     TRIAL_LEDGER_KEY: z.string().optional(),
     COACH_BILLING_ENFORCED: BooleanEnvSchema.default('false'),
     INJURY_CONSENT_ENFORCED: BooleanEnvSchema.default('false'),
@@ -189,6 +191,20 @@ export const ConfigSchema = z
     S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
   })
   .superRefine((config, ctx) => {
+    if (config.STUDENT_PHONE_AUTH_ENABLED) {
+      if (!config.TRIAL_LEDGER_KEY?.trim())
+        ctx.addIssue({
+          code: 'custom',
+          path: ['TRIAL_LEDGER_KEY'],
+          message: 'Required for student phone auth',
+        });
+      if (config.NODE_ENV === 'production' && config.SMS_PROVIDER === 'stub')
+        ctx.addIssue({
+          code: 'custom',
+          path: ['SMS_PROVIDER'],
+          message: 'Student phone auth requires SMS delivery in production',
+        });
+    }
     if (config.COACH_SELF_SIGNUP_ENABLED && !config.TRIAL_LEDGER_KEY?.trim()) {
       ctx.addIssue({
         code: 'custom',
@@ -402,6 +418,8 @@ export type Config = Omit<
   | 'PAYMENT_PROVIDER'
   | 'SMS_PROVIDER'
   | 'STORAGE_BACKEND'
+  | 'STUDENT_SMS_DAILY_CAP'
+  | 'STUDENT_PHONE_AUTH_ENABLED'
   | 'STUDENT_WEEK_DATES_ENABLED'
   | 'STUDENT_DAY_SKIP_ENABLED'
   | 'COACH_PLAN_SHIFT_ENABLED'
@@ -435,6 +453,8 @@ export type Config = Omit<
   SILENT_COMPLETION_LEAVES_OPEN?: boolean;
   COACH_BILLING_ENFORCED?: boolean;
   INJURY_CONSENT_ENFORCED?: boolean;
+  STUDENT_SMS_DAILY_CAP?: number;
+  STUDENT_PHONE_AUTH_ENABLED?: boolean;
   STUDENT_WEEK_DATES_ENABLED?: boolean;
   STUDENT_DAY_SKIP_ENABLED?: boolean;
   COACH_PLAN_SHIFT_ENABLED?: ParsedConfig['COACH_PLAN_SHIFT_ENABLED'];

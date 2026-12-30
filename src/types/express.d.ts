@@ -6,6 +6,7 @@ declare global {
     interface Request {
       locale?: PreferredLocale;
       id?: string;
+      accessTokenIat?: number;
       // Attribution only. Never used by authorization or role checks.
       auditActor?: { id: string; role: UserRole | 'reviewer' };
       user?: {

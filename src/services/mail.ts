@@ -360,3 +360,16 @@ export function sendContentReportEmail(
     fetch,
   );
 }
+
+export type SendSmsAlert = (to: string, sent: number) => Promise<void>;
+export function studentSmsMailer(config: MailConfig): SendSmsAlert {
+  return async (to, sent) => {
+    const sender = mailSender(config);
+    if (!sender) throw new Error('SMS alert sender unavailable');
+    await sendMail(
+      { ...sender, to },
+      { subject: 'MeetPR 学员短信发送量', text: String(sent) },
+      fetch,
+    );
+  };
+}

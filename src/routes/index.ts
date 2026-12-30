@@ -1,3 +1,5 @@
+import type { SendSmsAlert } from '../services/mail';
+import { studentPhoneRouter } from './auth/student-phone';
 import { siteCounts, sitePath } from './events/site';
 import { referralRouter } from './referral';
 import { publicReferralRouter } from './public-referral';
@@ -62,6 +64,7 @@ import { videoMarkersRouter } from './video-markers';
 import type { OssService } from '../services/oss';
 
 interface RouteDeps {
+  sendSmsAlert?: SendSmsAlert | undefined;
   sendOtp?: typeof sendOtp | undefined;
   isSuspended: SuspensionCheck;
   planImportModel?: PlanImportModel | undefined;
@@ -94,6 +97,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     app.use('/dev/vip', deps.requireAuth, vip.dev);
   app.use('/app', appMinVersionRouter(deps.config));
 
+  if (deps.config.STUDENT_PHONE_AUTH_ENABLED) app.use(studentPhoneRouter(deps));
   if (deps.config.COACH_SELF_SIGNUP_ENABLED) {
     app.use(coachSignupRouter({ ...deps, contentBlocked }));
     app.post('/coach-applications', (_req, res) => {

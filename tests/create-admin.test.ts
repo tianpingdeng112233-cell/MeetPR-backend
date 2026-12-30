@@ -16,6 +16,7 @@ function makeDb() {
     implementation: randomUUID,
   });
   mem.public.none(fs.readFileSync('db/migrations/0001-init-users.sql', 'utf8'));
+  mem.public.none('ALTER TABLE users ADD COLUMN password_set boolean NOT NULL DEFAULT true');
   mem.public.none(fs.readFileSync('db/migrations/0039-multi-device-sessions.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0044-add-admin-role.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
