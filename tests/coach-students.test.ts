@@ -253,14 +253,17 @@ it('includes ended students only on request and preserves the alias across rebin
     alias: '老学员',
     bond_status: 'ended',
     ended_at: expect.any(String),
+    bound_at: null,
     today: null,
   });
+  const reboundAt = new Date('2026-12-30T08:00:00.000Z');
   await ctx.db
     .insertInto('bind_requests')
     .values({
       student_id: ids.trainee,
       coach_id: ids.coach,
       status: 'accepted',
+      responded_at: reboundAt,
       expired_at: new Date(),
     })
     .execute();
@@ -270,9 +273,12 @@ it('includes ended students only on request and preserves the alias across rebin
     alias: '老学员',
     bond_status: 'active',
     ended_at: null,
+    bound_at: reboundAt.toISOString(),
   });
   await unbind();
-  expect((await roster()).body.students).toHaveLength(1);
+  const endedAgain = await roster();
+  expect(endedAgain.body.students).toHaveLength(1);
+  expect(endedAgain.body.students[0]).toMatchObject({ bond_status: 'ended', bound_at: null });
 });
 
 afterEach(() => vi.useRealTimers());
@@ -547,6 +553,7 @@ it('retains the private alias through a real new application and acceptance', as
     display_name: 'Trainee One',
     bond_status: 'active',
     ended_at: null,
+    bound_at: expect.any(String),
   });
 });
 

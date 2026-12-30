@@ -20,6 +20,8 @@ export interface CoachStudentSummary {
   pending_video_count: number;
   bond_status: 'active' | 'ended';
   ended_at: string | null;
+  // When the current bond was accepted. A new value means the athlete was bound again.
+  bound_at: string | null;
   today: { state: 'completed' | 'scheduled' | 'rest'; completed_at: string | null } | null;
   id: string;
   display_name: string;
@@ -74,6 +76,7 @@ export async function listCoachStudents(
       'br.ended_at as ended_at',
       'br.service_until as service_until',
       'br.submitted_at as submitted_at',
+      'br.responded_at as responded_at',
       'u.created_at as user_created_at',
       'sp.display_name as display_name',
       'sp.created_at as profile_created_at',
@@ -216,6 +219,10 @@ export async function listCoachStudents(
       bond_status: row.bond_status === 'accepted' ? 'active' : 'ended',
       ended_at:
         row.bond_status === 'ended' && row.ended_at !== null ? timestamp(row.ended_at) : null,
+      bound_at:
+        row.bond_status === 'accepted' && row.responded_at !== null
+          ? timestamp(row.responded_at)
+          : null,
       today:
         row.bond_status === 'ended'
           ? null
