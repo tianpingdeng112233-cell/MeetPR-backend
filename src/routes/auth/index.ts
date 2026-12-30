@@ -29,7 +29,7 @@ import { requestedTimeZone } from '../../utils/timezone';
 import { BCRYPT_COST } from './constants';
 import {
   LegacyRefreshTokenPayloadSchema,
-  LoginBodySchema,
+  LenientRoleLoginBodySchema,
   RoleLoginBodySchema,
   phoneBindingStatus,
   RefreshBodySchema,
@@ -355,7 +355,7 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
       const schema =
         deps.config.COACH_SELF_SIGNUP_ENABLED || deps.config.STUDENT_PHONE_AUTH_ENABLED
           ? RoleLoginBodySchema
-          : LoginBodySchema;
+          : LenientRoleLoginBodySchema;
       const body = schema.safeParse(req.body);
       if (!body.success) {
         res.status(400).json(validationEnvelope(body.error));

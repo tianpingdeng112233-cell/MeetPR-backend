@@ -126,6 +126,14 @@ it('selects a same-number coach by role with only student phone auth enabled', a
   const coach = await api.post('/auth/login').send({ phone, password, role: 'coach' }).expect(200);
   expect(coach.body.user.role).toBe('coach');
   await api.post('/auth/login').send({ phone, password, role: 'student' }).expect(401);
+
+  // Rolling both flags back leaves the student account in place.
+  const off = clients(db, {
+    COACH_SELF_SIGNUP_ENABLED: 'false',
+    STUDENT_PHONE_AUTH_ENABLED: 'false',
+  }).api;
+  const after = await off.post('/auth/login').send({ phone, password, role: 'coach' }).expect(200);
+  expect(after.body.user.role).toBe('coach');
 });
 
 function clock() {

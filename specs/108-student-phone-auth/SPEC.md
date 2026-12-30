@@ -70,7 +70,7 @@ spec 124 其余规则照旧：logo、渐变、柔金登录按钮、协议默认�
 
 | 接口 | 请求 | 成功 | 错误 |
 |---|---|---|---|
-| `POST /auth/student/sms` | `phone`, `purpose`: `login` \| `register` \| `reset` | 204 | 404 `STUDENT_NOT_FOUND`（login、reset）、409 `STUDENT_PHONE_TAKEN`（register）、422 `VALIDATION_ERROR`、429 `SMS_RATE_LIMITED`、502 `SMS_SEND_FAILED` |
+| `POST /auth/student/sms` | `phone`, `purpose`: `login` \| `register` \| `reset` | 204 | 404 `STUDENT_NOT_FOUND`（login、reset）、409 `STUDENT_PHONE_TAKEN`（register）、403 `AUTH_REGISTRATION_DISABLED`（register 而注册关闭）、422 `VALIDATION_ERROR`、429 `SMS_RATE_LIMITED`、502 `SMS_SEND_FAILED` |
 | `POST /auth/student/register` | `phone`, `code`, `timezone?`, `agreed: true` | 201，形状同 `/auth/email/register` | 403 `AUTH_REGISTRATION_DISABLED`、409、422 `INVALID_OTP` |
 | `POST /auth/student/sms-login` | `phone`, `code` | 200，形状同 `/auth/login` | 403 `ACCOUNT_SUSPENDED`、404、422 `INVALID_OTP` |
 | `POST /auth/student/reset-password` | `phone`, `code`, `password` | 204 | 404、422 |
@@ -82,7 +82,7 @@ spec 124 其余规则照旧：logo、渐变、柔金登录按钮、协议默认�
 - `GET /me` 的 `user` 多 `hasPassword: boolean`。App 遇到缺失当 `true`。
 - `PUT /me/phone`：账号有密码时只认 `password`，没有密码时只认 `currentCode`。
 - `/me/phone*`、`POST /me/password` 只给学员角色。教练的 `/auth/coach/*`、`/coach/phone` 行为一处不变。
-- `POST /auth/login` 不改。
+- `POST /auth/login` 的 `role` 不论开关都生效，开关回退后同号教练仍能登录网页；不带 `role` 的旧版 App 行为不变。
 
 ## 后端（108）
 
