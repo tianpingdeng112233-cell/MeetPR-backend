@@ -22,7 +22,13 @@ export interface OverviewAlertsInput {
     start_date: DateOnly;
     end_date: DateOnly;
   }[];
-  days: { id: string; plan_id: string; week_number: number; day_of_week: number }[];
+  days: {
+    skip_status?: string | null;
+    id: string;
+    plan_id: string;
+    week_number: number;
+    day_of_week: number;
+  }[];
   shifts: CalendarPlanDayShift[];
   sets: {
     plan_exercise_id: string;
@@ -134,6 +140,7 @@ export function buildOverviewAlerts(input: OverviewAlertsInput): OverviewAlerts 
         const completion = completions.get(day.id);
         if (
           plan.status === 'published' &&
+          day.skip_status !== 'approved' &&
           !completion &&
           effectiveDate < today &&
           inWindow(effectiveDate) &&

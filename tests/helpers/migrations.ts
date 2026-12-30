@@ -184,3 +184,13 @@ export function registerJsonbFunctions(mem: ReturnType<typeof newDb>) {
     },
   });
 }
+
+// Lightweight plan/roster fixtures have no full messages schema. The shared
+// studentActions fixture runs the real migration, including all FK checks.
+export function createDaySkipsFixture(mem: ReturnType<typeof newDb>) {
+  mem.public.none(`CREATE TABLE plan_day_skips (
+ id uuid PRIMARY KEY, plan_day_id uuid UNIQUE REFERENCES plan_days(id) ON DELETE CASCADE,
+ student_id uuid, client_id uuid, status text, reason text,
+ requested_at timestamptz, decided_at timestamptz, message_id uuid
+ )`);
+}

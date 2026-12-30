@@ -1,3 +1,4 @@
+import { approvedDayIds } from './day-skips';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { Database, PlansTable } from '../db/types';
 import type { HandoffPlan } from '../domain/plan-handoff';
@@ -16,6 +17,7 @@ export async function readHandoffPlans(
   const days = await db
     .selectFrom('plan_days as d')
     .where('d.is_placeholder', '=', false)
+    .where('d.id', 'not in', approvedDayIds(db, [...new Set(plans.map((p) => p.trainee_id))]))
     .leftJoin('plan_day_completions as c', 'c.plan_day_id', 'd.id')
     .select(['d.id', 'd.plan_id', 'd.is_rest', 'c.completed_at'])
     .where('d.plan_id', 'in', ids)

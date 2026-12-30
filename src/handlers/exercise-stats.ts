@@ -1,3 +1,4 @@
+import { approvedDayIds } from './day-skips';
 import { serializeSetLogWeight } from './set-log-serialization';
 import { sql, type Kysely } from 'kysely';
 
@@ -654,6 +655,7 @@ async function recentPlanDates(db: Kysely<Database>, coachId: string, studentId:
     .selectFrom('plan_days as pd')
     .where('pd.is_rest', '=', false)
     .where('pd.is_placeholder', '=', false)
+    .where('pd.id', 'not in', approvedDayIds(db, [studentId]))
     .innerJoin('plans as p', 'p.id', 'pd.plan_id')
     .select(['p.start_date', 'pd.week_number', 'pd.day_of_week'])
     .where('p.coach_id', '=', coachId)

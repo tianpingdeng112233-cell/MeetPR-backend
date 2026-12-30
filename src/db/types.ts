@@ -416,6 +416,18 @@ export interface PlanDaysTable {
   sort_order: Generated<number>;
 }
 
+export interface PlanDaySkipsTable {
+  id: Generated<string>;
+  plan_day_id: string;
+  student_id: string;
+  client_id: string;
+  reason: string;
+  status: Generated<'pending' | 'approved' | 'declined'>;
+  message_id: string | null;
+  requested_at: Generated<Date>;
+  decided_at: Date | null;
+}
+
 export interface PlanDayCompletionsTable {
   id: Generated<string>;
   plan_day_id: string;
@@ -1353,6 +1365,7 @@ export interface Database {
   plans: PlansTable;
   plan_pending_revisions: PlanPendingRevisionsTable;
   plan_days: PlanDaysTable;
+  plan_day_skips: PlanDaySkipsTable;
   plan_day_completions: PlanDayCompletionsTable;
   user_intro_views: UserIntroViewsTable;
   plan_shift_batches: PlanShiftBatchesTable;

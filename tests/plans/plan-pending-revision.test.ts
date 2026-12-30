@@ -1,3 +1,4 @@
+import { createDaySkipsFixture } from '../helpers/migrations';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 
@@ -173,6 +174,7 @@ async function makeContext(): Promise<TestContext> {
 
   mem.public.none('ALTER TABLE users ADD COLUMN suspended_at timestamptz');
   mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
+  createDaySkipsFixture(mem);
   const { Pool } = mem.adapters.createPg();
   const db = createDb(new Pool());
   await db
