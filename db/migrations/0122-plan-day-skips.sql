@@ -1,5 +1,6 @@
 -- Spec 109. Additive: leave the table in place on an application rollback.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE plan_day_skips (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
