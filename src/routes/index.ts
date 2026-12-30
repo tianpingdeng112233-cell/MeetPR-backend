@@ -47,6 +47,7 @@ import { studentVideosRouter } from './videos';
 import { warmupTemplatesRouter } from './plans/warmup-templates';
 import { planTemplatesRouter } from './plans/templates';
 import { planGroupsRouter } from './plans/groups';
+import { daySkipRouter } from './plans/day-skips';
 import { plansRouter, studentPlansRouter } from './plans';
 import { planImportsRouter } from './plan-imports';
 import type { PlanImportModel } from '../services/plan-import/model';
@@ -138,7 +139,16 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/plans',
     deps.requireAuth,
+    daySkipRouter({
+      db: deps.db,
+      logger: deps.logger,
+      contentBlocked,
+      hub: deps.hub,
+      pushEnabled: deps.config.PUSH_ENABLED,
+      enabled: deps.config.STUDENT_DAY_SKIP_ENABLED === true,
+    }),
     plansRouter({
+      studentDaySkipEnabled: deps.config.STUDENT_DAY_SKIP_ENABLED === true,
       billingEnforced,
       db: deps.db,
       logger: deps.logger,

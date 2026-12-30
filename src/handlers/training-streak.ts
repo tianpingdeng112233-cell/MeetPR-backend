@@ -1,3 +1,4 @@
+import { approvedDayIds } from './day-skips';
 import type { Kysely } from 'kysely';
 
 import type { Database } from '../db/types';
@@ -46,6 +47,7 @@ export async function getStudentTrainingStreak(
           .selectFrom('plan_days')
           .where('is_rest', '=', false)
           .where('is_placeholder', '=', false)
+          .where('id', 'not in', approvedDayIds(db, [studentId]))
           .select(['id', 'plan_id', 'week_number', 'day_of_week'])
           .where('plan_id', 'in', planIds)
           .execute();

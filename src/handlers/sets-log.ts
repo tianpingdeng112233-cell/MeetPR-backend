@@ -1,3 +1,4 @@
+import { clearDaySkips } from './day-skips';
 import { freezeWarmup, pendingWarmup } from './warmups';
 import { completeAfterSet, dayHasLoggedSets } from './automatic-day-completion';
 import type { Kysely } from 'kysely';
@@ -162,14 +163,14 @@ async function withWritablePlanDay<T extends { id: string } | null>(
 ): Promise<T> {
   if (!dayId) return write(db);
   return db.transaction().execute(async (trx) => {
-    const student = options.completionEnabled
-      ? await trx
-          .selectFrom('users')
-          .select('timezone')
-          .where('id', '=', studentId)
-          .forNoKeyUpdate()
-          .executeTakeFirstOrThrow()
-      : null;
+    // Legacy and offline writes must take the same locks as skip decisions.
+    const owner = await trx
+      .selectFrom('users')
+      .select('timezone')
+      .where('id', '=', studentId)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    const student = options.completionEnabled ? owner : null;
     const ref = await trx
       .selectFrom('plan_days')
       .select('plan_id')
@@ -210,6 +211,7 @@ async function withWritablePlanDay<T extends { id: string } | null>(
         ? await pendingWarmup(trx, coachId, day)
         : undefined;
     const saved = await write(trx);
+    if (saved) await clearDaySkips(trx, [day.id]);
     if (saved && snapshot) await freezeWarmup(trx, day.id, snapshot);
     if (student && saved !== null)
       await completeAfterSet(

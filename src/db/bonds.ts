@@ -1,6 +1,7 @@
 import type { Kysely, Transaction } from 'kysely';
 import { sql } from 'kysely';
 
+import { uuidEquals } from '../utils/uuid';
 import type { Database } from './types';
 
 type DbExecutor = Kysely<Database> | Transaction<Database>;
@@ -11,6 +12,17 @@ export interface CanonicalAcceptedBond {
   student_id: string;
 }
 
+export function canonicalPairMatches(
+  pair: Pick<CanonicalAcceptedBond, 'coach_id' | 'student_id'>,
+  canonical: { coach_id: string; student_id: string } | undefined,
+): boolean {
+  return (
+    canonical !== undefined &&
+    uuidEquals(pair.coach_id, canonical.coach_id) &&
+    uuidEquals(pair.student_id, canonical.student_id)
+  );
+}
+
 /**
  * Deterministically resolves the student's active accepted bond while legacy
  * data may still contain more than one accepted coach (chat spec 024 D6).
@@ -18,8 +30,9 @@ export interface CanonicalAcceptedBond {
 export async function resolveCanonicalAcceptedBond(
   db: DbExecutor,
   studentId: string,
+  lock?: 'for share',
 ): Promise<CanonicalAcceptedBond | undefined> {
-  return (await resolveCanonicalAcceptedBonds(db, [studentId]))[0];
+  return (await resolveCanonicalAcceptedBonds(db, [studentId], lock))[0];
 }
 
 /**
@@ -29,6 +42,7 @@ export async function resolveCanonicalAcceptedBond(
 export async function resolveCanonicalAcceptedBonds(
   db: DbExecutor,
   studentIds: string[],
+  lock?: 'for share',
 ): Promise<CanonicalAcceptedBond[]> {
   if (studentIds.length === 0) return [];
 
@@ -41,6 +55,7 @@ export async function resolveCanonicalAcceptedBonds(
     .orderBy(sql`responded_at DESC NULLS LAST`)
     .orderBy('submitted_at', 'desc')
     .orderBy('id', 'desc')
+    .$if(!!lock, (q) => q.forShare())
     .execute();
 
   const seenStudents = new Set<string>();
