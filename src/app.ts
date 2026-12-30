@@ -1,3 +1,5 @@
+import type { SendSmsAlert } from './services/mail';
+import { isStudentPhoneRequest } from './routes/auth/student-phone';
 import { sitePath } from './routes/events/site';
 import type { sendOtp } from './services/sms';
 import type { Pool } from 'pg';
@@ -32,6 +34,7 @@ import type { PlanImportModel } from './services/plan-import/model';
 import { planImportJson } from './services/plan-import/json';
 
 export interface AppDeps {
+  sendSmsAlert?: SendSmsAlert | undefined;
   sendOtp?: typeof sendOtp | undefined;
   isSuspended?: SuspensionCheck;
   planImportModel?: PlanImportModel | undefined;
@@ -111,6 +114,12 @@ export function createApp(deps: AppDeps): Express {
   // Payment notifications need the exact signed body. VIP form parse errors
   // must be handled locally so the shared logger never receives a raw body.
   requestMiddleware.use(['/payments', '/coach/vip', '/admin/vip'], skipDefaults);
+  if (!config.STUDENT_PHONE_AUTH_ENABLED) {
+    requestMiddleware.use((req, res, next) => {
+      if (isStudentPhoneRequest(req)) res.status(404).json({ error: 'not_found' });
+      else next();
+    });
+  }
   if (!config.COACH_SELF_SIGNUP_ENABLED) {
     // Hide credential POSTs before parsing or logging their untrusted bodies.
     requestMiddleware.use((req, res, next) => {
@@ -171,6 +180,7 @@ export function createApp(deps: AppDeps): Express {
     oss: deps.oss,
     requireAuth: createRequireAuth(config, isSuspended),
     planImportModel: deps.planImportModel,
+    sendSmsAlert: deps.sendSmsAlert,
     sendOtp: deps.sendOtp,
   });
 
@@ -201,6 +211,8 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(notFound);
   if (config.COACH_SELF_SIGNUP_ENABLED) app.use(coachSignupErrorHandler(logger));
+  if (config.STUDENT_PHONE_AUTH_ENABLED)
+    app.use(coachSignupErrorHandler(logger, isStudentPhoneRequest, 'student_phone_request_failed'));
   app.use(createErrorHandler(logger));
 
   return app;

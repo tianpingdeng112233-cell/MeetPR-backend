@@ -2,7 +2,7 @@ import { Router, type Router as ExpressRouter } from 'express';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
 
-import { hasAcceptedBond, onboardingBonds } from '../db/bonds';
+import { onboardingBonds } from '../db/bonds';
 import type { Database } from '../db/types';
 import {
   BENCH_GRIPS,
@@ -10,6 +10,7 @@ import {
   GENDERS,
   GYM_TIERS,
   INJURY_AREAS,
+  LIFT_FAMILIES,
   MEET_EVENTS,
   MUSCLE_GROUPS,
   SQUAT_STANCES,
@@ -21,9 +22,9 @@ import {
   completeOnboardingProfile,
   fetchOnboardingProfile,
   type OnboardingPatch,
-  setStudentOneRm,
   upsertOnboardingProfile,
 } from '../handlers/onboarding';
+import { answerOneRm } from '../handlers/one-rm-suggestions';
 import { requireRole } from '../middleware/auth';
 import { isIsoCalendarDate, isoCalendarDateSchemaMessage } from '../utils/date';
 import { uuidEquals } from '../utils/uuid';
@@ -295,6 +296,19 @@ export function studentOnboardingRouter(
   return router;
 }
 
+const SuggestionParams = IdParamSchema.extend({ lift: z.enum(LIFT_FAMILIES) });
+const SuggestionBody = z
+  .object({
+    action: z.enum(['adopt', 'ignore']),
+    kg: OneRmSchema,
+    seen_through: z
+      .string()
+      .datetime({ offset: true })
+      .transform((value) => new Date(value))
+      .pipe(z.date()),
+  })
+  .strict();
+
 export function coachOneRmRouter(deps: OnboardingRouterDeps): ExpressRouter {
   const router = Router();
 
@@ -318,14 +332,45 @@ export function coachOneRmRouter(deps: OnboardingRouterDeps): ExpressRouter {
         return;
       }
 
-      const bonded = await hasAcceptedBond(deps.db, req.user.id, params.data.id);
-      if (!bonded) {
+      const result = await answerOneRm(deps.db, req.user.id, params.data.id, {
+        action: 'manual',
+        patch: body.data,
+      });
+      if (result === 'forbidden') {
         res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
         return;
       }
 
-      const result = await setStudentOneRm(deps.db, params.data.id, body.data);
       res.status(200).json(result);
+    }),
+  );
+
+  router.post(
+    '/students/:id/one-rm-suggestions/:lift',
+    requireRole('coach'),
+    route(async (req, res) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
+        return;
+      }
+      const params = SuggestionParams.safeParse(req.params);
+      const body = SuggestionBody.safeParse(req.body);
+      if (!params.success) {
+        res.status(400).json(validationEnvelope(params.error));
+        return;
+      }
+      if (!body.success) {
+        res.status(400).json(validationEnvelope(body.error));
+        return;
+      }
+      const result = await answerOneRm(deps.db, req.user.id, params.data.id, {
+        ...body.data,
+        lift: params.data.lift,
+      });
+      if (result === 'forbidden') res.status(403).json({ error: 'AUTHORIZATION_FORBIDDEN' });
+      else if (result === 'changed') res.status(409).json({ error: 'ONE_RM_SUGGESTION_CHANGED' });
+      else if (result === 'ignored') res.status(204).end();
+      else res.status(200).json(result);
     }),
   );
 

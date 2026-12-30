@@ -6,6 +6,7 @@ import request from 'supertest';
 import { expect, it, vi } from 'vitest';
 import { request as inMemoryRequest } from './helpers/inMemoryRequest';
 import { auth, makeContext } from './helpers/studentActions';
+import { supertestApp } from './helpers/supertest';
 import { EventSchema } from '../src/routes/events/schemas';
 const envelope = (name: string, props: object) => ({
   name,
@@ -109,6 +110,38 @@ it('stores optional delivery source and fps unchanged and skips only invalid eve
     }),
   );
 });
+it.each(['ios', 'android'])(
+  'stores only strict login and register actions alongside other valid %s events',
+  async (platform) => {
+    const ctx = await makeContext();
+    const valid = [
+      student({ action: 'login', method: 'phone' }),
+      student({ action: 'login', method: 'email' }),
+      student({ action: 'register', method: 'phone' }),
+      student({ action: 'register', method: 'email' }),
+      student({ action: 'album', stage: 'saved' }),
+    ];
+    const invalid = [
+      student({ action: 'login', method: 'phone', phone: '+8613800138000' }),
+      student({ action: 'register', method: 'phone', code: '000000' }),
+      student({ action: 'login', method: 'email', plan_day_id: randomUUID() }),
+      student({ action: 'register', method: 'email', extra: true }),
+      student({ action: 'login', method: 'unknown' }),
+      student({ action: 'register' }),
+    ];
+    await supertestApp(ctx.app)
+      .post('/events')
+      .set(auth(ctx.traineeToken))
+      .send(batch([...valid.slice(0, 2), ...invalid, ...valid.slice(2)], platform))
+      .expect(204);
+    const rows = await ctx.db.selectFrom('events').select(['event_id', 'props']).execute();
+    expect(rows.map((row) => row.event_id).sort()).toEqual(valid.map((e) => e.event_id).sort());
+    expect(rows).toEqual(
+      expect.arrayContaining(valid.map(({ event_id, props }) => ({ event_id, props }))),
+    );
+  },
+);
+
 it('uses closed versioned operation schemas and refuses private or unrelated fields', () => {
   const ok = (props: object) => EventSchema.safeParse(student(props)).success;
   for (const props of [

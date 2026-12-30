@@ -76,6 +76,15 @@ function payload(value: Record<string, unknown> | string): unknown {
 }
 
 function signalResponse(row: SignalRow) {
+  const data = payload(row.payload);
+  // Excluded dates are settlement state, not part of the coach's missed dates.
+  if (
+    row.signal_type === 'missed_training' &&
+    data &&
+    typeof data === 'object' &&
+    'skipped_dates' in data
+  )
+    delete data.skipped_dates;
   return {
     id: row.id,
     student_id: row.student_id,
@@ -84,7 +93,7 @@ function signalResponse(row: SignalRow) {
     severity: row.severity,
     status: row.status,
     reason: row.reason,
-    payload: payload(row.payload),
+    payload: data,
     opened_at: timestamp(row.opened_at),
     expires_at: row.expires_at === null ? null : timestamp(row.expires_at),
   };

@@ -15,7 +15,7 @@ import {
   entitlementRow,
   recordPhoneTrial,
 } from '../../services/coach-entitlements';
-import { Router, type ErrorRequestHandler, type RequestHandler } from 'express';
+import { Router, type Request, type ErrorRequestHandler, type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import {
@@ -50,9 +50,13 @@ const registerBody = resetBody.extend({
 });
 const smsBody = z.object({ phone, purpose: z.enum(['register', 'login', 'reset', 'bind']) });
 
-export function coachSignupErrorHandler(logger: Logger): ErrorRequestHandler {
+export function coachSignupErrorHandler(
+  logger: Logger,
+  matches: (req: Request) => boolean = isCoachSignupRequest,
+  failureEvent = 'coach_signup_request_failed',
+): ErrorRequestHandler {
   return (err, req, res, next) => {
-    if (!isCoachSignupRequest(req) || res.headersSent) {
+    if (!matches(req) || res.headersSent) {
       next(err);
       return;
     }
@@ -70,7 +74,7 @@ export function coachSignupErrorHandler(logger: Logger): ErrorRequestHandler {
       res.status(413).json({ error: 'payload_too_large' });
       return;
     }
-    logger.error({ path: req.path }, 'coach_signup_request_failed');
+    logger.error({ path: req.path }, failureEvent);
     res.status(500).json({ error: 'internal_error' });
   };
 }

@@ -54,10 +54,7 @@ interface AuthenticatedUser {
  * is rejected on both paths. A wrong `typ` never satisfies either schema, so a
  * refresh token can't cross into an access-protected surface.
  */
-export function verifyBearerToken(
-  header: string | undefined,
-  config: AuthConfig,
-): AuthenticatedUser | null {
+function verifiedAccess(header: string | undefined, config: AuthConfig) {
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
     return null;
   }
@@ -94,7 +91,17 @@ export function verifyBearerToken(
     return null;
   }
 
-  return { id: parsed.data.sub, role: parsed.data.role };
+  return {
+    user: { id: parsed.data.sub, role: parsed.data.role },
+    iat: parsed.data.iat,
+  };
+}
+
+export function verifyBearerToken(
+  header: string | undefined,
+  config: AuthConfig,
+): AuthenticatedUser | null {
+  return verifiedAccess(header, config)?.user ?? null;
 }
 
 function bearerAuth(
@@ -104,13 +111,14 @@ function bearerAuth(
 ): RequestHandler {
   return (req, res, next) => {
     delete req.user;
-    const user = verifyBearerToken(req.headers.authorization, config);
-    if (!user) {
+    delete req.accessTokenIat;
+    const access = verifiedAccess(req.headers.authorization, config);
+    if (!access) {
       if (required) res.status(401).json({ error: 'AUTH_INVALID_TOKEN' });
       else next();
       return;
     }
-    void isSuspended(user.id)
+    void isSuspended(access.user.id)
       .then((blocked) => {
         // A disconnect while awaiting auth has already ended request auditing.
         if (res.destroyed) return;
@@ -118,7 +126,9 @@ function bearerAuth(
           res.status(401).json({ error: 'ACCOUNT_SUSPENDED' });
           return;
         }
-        req.user = user;
+        req.user = access.user;
+        if (typeof access.iat === 'number' && Number.isSafeInteger(access.iat))
+          req.accessTokenIat = access.iat;
         next();
       })
       .catch(next);

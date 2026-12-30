@@ -1,3 +1,5 @@
+import type { SendSmsAlert } from '../services/mail';
+import { studentPhoneRouter } from './auth/student-phone';
 import { siteCounts, sitePath } from './events/site';
 import { referralRouter } from './referral';
 import { publicReferralRouter } from './public-referral';
@@ -45,6 +47,7 @@ import { studentVideosRouter } from './videos';
 import { warmupTemplatesRouter } from './plans/warmup-templates';
 import { planTemplatesRouter } from './plans/templates';
 import { planGroupsRouter } from './plans/groups';
+import { daySkipRouter } from './plans/day-skips';
 import { plansRouter, studentPlansRouter } from './plans';
 import { planImportsRouter } from './plan-imports';
 import type { PlanImportModel } from '../services/plan-import/model';
@@ -61,6 +64,7 @@ import { videoMarkersRouter } from './video-markers';
 import type { OssService } from '../services/oss';
 
 interface RouteDeps {
+  sendSmsAlert?: SendSmsAlert | undefined;
   sendOtp?: typeof sendOtp | undefined;
   isSuspended: SuspensionCheck;
   planImportModel?: PlanImportModel | undefined;
@@ -93,6 +97,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     app.use('/dev/vip', deps.requireAuth, vip.dev);
   app.use('/app', appMinVersionRouter(deps.config));
 
+  if (deps.config.STUDENT_PHONE_AUTH_ENABLED) app.use(studentPhoneRouter(deps));
   if (deps.config.COACH_SELF_SIGNUP_ENABLED) {
     app.use(coachSignupRouter({ ...deps, contentBlocked }));
     app.post('/coach-applications', (_req, res) => {
@@ -134,7 +139,16 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/plans',
     deps.requireAuth,
+    daySkipRouter({
+      db: deps.db,
+      logger: deps.logger,
+      contentBlocked,
+      hub: deps.hub,
+      pushEnabled: deps.config.PUSH_ENABLED,
+      enabled: deps.config.STUDENT_DAY_SKIP_ENABLED === true,
+    }),
     plansRouter({
+      studentDaySkipEnabled: deps.config.STUDENT_DAY_SKIP_ENABLED === true,
       billingEnforced,
       db: deps.db,
       logger: deps.logger,

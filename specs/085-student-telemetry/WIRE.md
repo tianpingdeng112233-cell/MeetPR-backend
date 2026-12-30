@@ -4,6 +4,8 @@
 
 通用可选上下文 plan_day_id plan_exercise_id exercise_id set_id set_log_id set_index operation_id offset_min。set_id 为计划组，operation_id 为一次有效操作随机生成。训练、录像、留言和分享能传时带上上下文，勿传账号。按行 action 后为该类允许的附加字段。
 
+    login method!:phone|email
+    register method!:phone|email
     field_edit field!:weight|reps|rpe|rir|duration|sets|result|other source!:coach|calculated|student|inherited|restored|copied|unknown direction!:up|down|same|filled|cleared|changed|unknown count! is_reverted is_corrected
     completion method!:single|exercise|all|partial_all|silent|backfill|unknown affected!
     set_result method!:single|exercise|all|partial_all|silent|backfill|unknown outcome:completed|failed|cleared is_corrected
@@ -20,6 +22,8 @@
 completion 每次操作一次，set_result 每个结果一条（首次 method 不被后续修正覆盖），批量 operation_id 相同。计时器、相机每次会话复用 operation_id，start 开录与主动结果记 offset_min。delivery.confirm 每片一次，linked 持久上传回执取 attachment_id、set_log_id、同 send_id，自动重试不产生 confirm。album 不带任何上下文。feedback 一次打开同一 open_id，主动看文字用 opened，打点用 marker，图显示用 displayed。message 选组复用 visit_id；成功回执带 message_id 或业务 client_id。缺证据留未知，不生成业务假值。
 
 delivery 的 `source` 与 `fps` 只在 `confirm` 上发。
+
+登录和注册的 props 只允许 action 和 method，两者均必填。不得携带通用上下文、手机号、邮箱地址、验证码或其他字段。多带字段会丢弃该条，同批合规事件照常入库。
 
 工作台 web 专用 coach_action v2 及官网公开匿名端点单列，服务端不接受跨用途混报。
 

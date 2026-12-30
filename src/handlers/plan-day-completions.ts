@@ -1,3 +1,4 @@
+import { clearDaySkips } from './day-skips';
 import { freezeWarmup, pendingWarmup } from './warmups';
 import { fillDaySets, type CompletionFill } from './day-completion-sets';
 import type { Selectable, Transaction } from 'kysely';
@@ -124,6 +125,7 @@ export async function manuallyCompletePlanDay(
   }
 
   if (existing) return { type: 'completed', completion: existing };
+  await clearDaySkips(db, [dayId]);
 
   const inserted = await db
     .insertInto('plan_day_completions')

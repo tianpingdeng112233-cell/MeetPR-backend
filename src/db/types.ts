@@ -225,6 +225,9 @@ type NullableNumericColumn = ColumnType<
 >;
 type NullableJsonColumn<T> = ColumnType<T | null, T | string | null | undefined, T | string | null>;
 
+export type StudentSmsPurpose =
+  `student_${'login' | 'register' | 'reset' | 'bind' | 'change' | 'current'}`;
+
 export interface UsersTable {
   suspended_at: NullableColumn<Date>;
   suspended_by: NullableColumn<string>;
@@ -234,6 +237,8 @@ export interface UsersTable {
   email: NullableColumn<string>;
   email_verified_at: NullableColumn<Date>;
   apple_user_id: NullableColumn<string>;
+  phone_verified_at: NullableColumn<Date>;
+  password_set: Generated<boolean>;
   password_hash: string;
   role: UserRole;
   timezone: Generated<string>;
@@ -416,6 +421,18 @@ export interface PlanDaysTable {
   sort_order: Generated<number>;
 }
 
+export interface PlanDaySkipsTable {
+  id: Generated<string>;
+  plan_day_id: string;
+  student_id: string;
+  client_id: string;
+  reason: string;
+  status: Generated<'pending' | 'approved' | 'declined'>;
+  message_id: string | null;
+  requested_at: Generated<Date>;
+  decided_at: Date | null;
+}
+
 export interface PlanDayCompletionsTable {
   id: Generated<string>;
   plan_day_id: string;
@@ -592,6 +609,12 @@ export interface StudentEvaluationVersionsTable {
   words_to_student: NullableColumn<string>;
   notified_student: Generated<boolean>;
   saved_at: TimestampColumn;
+}
+
+export interface TrainingOneRmAnswersTable {
+  student_id: string;
+  lift: LiftFamily;
+  answered_at: Date;
 }
 
 export interface MeetResultsTable {
@@ -1290,9 +1313,15 @@ export interface Database {
   contact_requests: ContactRequestsTable;
   coach_entitlements: CoachEntitlementsTable;
   coach_trial_ledger: { phone_digest: string; first_trial_on: string };
+  student_sms_daily: {
+    day: string;
+    sent: Generated<number>;
+    alerted_at: NullableColumn<Date>;
+    cap_alerted_at: NullableColumn<Date>;
+  };
   coach_signup_otps: {
     phone_digest: string;
-    purpose: NullableColumn<'register' | 'login' | 'reset' | 'bind'>;
+    purpose: NullableColumn<'register' | 'login' | 'reset' | 'bind' | StudentSmsPurpose>;
     account_id: NullableColumn<string>;
     code_hash: NullableColumn<string>;
     expires_at: NullableColumn<Date>;
@@ -1353,6 +1382,7 @@ export interface Database {
   plans: PlansTable;
   plan_pending_revisions: PlanPendingRevisionsTable;
   plan_days: PlanDaysTable;
+  plan_day_skips: PlanDaySkipsTable;
   plan_day_completions: PlanDayCompletionsTable;
   user_intro_views: UserIntroViewsTable;
   plan_shift_batches: PlanShiftBatchesTable;
@@ -1376,6 +1406,7 @@ export interface Database {
   student_onboarding_profiles: StudentOnboardingProfilesTable;
   injury_consent_events: InjuryConsentEventsTable;
   meet_results: MeetResultsTable;
+  training_one_rm_answers: TrainingOneRmAnswersTable;
   meet_result_attempts: MeetResultAttemptsTable;
   body_weight_records: BodyWeightRecordsTable;
   onboarding_uploads: OnboardingUploadsTable;

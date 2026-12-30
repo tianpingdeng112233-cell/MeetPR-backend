@@ -10,6 +10,8 @@ export interface JudgeMissedTrainingInput {
   startedGymDays: ReadonlySet<string>;
   evaluationExempt: boolean;
   threshold: number;
+  /** Re-evaluate an existing absence after a skip change, even on a rest day. */
+  recheckOpen?: boolean;
 }
 
 export interface MissedTrainingJudgement {
@@ -60,7 +62,9 @@ export function judgeMissedTraining(input: JudgeMissedTrainingInput): MissedTrai
     if (!publishedByDate.has(entry.date)) publishedByDate.set(entry.date, entry);
   }
 
-  const currentDay = publishedByDate.get(input.gymDay);
+  const currentDay =
+    publishedByDate.get(input.gymDay) ??
+    (input.recheckOpen ? publishedByDate.values().next().value : undefined);
   if (currentDay === undefined || input.startedGymDays.has(input.gymDay)) {
     return exemptJudgement();
   }

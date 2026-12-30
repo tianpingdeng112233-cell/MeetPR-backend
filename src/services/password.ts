@@ -12,6 +12,7 @@ export async function storePasswordAndRevokeSessions(
     .updateTable('users')
     .set({
       password_hash: passwordHash,
+      password_set: true,
       // The legacy column can backfill a session in /auth/refresh. Clearing it
       // is part of the established password-change revocation semantics.
       refresh_token_jti: null,

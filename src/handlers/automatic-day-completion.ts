@@ -1,3 +1,4 @@
+import { clearDaySkips } from './day-skips';
 import type { Transaction } from 'kysely';
 import type { Database } from '../db/types';
 import { hasAcceptedBond } from '../db/bonds';
@@ -9,7 +10,7 @@ import { fillDaySets, prescriptionResults } from './day-completion-sets';
 type Db = Transaction<Database>;
 
 // Coached rows hang from a plan exercise; student-added exercises hang directly from the day.
-async function lastLoggedTimes(db: Db, studentId: string, dayIds: string[]) {
+export async function lastLoggedTimes(db: Db, studentId: string, dayIds: string[]) {
   const base = db.selectFrom('set_logs as l').where('l.student_id', '=', studentId);
   const planned = await base
     .innerJoin('plan_exercises as e', 'e.id', 'l.plan_exercise_id')
@@ -89,6 +90,7 @@ async function completeEarlierDays(
     // Import and legacy writers also take plan/day locks.
     const context = await lockCompletionContext(db, day.id, studentId);
     if (context.type === 'error') continue;
+    await clearDaySkips(db, [day.id]);
     const inserted = await db
       .insertInto('plan_day_completions')
       .values({
