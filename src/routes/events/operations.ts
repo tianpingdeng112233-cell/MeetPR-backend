@@ -120,6 +120,8 @@ export const studentProps = z.discriminatedUnion('action', [
     stage: z.enum(['confirm', 'linked', 'retry', 'removed', 'replaced', 'failed']),
     send_id: z.string().uuid(),
     attachment_id: id,
+    source: z.enum(['camera', 'album']).optional(),
+    fps: z.enum(['30', '60', 'other', 'unknown']).optional(),
   }),
   z.strictObject({
     ...context,

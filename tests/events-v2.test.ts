@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import pino from 'pino';
 import request from 'supertest';
 import { expect, it, vi } from 'vitest';
+import { request as inMemoryRequest } from './helpers/inMemoryRequest';
 import { auth, makeContext } from './helpers/studentActions';
 import { supertestApp } from './helpers/supertest';
 import { EventSchema } from '../src/routes/events/schemas';
@@ -61,6 +62,53 @@ it('accounts for valid, invalid, replayed, limited and failed events without cop
     expect.objectContaining({ msg: 'events_storage_error', accepted: 1 }),
   );
   expect(logs.join('')).not.toContain('SECRET');
+});
+it('stores optional delivery source and fps unchanged and skips only invalid events in the batch', async () => {
+  const logs: string[] = [];
+  const ctx = await makeContext(pino({ level: 'info' }, { write: (line) => logs.push(line) }));
+  const delivery = (fields: object) =>
+    student({ action: 'delivery', stage: 'confirm', send_id: randomUUID(), ...fields });
+  const trim = { action: 'trim', stage: 'confirm', source: 'album' };
+  const valid = [
+    delivery({}),
+    delivery({ source: 'camera' }),
+    delivery({ fps: '30' }),
+    ...['camera', 'album'].flatMap((source) =>
+      ['30', '60', 'other', 'unknown'].map((fps) => delivery({ source, fps })),
+    ),
+    delivery({
+      stage: 'linked',
+      attachment_id: randomUUID(),
+      set_log_id: randomUUID(),
+      source: 'album',
+      fps: '60',
+    }),
+    student(trim),
+  ];
+  const invalid = [
+    ...[120, 60, '120', '', null].map((fps) => delivery({ source: 'camera', fps })),
+    delivery({ source: 'library', fps: '30' }),
+    student({ ...trim, fps: '60' }),
+    student({ action: 'trim', stage: 'confirm' }),
+    student({ action: 'camera', stage: 'ready', fps: '30' }),
+  ];
+  const response = await inMemoryRequest(ctx.app)
+    .post('/events')
+    .set(auth(ctx.traineeToken))
+    .send(batch([...invalid, ...valid]));
+  expect(response.status).toBe(204);
+  const rows = await ctx.db.selectFrom('events').select(['event_id', 'props']).execute();
+  expect(rows).toHaveLength(valid.length);
+  for (const { event_id, props } of valid) expect(rows).toContainEqual({ event_id, props });
+  expect(logs.map((line) => JSON.parse(line) as unknown)).toContainEqual(
+    expect.objectContaining({
+      msg: 'events_ingest',
+      received: valid.length + invalid.length,
+      accepted: valid.length,
+      skipped: invalid.length,
+      inserted: valid.length,
+    }),
+  );
 });
 it.each(['ios', 'android'])(
   'stores only strict login and register actions alongside other valid %s events',

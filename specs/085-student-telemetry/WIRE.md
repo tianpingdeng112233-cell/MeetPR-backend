@@ -14,12 +14,14 @@
     camera stage!:open|ready|start|flip|flip_failed|permission|interrupted|failed|exit lens:front|back duration_ms
     trim stage!:confirm|exit|failed source!:camera|album edge:none|start|end|both count is_reverted removed:none|lt5|5_15|15_30|gte30
     album stage!:saved|denied|failed
-    delivery stage!:confirm|linked|retry|removed|replaced|failed send_id! attachment_id
+    delivery stage!:confirm|linked|retry|removed|replaced|failed send_id! attachment_id source:camera|album fps:30|60|other|unknown
     feedback stage!:shown|click|opened|failed|visible_2s|marker|displayed|display_failed|dwell kind!:text|video|marker|annotation entry!:coach|replay feedback_id marker_id attachment_id open_id! duration_ms
     review stage!:shown|open entry!:reward|dock
     message stage!:shown|open|exit|confirm|accepted|failed|retry|selected|coverage kind!:note|chat|share phase:before|during|after|unknown message_id client_id visit_id coverage:all|partial|none|no_records|load_failed attachment:none|included|pending|failed is_logged total visible
 
 completion 每次操作一次，set_result 每个结果一条（首次 method 不被后续修正覆盖），批量 operation_id 相同。计时器、相机每次会话复用 operation_id，start 开录与主动结果记 offset_min。delivery.confirm 每片一次，linked 持久上传回执取 attachment_id、set_log_id、同 send_id，自动重试不产生 confirm。album 不带任何上下文。feedback 一次打开同一 open_id，主动看文字用 opened，打点用 marker，图显示用 displayed。message 选组复用 visit_id；成功回执带 message_id 或业务 client_id。缺证据留未知，不生成业务假值。
+
+delivery 的 `source` 与 `fps` 只在 `confirm` 上发。
 
 登录和注册的 props 只允许 action 和 method，两者均必填。不得携带通用上下文、手机号、邮箱地址、验证码或其他字段。多带字段会丢弃该条，同批合规事件照常入库。
 
