@@ -14,6 +14,7 @@ import {
 } from '../handlers/meet-results';
 import { requireRole } from '../middleware/auth';
 import { route } from './http';
+import { reconcileOneRmAfter, type OneRmAutoUpdate } from './one-rm-reconcile';
 import { OneRmBodySchema } from './onboarding';
 import { meetResultInput } from './meet-result-input';
 
@@ -48,7 +49,7 @@ function notFound(res: Response) {
   res.status(404).json({ error: 'MEET_RESULT_NOT_FOUND' });
 }
 
-export function studentMeetResultsRouter(db: Kysely<Database>, oneRmAutoUpdate = false) {
+export function studentMeetResultsRouter(db: Kysely<Database>, oneRm?: OneRmAutoUpdate) {
   const router = Router();
   router.use(requireRole('coached_student', 'self_train_student'));
 
@@ -71,12 +72,14 @@ export function studentMeetResultsRouter(db: Kysely<Database>, oneRmAutoUpdate =
       req.user.id,
       meetResultInput.parse(body),
       id.data,
-      oneRmAutoUpdate,
+      oneRm?.autoUpdate,
     );
     if (!result) {
       notFound(res);
       return;
     }
+    // Spec 107: the coach is told afterwards, never asked.
+    await reconcileOneRmAfter(db, oneRm, req, req.user.id);
     res.status(id.success ? 200 : 201).json(result);
   }
   router.get(
@@ -115,7 +118,7 @@ const promptDecision = z.discriminatedUnion('action', [
   z.object({ action: z.literal('dismiss') }),
 ]);
 
-export function coachMeetResultsRouter(db: Kysely<Database>) {
+export function coachMeetResultsRouter(db: Kysely<Database>, oneRm?: OneRmAutoUpdate) {
   const router = Router({ mergeParams: true });
   router.use(requireRole('coach'));
   router.get(
@@ -152,11 +155,13 @@ export function coachMeetResultsRouter(db: Kysely<Database>) {
         req.user.id,
         mid.data,
         promptDecision.parse(req.body),
+        oneRm?.autoUpdate,
       );
       if (!result) {
         notFound(res);
         return;
       }
+      await reconcileOneRmAfter(db, oneRm, req, student.data);
       res.json(result);
     }),
   );

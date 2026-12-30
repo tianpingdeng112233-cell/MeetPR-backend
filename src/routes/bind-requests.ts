@@ -19,6 +19,7 @@ import {
 import { requireRole } from '../middleware/auth';
 import { tryEnqueuePushOutbox } from '../services/push-outbox';
 import { route, validationEnvelope } from './http';
+import type { OneRmAutoUpdate } from './one-rm-reconcile';
 import { ServiceUntilSchema } from './service-term-schema';
 
 interface BindRequestsRouterDeps {
@@ -26,6 +27,7 @@ interface BindRequestsRouterDeps {
   db: Kysely<Database>;
   logger: Logger;
   pushEnabled?: boolean;
+  oneRm?: OneRmAutoUpdate;
 }
 
 const IdParamSchema = z.object({
@@ -221,6 +223,7 @@ export function coachBindRequestsRouter(
 
       const result = await acceptBindRequest(deps.db, req.user.id, params.data.id, {
         billingEnforced: deps.billingEnforced === true,
+        oneRmAutoUpdate: deps.oneRm?.autoUpdate === true,
         skip_evaluation: body.data.skip_evaluation,
         skip_reason: body.data.skip_reason ?? null,
         service_until: body.data.service_until ?? null,

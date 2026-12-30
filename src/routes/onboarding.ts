@@ -19,6 +19,7 @@ import {
 import { clearInjuryConsent, grantInjuryConsent } from '../handlers/injury-consent';
 import {
   completeOnboardingProfile,
+  ONE_RM_INPUT_FIELDS,
   fetchOnboardingProfile,
   type OnboardingPatch,
   upsertOnboardingProfile,
@@ -28,6 +29,7 @@ import { requireRole } from '../middleware/auth';
 import { isIsoCalendarDate, isoCalendarDateSchemaMessage } from '../utils/date';
 import { uuidEquals } from '../utils/uuid';
 import { route, validationEnvelope } from './http';
+import { reconcileOneRmAfter, type OneRmAutoUpdate } from './one-rm-reconcile';
 
 interface OnboardingRouterDeps {
   db: Kysely<Database>;
@@ -152,7 +154,7 @@ export const OneRmBodySchema = z
   );
 
 export function studentOnboardingRouter(
-  deps: OnboardingRouterDeps & { injuryConsentEnforced: boolean },
+  deps: OnboardingRouterDeps & { injuryConsentEnforced: boolean; oneRm?: OneRmAutoUpdate },
 ): ExpressRouter {
   const router = Router();
 
@@ -214,11 +216,15 @@ export function studentOnboardingRouter(
         fields as OnboardingPatch,
         upload_attachment_ids,
         req.user.role,
+        deps.oneRm?.autoUpdate,
       );
       if (result.type === 'one-rm-locked') {
         res.status(403).json({ error: 'ONE_RM_LOCKED' });
         return;
       }
+      // Spec 107: a changed stance or style makes other sets count.
+      if (ONE_RM_INPUT_FIELDS.some((field) => field in fields))
+        await reconcileOneRmAfter(deps.db, deps.oneRm, req, req.user.id);
 
       res.status(200).json(result.profile);
     }),

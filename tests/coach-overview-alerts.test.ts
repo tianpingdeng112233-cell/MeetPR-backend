@@ -257,6 +257,7 @@ describe('coach overview alert routes', () => {
       generated_at: now.toISOString(),
       meet_prompts: [],
       one_rm_updates: [],
+      one_rm_auto_update: false,
       plan_ending: [],
       training: [],
     });
@@ -454,6 +455,7 @@ it('excludes ended students from overview alerts and plan-viewed writes', async 
     generated_at: now.toISOString(),
     meet_prompts: [],
     one_rm_updates: [],
+    one_rm_auto_update: false,
     plan_ending: [],
     training: [],
   });

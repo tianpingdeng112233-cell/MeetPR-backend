@@ -10,6 +10,7 @@ import {
   runDailySettlement,
   runSessionSweep,
 } from '../src/jobs/activity-settlement';
+import { reconcileStudentOneRm } from '../src/handlers/activity-ledger';
 import { ids, makeContext, createPublishedPlan, type TestContext } from './helpers/studentActions';
 
 function payload(value: Record<string, unknown> | string): Record<string, unknown> {
@@ -595,12 +596,16 @@ it('107 A3: session sweep raises 1RM once on partial archive', async () => {
     .insertInto('student_onboarding_profiles')
     .values({ user_id: student_id, squat_1rm_kg: '152.5' })
     .execute();
-  // Coached before the fixture day: evidence must settle after the bond.
   await db
     .updateTable('bind_requests')
     .set({ responded_at: new Date('2026-01-01T00:00:00Z') })
     .where('student_id', '=', student_id)
     .execute();
+  // The launch step gives every coached athlete a baseline before the switch is on.
+  await reconcileStudentOneRm(db, student_id, started_at, {
+    enabled: false,
+    logger: { warn: () => undefined },
+  });
   await db
     .insertInto('training_sessions')
     .values({
@@ -664,14 +669,17 @@ it('107 F3: sweep repairs a stale source even with no open sessions', async () =
       effective_at: new Date('2024-12-31T00:00:00Z'),
     })
     .execute();
-  // The raise outlived its source set: the hook that should have undone it failed.
+  // The raise outlived its source set: the hook that should have undone it
+  // failed, leaving only its pending mark.
   await db
     .insertInto('training_one_rm_changes')
     .values({ ...squat, source: 'training', source_date: '2025-01-01', from_kg: 152.5, to_kg: 155 })
     .execute();
+  await db.insertInto('training_one_rm_pending').values({ student_id }).execute();
   await runSessionSweep(db, new Date(), true);
   expect(
     await db.selectFrom('student_onboarding_profiles').select('squat_1rm_kg').execute(),
   ).toEqual([{ squat_1rm_kg: 152.5 }]);
+  expect(await db.selectFrom('training_one_rm_pending').selectAll().execute()).toEqual([]);
   await db.destroy();
 });

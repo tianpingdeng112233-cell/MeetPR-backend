@@ -1,8 +1,8 @@
 import { sql, type Kysely } from 'kysely';
 
 import type { Database } from '../db/types';
-import { lockOneRmStudent, reconcileOneRm } from './training-one-rm';
 import { uuidEquals } from '../utils/uuid';
+import { markOneRmPending } from './training-one-rm';
 
 export type DeleteSetLogError =
   | 'SET_NOT_FOUND'
@@ -18,7 +18,6 @@ export async function deleteStudentAddedSetLog(
   oneRmAutoUpdate = false,
 ): Promise<DeleteSetLogError | null> {
   return db.transaction().execute(async (trx) => {
-    if (oneRmAutoUpdate) await lockOneRmStudent(trx, studentId);
     const row = await trx
       .selectFrom('set_logs')
       .selectAll()
@@ -109,7 +108,8 @@ export async function deleteStudentAddedSetLog(
     // PR/events and settled sessions are historical snapshots, just as when
     // an existing set is written back with completed:false. Do not erase them.
     await trx.deleteFrom('set_logs').where('id', '=', row.id).execute();
-    if (oneRmAutoUpdate) await reconcileOneRm(trx, studentId);
+    // Spec 107: the row that changed is gone, so leave the reminder with it.
+    if (oneRmAutoUpdate) await markOneRmPending(trx, studentId);
     return null;
   });
 }

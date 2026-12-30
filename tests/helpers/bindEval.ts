@@ -448,7 +448,7 @@ export async function makeContext(
   mem.public.none(`CREATE TABLE set_logs (
     id uuid PRIMARY KEY, student_id uuid, exercise_id uuid, weight_kg numeric(6,2),
     logged_date date, is_warmup boolean, completed boolean, failed boolean,
-    assumed boolean, filled_by text
+    assumed boolean, filled_by text, reps int
   )`);
   mem.public.none(fs.readFileSync('db/migrations/0120-training-one-rm-changes.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();

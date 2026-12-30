@@ -2,11 +2,17 @@ import type { Insertable, Kysely, Selectable, Transaction, Updateable } from 'ky
 import { sql } from 'kysely';
 
 import { onboardingBonds } from '../db/bonds';
-import type { Database, StudentOnboardingProfilesTable, UserRole } from '../db/types';
+import {
+  LIFT_FAMILIES,
+  type Database,
+  type StudentOnboardingProfilesTable,
+  type UserRole,
+} from '../db/types';
 import { localCalendarDate, utcDateOnly } from '../utils/date';
 import { lockBodyWeightUser, upsertBodyWeightRecord } from './body-weights';
 import { coachInjuryFields, injuryConsentStatus } from './injury-consent';
 import { dateOnly, decimal, timestamp } from './serialization';
+import { lockOneRmStudent, markOneRmPending, rebaseOneRm } from './training-one-rm';
 
 type DbExecutor = Kysely<Database> | Transaction<Database>;
 type OnboardingRow = Selectable<StudentOnboardingProfilesTable>;
@@ -45,6 +51,18 @@ export const ONBOARDING_FIELDS = [
 export type OnboardingField = (typeof ONBOARDING_FIELDS)[number];
 
 export const ONE_RM_FIELDS = ['squat_1rm_kg', 'bench_1rm_kg', 'deadlift_1rm_kg'] as const;
+/** Profile fields the automatic training 1RM (spec 107) is computed from. */
+export const ONE_RM_INPUT_FIELDS = [...ONE_RM_FIELDS, 'squat_stance', 'deadlift_style'] as const;
+
+async function lockedOneRmInputs(trx: Transaction<Database>, userId: string) {
+  await lockOneRmStudent(trx, userId);
+  return trx
+    .selectFrom('student_onboarding_profiles')
+    .select(ONE_RM_INPUT_FIELDS)
+    .where('user_id', '=', userId)
+    .forUpdate()
+    .executeTakeFirst();
+}
 
 /** Required before POST /students/me/onboarding/complete succeeds. */
 const REQUIRED_FOR_COMPLETION = [
@@ -182,12 +200,20 @@ export async function upsertOnboardingProfile(
   patch: OnboardingPatch,
   uploadAttachmentIds: string[] | undefined,
   role: UserRole,
+  oneRmAutoUpdate = false,
 ): Promise<UpsertOnboardingResult> {
   return db.transaction().execute(async (trx): Promise<UpsertOnboardingResult> => {
     // Take the same per-user lock as body-weight PUT/DELETE before any profile
     // row lock, including when the first profile/record has not been created yet.
     const bodyWeightUser =
       patch.weight_kg != null ? await lockBodyWeightUser(trx, userId) : undefined;
+
+    // Spec 107: a value or stance the athlete changes here feeds the automatic
+    // training 1RM. Student lock first, like its other writers.
+    const feedsOneRm =
+      oneRmAutoUpdate && ONE_RM_INPUT_FIELDS.some((field) => field in patch)
+        ? { before: await lockedOneRmInputs(trx, userId) }
+        : null;
 
     // The post-completion 1RM lock protects the coached contract (the coach
     // owns the baseline). Solo students have no coach — the lock's only
@@ -248,6 +274,20 @@ export async function upsertOnboardingProfile(
       )
       .returningAll()
       .executeTakeFirstOrThrow();
+
+    if (feedsOneRm) {
+      const { before } = feedsOneRm;
+      // The typed-in value becomes the baseline in this same transaction, so
+      // nothing logged afterwards is mistaken for history.
+      const changed = LIFT_FAMILIES.filter(
+        (lift) =>
+          decimal(before?.[`${lift}_1rm_kg`] ?? null, 2) !== decimal(row[`${lift}_1rm_kg`], 2),
+      );
+      if (changed.length) await rebaseOneRm(trx, userId, changed);
+      // Another stance or style makes other sets count: recompute after commit.
+      if (before?.squat_stance !== row.squat_stance || before.deadlift_style !== row.deadlift_style)
+        await markOneRmPending(trx, userId);
+    }
 
     if (uploadAttachmentIds !== undefined) {
       // Full-replace semantics for Step-6 uploads (spec 005 D17).

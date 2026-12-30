@@ -77,6 +77,10 @@ interface RouteDeps {
 export function mountRoutes(app: Express, deps: RouteDeps): void {
   const billingEnforced = deps.config.COACH_BILLING_ENFORCED === true;
   const injuryConsentEnforced = deps.config.INJURY_CONSENT_ENFORCED === true;
+  const oneRm = {
+    autoUpdate: deps.config.ONE_RM_AUTO_UPDATE === true,
+    pushEnabled: deps.config.PUSH_ENABLED,
+  };
   const contentBlocked = createContentFilter(deps.db, deps.logger, deps.snapshotPool, deps.auditDb);
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
@@ -157,18 +161,18 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
   app.use(
     '/students',
     deps.requireAuth,
-    studentOnboardingRouter({ db: deps.db, injuryConsentEnforced }),
+    studentOnboardingRouter({ db: deps.db, injuryConsentEnforced, oneRm }),
   );
   app.use(
     '/coach/students/:id/meet-results',
     deps.requireAuth,
-    coachMeetResultsRouter(deps.db),
+    coachMeetResultsRouter(deps.db, oneRm),
     meetErrors,
   );
   app.use(
     '/students/me/meet-results',
     deps.requireAuth,
-    studentMeetResultsRouter(deps.db, deps.config.ONE_RM_AUTO_UPDATE),
+    studentMeetResultsRouter(deps.db, oneRm),
     meetErrors,
   );
   app.use('/students', deps.requireAuth, bodyWeightsRouter({ db: deps.db }));
@@ -189,13 +193,13 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
       pushEnabled: deps.config.PUSH_ENABLED,
     }),
   );
-  app.use('/self-train', deps.requireAuth, selfTrainRouter(deps));
+  app.use('/self-train', deps.requireAuth, selfTrainRouter({ ...deps, oneRm }));
   app.use('/exercises', deps.requireAuth, exercisesRouter({ db: deps.db }));
   app.use(
     '/sets',
     deps.requireAuth,
     setsRouter({
-      oneRmAutoUpdate: deps.config.ONE_RM_AUTO_UPDATE === true,
+      oneRmAutoUpdate: oneRm.autoUpdate,
       db: deps.db,
       completionEnabled: deps.config.DAY_COMPLETION_V2_ENABLED === true,
       silentCompletionLeavesOpen: deps.config.SILENT_COMPLETION_LEAVES_OPEN === true,
@@ -236,7 +240,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
     '/coach',
     deps.requireAuth,
     coachOverviewAlertsRouter({
-      oneRmAutoUpdate: deps.config.ONE_RM_AUTO_UPDATE === true,
+      oneRmAutoUpdate: oneRm.autoUpdate,
       db: deps.db,
       failedOnly: deps.config.DAY_COMPLETION_V2_ENABLED === true,
     }),
@@ -257,6 +261,7 @@ export function mountRoutes(app: Express, deps: RouteDeps): void {
       db: deps.db,
       logger: deps.logger,
       pushEnabled: deps.config.PUSH_ENABLED,
+      oneRm,
     }),
   );
   app.use('/coach', deps.requireAuth, coachEvaluationsRouter({ db: deps.db }));

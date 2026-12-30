@@ -147,11 +147,13 @@ export function coachOverviewAlertsRouter({
         .execute();
       const studentIds = students.map((student) => student.id);
       const meet_prompts = await overviewMeetPrompts(db, studentIds);
-      const one_rm_updates = oneRmAutoUpdate ? await overviewOneRmUpdates(db, studentIds, now) : [];
+      const one_rm_updates = oneRmAutoUpdate ? await overviewOneRmUpdates(db, coachId, now) : [];
       const alerts = (input: OverviewAlertsInput) => ({
         ...buildOverviewAlerts(input),
         meet_prompts,
         one_rm_updates,
+        // Lets the web hold its "what's new" entry until the rule is really on.
+        one_rm_auto_update: oneRmAutoUpdate,
       });
       const empty = {
         now,

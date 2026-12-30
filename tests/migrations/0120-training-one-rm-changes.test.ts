@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createBaseUsers, makeMigrationDb, runMigration } from '../helpers/migrations';
 
 it.each([false, true])(
-  '0120 adds only the empty ledger and preserves history (populated=%s)',
+  '0120 adds only two empty tables and preserves history (populated=%s)',
   (populated) => {
     const mem = makeMigrationDb();
     createBaseUsers(mem);
@@ -25,8 +25,9 @@ it.each([false, true])(
       ]);
     const before = snapshot();
     runMigration(mem, 'db/migrations/0120-training-one-rm-changes.sql');
-    expect(snapshot().filter(([name]) => name !== 'training_one_rm_changes')).toEqual(before);
-    expect(db.many('select * from training_one_rm_changes')).toEqual([]);
+    const added = ['training_one_rm_changes', 'training_one_rm_pending'];
+    expect(snapshot().filter(([name]) => !added.includes(String(name)))).toEqual(before);
+    for (const table of added) expect(db.many('select * from ' + table)).toEqual([]);
     if (!populated) return;
     db.none(`INSERT INTO training_one_rm_changes(student_id,lift,source,set_log_id,to_kg)
  VALUES ('10000000-0000-4000-8000-000000000003','squat','training','20000000-0000-4000-8000-000000000001',155);
@@ -37,8 +38,9 @@ it.each([false, true])(
       ),
     ).toEqual([{ history_best_kg: null, timed: true }]);
     db.none("UPDATE training_one_rm_changes SET source='baseline'");
+    // A plain id: deleting the set neither blocks on nor rewrites the audit row.
     expect(db.many('select set_log_id,to_kg from training_one_rm_changes')).toEqual([
-      { set_log_id: null, to_kg: 155 },
+      { set_log_id: '20000000-0000-4000-8000-000000000001', to_kg: 155 },
     ]);
     expect(() => {
       db.none("UPDATE training_one_rm_changes SET source='other'");

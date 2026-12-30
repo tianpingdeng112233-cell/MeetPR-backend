@@ -596,6 +596,7 @@ export interface TrainingOneRmChangesTable {
   revision: Generated<string>;
   effective_at: Generated<Date>;
   history_best_kg: NullableNumericColumn;
+  known_meets: NullableJsonColumn<Record<string, number>>;
   id: Generated<string>;
   student_id: string;
   lift: LiftFamily;
@@ -608,6 +609,12 @@ export interface TrainingOneRmChangesTable {
   actor_id: NullableColumn<string>;
   reverted_at: NullableColumn<Date>;
   created_at: TimestampColumn;
+}
+
+export interface TrainingOneRmPendingTable {
+  student_id: string;
+  seq: Generated<string>;
+  requested_at: Generated<Date>;
 }
 
 export interface MeetResultsTable {
@@ -1371,6 +1378,7 @@ export interface Database {
   student_onboarding_profiles: StudentOnboardingProfilesTable;
   injury_consent_events: InjuryConsentEventsTable;
   training_one_rm_changes: TrainingOneRmChangesTable;
+  training_one_rm_pending: TrainingOneRmPendingTable;
   meet_results: MeetResultsTable;
   meet_result_attempts: MeetResultAttemptsTable;
   body_weight_records: BodyWeightRecordsTable;

@@ -20,6 +20,8 @@ import { saveDay, deleteDay, savePr } from '../handlers/self-train/entries';
 
 import { requireRole } from '../middleware/auth';
 import { route, validationEnvelope } from './http';
+import type { OneRmAutoUpdate } from './one-rm-reconcile';
+import { rebaseOneRm } from '../handlers/training-one-rm';
 
 function student(handler: (req: Request, res: Response, user: string) => Promise<void>) {
   return route(async (req, res) => {
@@ -36,7 +38,15 @@ const errors: ErrorRequestHandler = (err: unknown, _req, res, next) => {
   else next(err);
 };
 
-export function selfTrainRouter({ db, logger }: { db: Kysely<Database>; logger: Logger }) {
+export function selfTrainRouter({
+  db,
+  logger,
+  oneRm,
+}: {
+  db: Kysely<Database>;
+  logger: Logger;
+  oneRm?: OneRmAutoUpdate;
+}) {
   const router = Router();
   router.use(requireRole('coached_student', 'self_train_student'));
   router.get(
@@ -53,7 +63,18 @@ export function selfTrainRouter({ db, logger }: { db: Kysely<Database>; logger: 
         await write(
           db,
           user,
-          (trx, profile) => changeMode(trx, profile, training_mode, logger, req.locale),
+          async (trx, profile) => {
+            const state = await changeMode(trx, profile, training_mode, logger, req.locale);
+            // Spec 107: back under a coach, what was logged or entered while
+            // training alone is history. Same transaction, student lock held.
+            if (
+              training_mode === 'coached' &&
+              profile.training_mode === 'self' &&
+              oneRm?.autoUpdate
+            )
+              await rebaseOneRm(trx, user);
+            return state;
+          },
           'mode',
         ),
       );

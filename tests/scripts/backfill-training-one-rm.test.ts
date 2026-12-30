@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { it, expect, onTestFinished } from 'vitest';
 import { ids, makeContext } from '../helpers/studentActions';
 import { preview, apply, formatCsv } from '../../scripts/backfill-training-one-rm';
+import { reconcileStudentOneRm } from '../../src/handlers/activity-ledger';
 
 it('13: read-only CSV, count gate, all three originals backed up before changes, rerun is empty', async () => {
   const { db } = await makeContext(undefined, { config: { ONE_RM_AUTO_UPDATE: true } });
@@ -88,7 +89,9 @@ it('13: read-only CSV, count gate, all three originals backed up before changes,
   await expect(apply(db, 1, expected)).rejects.toThrow(/confirm/);
   expect(await db.selectFrom('training_one_rm_changes').selectAll().execute()).toEqual([]);
   expect(formatCsv(await preview(db))).toEqual(expected);
-  expect(await apply(db, 2, expected + '\n')).toBe(2);
+  // Every lift gets its baseline. Bench has nothing to adopt on top of it
+  // (one meet answered, one outside the window).
+  expect(await apply(db, 2, expected + '\n')).toEqual({ raised: 2, baselines: 3 });
   const backup = await sql`SELECT * FROM training_one_rm_backfill_20261229`.execute(db);
   expect(backup.rows).toEqual([
     { student_id, squat_1rm_kg: 152.5, bench_1rm_kg: 90, deadlift_1rm_kg: 162.5 },
@@ -98,13 +101,21 @@ it('13: read-only CSV, count gate, all three originals backed up before changes,
       .selectFrom('training_one_rm_changes')
       .select(['lift', 'source', 'from_kg', 'to_kg'])
       .orderBy('lift')
+      .orderBy('revision')
       .execute(),
   ).toEqual([
+    { lift: 'bench', source: 'baseline', from_kg: 90, to_kg: 90 },
+    { lift: 'deadlift', source: 'baseline', from_kg: 162.5, to_kg: 162.5 },
     { lift: 'deadlift', source: 'backfill', from_kg: 162.5, to_kg: 170 },
+    { lift: 'squat', source: 'baseline', from_kg: 152.5, to_kg: 152.5 },
     { lift: 'squat', source: 'backfill', from_kg: 152.5, to_kg: 160 },
   ]);
   expect(await preview(db)).toEqual([]);
-  expect(await apply(db, 0, formatCsv([]))).toBe(0);
+  // Safe to repeat right before the switch is turned on.
+  expect(await apply(db, 0, formatCsv([]))).toEqual({ raised: 0, baselines: 0 });
+  expect((await sql`SELECT * FROM training_one_rm_backfill_20261229`.execute(db)).rows).toEqual(
+    backup.rows,
+  );
 });
 
 async function oneCandidate() {
@@ -203,10 +214,10 @@ it('F4: every approved column, header and extra/missing lines are checked before
   await expect(apply(db, 1, '')).rejects.toThrow(/line 1/);
   await expect(apply(db, 0, header)).rejects.toThrow(/line 2/);
   await expect(apply(db, 2, csv + '\n' + line)).rejects.toThrow(/line 3/);
-  expect(await apply(db, 1, csv)).toBe(1);
+  expect(await apply(db, 1, csv)).toEqual({ raised: 1, baselines: 1 });
 });
 
-it('13: a lift that already has an audit row is left to the coach and the live rules', async () => {
+it('13: a lift the coach already set is measured against that edit, not against all history', async () => {
   const { db, csv } = await oneCandidate();
   expect(csv).toContain(ids.trainee + ',');
   await db
@@ -222,4 +233,97 @@ it('13: a lift that already has an audit row is left to the coach and the live r
     })
     .execute();
   expect(formatCsv(await preview(db))).not.toContain(ids.trainee + ',');
+  // Lifted after that edit, while the switch was still off: shown for approval.
+  await db
+    .updateTable('set_logs')
+    .set({ weight_kg: '125' })
+    .where('student_id', '=', ids.trainee)
+    .execute();
+  expect(formatCsv(await preview(db))).toContain(
+    ids.trainee + ',' + ids.coach + ',squat,100.00,125.00,training',
+  );
+});
+
+it('13: a set that lands while apply runs is either in the approved CSV or still counts afterwards', async () => {
+  let inject: (() => Promise<unknown>) | undefined;
+  const { db } = await makeContext(undefined, {
+    config: { ONE_RM_AUTO_UPDATE: true },
+    afterQuery: async (text) => {
+      const run = inject;
+      if (!run || !text.includes('from "meet_results"')) return;
+      inject = undefined;
+      await run();
+    },
+  });
+  onTestFinished(() => db.destroy());
+  const student_id = ids.trainee;
+  await db.deleteFrom('bind_requests').where('coach_id', '=', ids.otherCoach).execute();
+  await db
+    .insertInto('student_onboarding_profiles')
+    .values({ user_id: student_id, squat_1rm_kg: '100' })
+    .execute();
+  const set = (weight_kg: string, set_index: number) =>
+    db
+      .insertInto('set_logs')
+      .values({
+        student_id,
+        exercise_id: ids.exercise,
+        plan_exercise_id: null,
+        adhoc: true,
+        logged_date: '2026-01-01',
+        set_index,
+        completed: true,
+        reps: 1,
+        weight_kg,
+      })
+      .execute();
+  await set('120', 0);
+  const csv = formatCsv(await preview(db));
+  // Written after apply read this athlete's sets, before it wrote anything.
+  inject = () => set('180', 1);
+  expect(await apply(db, 1, csv)).toEqual({ raised: 1, baselines: 1 });
+  // The baseline has seen nothing, and the adoption is an ordinary raise on top of it.
+  expect(
+    await db
+      .selectFrom('training_one_rm_changes')
+      .select(['source', 'to_kg', 'history_best_kg'])
+      .orderBy('revision')
+      .execute(),
+  ).toEqual([
+    { source: 'baseline', to_kg: 100, history_best_kg: 0 },
+    { source: 'backfill', to_kg: 120, history_best_kg: null },
+  ]);
+  await reconcileStudentOneRm(db, student_id, new Date(), {
+    enabled: false,
+    logger: { warn: () => undefined },
+  });
+  expect(
+    await db.selectFrom('student_onboarding_profiles').select('squat_1rm_kg').execute(),
+  ).toEqual([{ squat_1rm_kg: 180 }]);
+});
+
+it('13: a raise the backfill adopted follows a later correction of its set', async () => {
+  const { db, csv } = await oneCandidate();
+  expect(await apply(db, 1, csv)).toEqual({ raised: 1, baselines: 1 });
+  const squat = () =>
+    db
+      .selectFrom('student_onboarding_profiles')
+      .select('squat_1rm_kg')
+      .where('user_id', '=', ids.trainee)
+      .execute();
+  expect(await squat()).toEqual([{ squat_1rm_kg: 120 }]);
+  // Every athlete is left marked, so the first sweep after the switch catches up.
+  expect(
+    await db.selectFrom('training_one_rm_pending').select('student_id').execute(),
+  ).toHaveLength(1);
+  await db
+    .updateTable('set_logs')
+    .set({ weight_kg: '90' })
+    .where('student_id', '=', ids.trainee)
+    .execute();
+  await reconcileStudentOneRm(db, ids.trainee, new Date(), {
+    enabled: false,
+    logger: { warn: () => undefined },
+  });
+  expect(await squat()).toEqual([{ squat_1rm_kg: 100 }]);
 });

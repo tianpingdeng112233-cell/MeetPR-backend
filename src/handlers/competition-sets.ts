@@ -35,12 +35,20 @@ export function competitionLift(
 
 export interface TrainingLog {
   id: string;
+  /** The lift family whatever the athlete's stance or style. */
   lift: LiftFamily;
   kg: number;
   date: string;
+  /** Counts toward the training 1RM under the athlete's current stance and style. */
+  counts: boolean;
 }
 
-/** Every set that may count toward a training 1RM, oldest first. Weights are not capped. */
+const ANY_STANCE: Stance = { squat_stance: null, deadlift_style: null };
+
+/**
+ * Every completed set of a competition lift with at least one rep, oldest
+ * first, in any stance or style. Weights are not capped.
+ */
 export async function trainingLogs(
   db: Kysely<Database>,
   studentId: string,
@@ -48,19 +56,22 @@ export async function trainingLogs(
 ): Promise<TrainingLog[]> {
   const rows = await competitionSets(db, studentId)
     .select(['sl.id', 'sl.logged_date'])
+    .where('sl.reps', '>=', 1)
     .orderBy('sl.logged_date')
     .orderBy('sl.id')
     .execute();
   return rows.flatMap((row) => {
-    const lift = competitionLift(row, stance);
+    const lift = competitionLift(row, ANY_STANCE);
     return lift
-      ? [{ id: row.id, lift: lift.family, kg: lift.kg, date: dateOnly(row.logged_date) }]
+      ? [
+          {
+            id: row.id,
+            lift: lift.family,
+            kg: lift.kg,
+            date: dateOnly(row.logged_date),
+            counts: competitionLift(row, stance) !== null,
+          },
+        ]
       : [];
   });
-}
-
-export function heaviest(logs: TrainingLog[]) {
-  const bests = new Map<LiftFamily, TrainingLog>();
-  for (const log of logs) if (log.kg > (bests.get(log.lift)?.kg ?? 0)) bests.set(log.lift, log);
-  return bests;
 }

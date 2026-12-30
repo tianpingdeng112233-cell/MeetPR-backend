@@ -23,6 +23,7 @@ import { type BindRequestResponse, expireStaleBindRequests, toBindRequest } from
 import { type EvaluationPeriodResponse, toEvaluationPeriod } from './evaluations';
 import { coachInjuryFields } from './injury-consent';
 import { dateOnly, decimal, timestamp } from './serialization';
+import { lockOneRmStudent, rebaseOneRm } from './training-one-rm';
 
 export interface CoachBindRequestOnboardingSummary {
   completed: boolean;
@@ -211,6 +212,8 @@ export type RespondBindRequestResult =
 
 interface AcceptInput {
   billingEnforced?: boolean;
+  /** Spec 107: start the athlete's training 1RMs over for the new coach. */
+  oneRmAutoUpdate?: boolean;
   skip_evaluation: boolean;
   skip_reason: string | null;
   service_until?: string | null;
@@ -229,6 +232,16 @@ export async function acceptBindRequest(
   try {
     return await db.transaction().execute(async (trx): Promise<RespondBindRequestResult> => {
       if (input.billingEnforced) await lockCoach(trx, coachId);
+      if (input.oneRmAutoUpdate) {
+        // Student before binding, like every other writer of either.
+        const request = await trx
+          .selectFrom('bind_requests')
+          .select('student_id')
+          .where('id', '=', bindRequestId)
+          .where('coach_id', '=', coachId)
+          .executeTakeFirst();
+        if (request) await lockOneRmStudent(trx, request.student_id);
+      }
       const gate = await gatePendingRequest(trx, coachId, bindRequestId);
       if (gate.type !== 'ok') return gate;
 
@@ -265,6 +278,9 @@ export async function acceptBindRequest(
       if (!updated) {
         return { type: 'not-pending' };
       }
+      // Everything on record now, including sets uploaded while unbound, is
+      // history for this coach. Same transaction: nothing can slip in between.
+      if (input.oneRmAutoUpdate) await rebaseOneRm(trx, updated.student_id);
 
       let evaluationPeriod: EvaluationPeriodResponse | null = null;
       if (!input.skip_evaluation) {

@@ -26,6 +26,7 @@ import { requireRole } from '../middleware/auth';
 import { isIsoCalendarDate, isoCalendarDateSchemaMessage, trainingDay } from '../utils/date';
 import { uuidEquals } from '../utils/uuid';
 import { route, validationEnvelope } from './http';
+import { reconcileOneRmAfter } from './one-rm-reconcile';
 
 interface SetsRouterDeps {
   db: Kysely<Database>;
@@ -313,6 +314,12 @@ export function setsRouter(deps: SetsRouterDeps): ExpressRouter {
         res.status(error === 'SET_NOT_FOUND' ? 404 : 409).json({ error });
         return;
       }
+      await reconcileOneRmAfter(
+        deps.db,
+        { autoUpdate: deps.oneRmAutoUpdate === true, pushEnabled: deps.pushEnabled === true },
+        req,
+        req.user.id,
+      );
       res.status(204).send();
     }),
   );
