@@ -1,3 +1,4 @@
+import { createDaySkipsFixture } from './migrations';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -448,6 +449,7 @@ export async function makeContext(
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0123-training-one-rm-answers.sql', 'utf8'));
+  createDaySkipsFixture(mem);
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);

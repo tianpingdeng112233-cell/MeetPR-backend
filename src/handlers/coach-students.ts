@@ -1,3 +1,4 @@
+import { approvedDayIds } from './day-skips';
 import { sql, type Kysely, type Transaction } from 'kysely';
 
 import type { Database } from '../db/types';
@@ -114,6 +115,7 @@ export async function listCoachStudents(
       .selectFrom('plan_days as pd')
       .where('pd.is_rest', '=', false)
       .where('pd.is_placeholder', '=', false)
+      .where('pd.id', 'not in', approvedDayIds(db, studentIds))
       .innerJoin('plans as p', 'p.id', 'pd.plan_id')
       .leftJoin('plan_day_completions as completed', (join) =>
         join

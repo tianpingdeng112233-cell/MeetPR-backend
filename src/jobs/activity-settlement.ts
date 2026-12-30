@@ -1,3 +1,4 @@
+import { approvedDayIds } from '../handlers/day-skips';
 import type { Kysely, Transaction } from 'kysely';
 import { z } from 'zod';
 
@@ -20,6 +21,8 @@ const DateOnlySchema = z.string().refine(isIsoCalendarDate, 'must be a real YYYY
 const MissedTrainingPayloadSchema = z
   .object({
     missed_dates: z.array(DateOnlySchema).min(1),
+    // Remember exclusions for the next settlement even if the last skip is restored.
+    skipped_dates: z.array(DateOnlySchema).optional(),
     consecutive_count: z.number().int().positive(),
     plan_id: z.string().uuid(),
     streak_start_date: DateOnlySchema,
@@ -61,6 +64,12 @@ function parseMissedPayload(value: Record<string, unknown> | string): MissedTrai
  */
 function epochRank(epoch: string): string {
   return epoch === 'never' ? '' : epoch;
+}
+
+function settledThrough(payload: MissedTrainingPayload): string {
+  const lastMiss = payload.missed_dates.at(-1) ?? '';
+  const lastSkip = payload.skipped_dates?.at(-1) ?? '';
+  return lastMiss > lastSkip ? lastMiss : lastSkip;
 }
 
 function humanDate(date: string): string {
@@ -134,6 +143,7 @@ async function upsertMissedSignal(
     studentId: string;
     coachId: string;
     payload: MissedTrainingPayload;
+    gymDay: string;
     now: Date;
   },
 ): Promise<MissedTrainingPushCandidate | null> {
@@ -167,18 +177,19 @@ async function upsertMissedSignal(
   const sameEpochOpen = sameEpoch.find((signal) => signal.status === 'open');
   if (sameEpochOpen !== undefined) {
     const existingPayload = parseMissedPayload(sameEpochOpen.payload);
-    // missed_dates ends at the judged gym-day, so it doubles as the row's
-    // settled-through watermark: a same-epoch rerun of an OLDER gym-day must
-    // not roll the winner or the count backwards (§5 rerun safety).
-    const incomingThrough = input.payload.missed_dates.at(-1) ?? '';
-    const existingThrough = existingPayload?.missed_dates.at(-1) ?? '';
-    if (existingPayload !== null && incomingThrough < existingThrough) return null;
-    if (
-      existingPayload !== null &&
-      existingPayload.consecutive_count === input.payload.consecutive_count &&
-      existingPayload.plan_id === input.payload.plan_id
-    ) {
-      return null;
+    if (existingPayload !== null) {
+      // A skip can remove the last miss. Compare the judgement day, not
+      // the shortened list's end, against the historical rerun watermark.
+      if (input.gymDay < settledThrough(existingPayload)) return null;
+      const changedBySkip =
+        existingPayload.missed_dates.some((date) => input.payload.skipped_dates?.includes(date)) ||
+        existingPayload.skipped_dates?.some((date) => input.payload.missed_dates.includes(date));
+      if (
+        !changedBySkip &&
+        existingPayload.consecutive_count === input.payload.consecutive_count &&
+        existingPayload.plan_id === input.payload.plan_id
+      )
+        return null;
     }
     await trx
       .updateTable('student_signals')
@@ -276,6 +287,7 @@ async function settleStudent(
           .where('is_rest', '=', false)
           .where('is_placeholder', '=', false)
           .selectAll()
+          .select((eb) => eb('id', 'in', approvedDayIds(trx, [studentId])).as('skipped'))
           .where('plan_id', 'in', planIds)
           .orderBy('week_number', 'asc')
           .orderBy('day_of_week', 'asc')
@@ -309,40 +321,99 @@ async function settleStudent(
   const startedGymDays = new Set(startedRows.map((row) => normalizeDateOnly(row.logged_date)));
   if (currentDayStarted) startedGymDays.add(gymDay);
 
+  const openSignals = await trx
+    .selectFrom('student_signals')
+    .select(['id', 'coach_id', 'payload'])
+    .where('student_id', '=', studentId)
+    .where('coach_id', 'in', coachIds)
+    .where('signal_type', '=', 'missed_training')
+    .where('status', '=', 'open')
+    .forUpdate()
+    .execute();
+  const openByCoach = new Map<string, { id: string; payload: MissedTrainingPayload }>();
+  for (const row of openSignals) {
+    const payload = parseMissedPayload(row.payload);
+    if (payload && gymDay >= settledThrough(payload))
+      openByCoach.set(row.coach_id, { id: row.id, payload });
+  }
+  const close = new Map<string, string>();
   // One judgment per plan: merging calendars would let one coach's misses
   // inflate another coach's streak and misattribute the signal. Per coach the
   // longest triggered streak wins (one open missed_training row per pair).
   type PlanRowLite = (typeof plans)[number];
   const winnerByCoach = new Map<
     string,
-    { plan: PlanRowLite; judgement: ReturnType<typeof judgeMissedTraining> }
+    {
+      plan: PlanRowLite;
+      judgement: ReturnType<typeof judgeMissedTraining>;
+      skippedDates: string[];
+      scheduled: boolean;
+    }
   >();
   for (const plan of plans) {
     if (plan.coach_id === null) continue;
-    const calendar: TrainingCalendarEntry[] = effectivePlanDays(
-      plan,
-      daysByPlan.get(plan.id) ?? [],
-      shifts,
-    ).map((item) => ({ date: item.effectiveDate, planId: plan.id, planStatus: plan.status }));
+    const effective = effectivePlanDays(plan, daysByPlan.get(plan.id) ?? [], shifts);
+    const calendar: TrainingCalendarEntry[] = effective
+      .filter((item) => !item.day.skipped)
+      .map((item) => ({ date: item.effectiveDate, planId: plan.id, planStatus: plan.status }));
+    const active = new Set(calendar.map((item) => item.date));
+    // A second session on the same date still counts as a scheduled day.
+    const skipped = new Set(
+      effective
+        .filter(
+          (item) =>
+            item.day.skipped && !active.has(item.effectiveDate) && item.effectiveDate <= gymDay,
+        )
+        .map((item) => item.effectiveDate),
+    );
+    const open = openByCoach.get(plan.coach_id);
+    const recheckOpen =
+      open?.payload.plan_id === plan.id &&
+      (open.payload.missed_dates.some((date) => skipped.has(date)) ||
+        (open.payload.skipped_dates?.some((date) => active.has(date)) ?? false));
+    const scheduled = active.has(gymDay);
     const judgement = judgeMissedTraining({
       gymDay,
       trainingCalendar: calendar,
+      recheckOpen,
       startedGymDays,
       evaluationExempt,
       threshold: SIGNAL_POLICY.missedDaysThreshold,
     });
-    if (!judgement.triggered || judgement.streakStartDate === null) continue;
-    const current = winnerByCoach.get(plan.coach_id);
-    if (current === undefined || judgement.consecutiveCount > current.judgement.consecutiveCount) {
-      winnerByCoach.set(plan.coach_id, { plan, judgement });
+    if (!judgement.triggered || judgement.streakStartDate === null) {
+      if (open && recheckOpen) close.set(plan.coach_id, open.id);
+      continue;
     }
+    const current = winnerByCoach.get(plan.coach_id);
+    // Keep today's normal winner ahead of a rest-day correction.
+    if (
+      !current ||
+      (scheduled && !current.scheduled) ||
+      (scheduled === current.scheduled &&
+        judgement.consecutiveCount > current.judgement.consecutiveCount)
+    ) {
+      const skippedDates = [...skipped]
+        .filter((date) => date > (judgement.lastTrainedDate ?? ''))
+        .sort();
+      winnerByCoach.set(plan.coach_id, { plan, judgement, skippedDates, scheduled });
+    }
+  }
+  for (const [coachId, id] of close) {
+    if (!winnerByCoach.has(coachId))
+      await trx
+        .updateTable('student_signals')
+        .set({ status: 'auto_resolved', resolved_at: now, updated_at: now })
+        .where('id', '=', id)
+        .where('status', '=', 'open')
+        .execute();
   }
 
   const pushCandidates: MissedTrainingPushCandidate[] = [];
-  for (const { plan, judgement } of winnerByCoach.values()) {
+  for (const { plan, judgement, skippedDates } of winnerByCoach.values()) {
     if (plan.coach_id === null || judgement.streakStartDate === null) continue;
     const payload = MissedTrainingPayloadSchema.parse({
       missed_dates: judgement.missedDates,
+      ...(skippedDates.length ? { skipped_dates: skippedDates } : {}),
       consecutive_count: judgement.consecutiveCount,
       plan_id: plan.id,
       streak_start_date: judgement.streakStartDate,
@@ -352,6 +423,7 @@ async function settleStudent(
       studentId,
       coachId: plan.coach_id,
       payload,
+      gymDay,
       now,
     });
     if (pushCandidate !== null) pushCandidates.push(pushCandidate);

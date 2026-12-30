@@ -3,6 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 
 import type { Database } from '../db/types';
+import { pendingSkipRequests } from '../handlers/day-skips';
 import { oneRmOverview } from '../handlers/one-rm-suggestions';
 import { buildOverviewAlerts, type OverviewAlertsInput } from '../domain/overview-alerts';
 import { requireRole } from '../middleware/auth';
@@ -150,10 +151,14 @@ export function coachOverviewAlertsRouter({
         .where('br.status', '=', 'accepted')
         .execute();
       const studentIds = students.map((student) => student.id);
-      const oneRm = await oneRmOverview(db, students, now);
+      const [oneRm, skip_requests] = await Promise.all([
+        oneRmOverview(db, students, now),
+        pendingSkipRequests(db, coachId, studentIds),
+      ]);
       const alerts = (input: OverviewAlertsInput) => ({
         ...buildOverviewAlerts(input),
         ...oneRm,
+        skip_requests,
       });
       const empty = {
         now,
@@ -217,11 +222,12 @@ export function coachOverviewAlertsRouter({
       }
       const planIds = plans.map((plan) => plan.id);
       const days = await db
-        .selectFrom('plan_days')
-        .where('is_rest', '=', false)
-        .where('is_placeholder', '=', false)
-        .select(['id', 'plan_id', 'week_number', 'day_of_week'])
-        .where('plan_id', 'in', planIds)
+        .selectFrom('plan_days as d')
+        .leftJoin('plan_day_skips as s', 's.plan_day_id', 'd.id')
+        .where('d.is_rest', '=', false)
+        .where('d.is_placeholder', '=', false)
+        .select(['d.id', 'd.plan_id', 'd.week_number', 'd.day_of_week', 's.status as skip_status'])
+        .where('d.plan_id', 'in', planIds)
         .execute();
       if (days.length === 0) {
         res.json(alerts({ ...empty, plans, views }));

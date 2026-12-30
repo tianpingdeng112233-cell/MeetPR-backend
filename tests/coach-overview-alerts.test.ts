@@ -257,6 +257,7 @@ describe('coach overview alert routes', () => {
       generated_at: now.toISOString(),
       meet_prompts: [],
       one_rm_suggestions: [],
+      skip_requests: [],
       plan_ending: [],
       training: [],
     });
@@ -454,6 +455,7 @@ it('excludes ended students from overview alerts and plan-viewed writes', async 
     generated_at: now.toISOString(),
     meet_prompts: [],
     one_rm_suggestions: [],
+    skip_requests: [],
     plan_ending: [],
     training: [],
   });
@@ -722,5 +724,5 @@ it('111 A12 batches active PR suggestions across bound students in the same poll
   queries.length = 0;
   expect((await get(ctx)).body.one_rm_suggestions).toHaveLength(2);
   expect(queries).toHaveLength(count);
-  expect(count).toBeLessThanOrEqual(7);
+  expect(count).toBeLessThanOrEqual(8);
 });

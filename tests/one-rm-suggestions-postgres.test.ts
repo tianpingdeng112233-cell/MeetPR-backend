@@ -51,8 +51,9 @@ async function fixture() {
   await pool.query(`
     ALTER TABLE users ADD COLUMN suspended_at timestamptz;
     CREATE TABLE plans(id uuid,coach_id uuid,trainee_id uuid,name text,status text,start_date date,end_date date,imported_history boolean);
-    CREATE TABLE plan_days(id uuid,plan_id uuid,week_number int,day_of_week int,is_rest boolean,is_placeholder boolean);
+    CREATE TABLE plan_days(id uuid PRIMARY KEY,plan_id uuid,week_number int,day_of_week int,is_rest boolean,is_placeholder boolean);
     CREATE TABLE plan_day_shifts(plan_day_id uuid,shifted_to_date date);
+    CREATE TABLE messages(id uuid PRIMARY KEY);
     CREATE TABLE set_logs(id uuid PRIMARY KEY,student_id uuid,weight_kg numeric,reps int,completed boolean,
       failed boolean,assumed boolean,filled_by text,is_warmup boolean,logged_date date NOT NULL,
       logged_at timestamptz NOT NULL DEFAULT now());
@@ -63,6 +64,8 @@ async function fixture() {
     INSERT INTO meet_results(student_id,name,meet_date,federation,weight_class,bodyweight_kg,entry_mode,lights_recorded,squat_best_kg,updated_at)
       VALUES ('${student}','Open','2025-01-01','IPF','76',75,'best',false,155,'${second}.123999Z');
   `);
+  // 0122 names no schema, so it lands in this pool's search_path.
+  await pool.query(migration('0122-plan-day-skips'));
   const errors: string[] = [];
   const logger = pino({ level: 'error' }, { write: (line) => errors.push(line) });
   const api = supertestApp(createApp({ config, db, logger }));
