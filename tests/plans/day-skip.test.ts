@@ -10,7 +10,9 @@ import { supertestApp } from '../helpers/supertest';
 
 async function setup(enabled = true, push = false) {
   const ctx = await makeContext(undefined, {
-    config: enabled ? { STUDENT_DAY_SKIP_ENABLED: true, PUSH_ENABLED: push } : {},
+    config: enabled
+      ? { STUDENT_DAY_SKIP_ENABLED: true, PLAN_REST_DAYS_ENABLED: true, PUSH_ENABLED: push }
+      : {},
   });
   const { db } = ctx;
   await sql
@@ -601,4 +603,377 @@ it('A9 clears declined requests on automatic completion by a legacy writer', asy
     })
     .expect(201);
   expect((await detail()).body.days[0]).toMatchObject({ skip: null, completion_source: 'auto' });
+});
+
+it.each(['request', 'withdraw', 'restore', 'decision', 'alerts'])(
+  'R1 rejects a noncanonical accepted coach for %s',
+  async (action) => {
+    const { db, ask, decide, remove, alerts } = await setup();
+    let id = '';
+    if (action !== 'request') {
+      id = String((await ask().expect(201)).body.skip.id);
+      if (action === 'restore') await decide(id).expect(200);
+    }
+    await db
+      .updateTable('bind_requests')
+      .set({ responded_at: new Date('2026-04-01') })
+      .where('coach_id', '=', ids.coach)
+      .execute();
+    await db
+      .updateTable('bind_requests')
+      .set({ status: 'accepted', responded_at: new Date('2026-04-02') })
+      .where('coach_id', '=', ids.otherCoach)
+      .execute();
+    if (action === 'alerts') expect((await alerts()).body.skip_requests).toEqual([]);
+    else if (action === 'decision')
+      await decide(id).expect(403, { error: 'AUTHORIZATION_FORBIDDEN' });
+    else
+      await (action === 'request' ? ask() : remove()).expect(403, { error: 'CHAT_BIND_REQUIRED' });
+    expect(await db.selectFrom('messages').select('id').execute()).toHaveLength(
+      action === 'request' ? 0 : action === 'restore' ? 2 : 1,
+    );
+  },
+);
+
+it.each(['completion', 'log'])('R2 commits cleanup before 409 after a legacy %s', async (kind) => {
+  const { ask, decide, dayId, planExerciseId, db, off } = await setup();
+  const pending = await ask().expect(201);
+  if (kind === 'completion')
+    await db
+      .insertInto('plan_day_completions')
+      .values({ student_id: ids.trainee, plan_day_id: dayId, source: 'manual' })
+      .execute();
+  else
+    await db
+      .insertInto('set_logs')
+      .values({
+        student_id: ids.trainee,
+        plan_exercise_id: planExerciseId,
+        exercise_id: ids.exercise,
+        weight_kg: '60',
+        reps: 5,
+        completed: true,
+        set_index: 0,
+        logged_date: '2026-05-01',
+      })
+      .execute();
+  await decide(
+    pending.body.skip.id,
+    kind === 'completion' ? 'approve' : 'decline',
+    undefined,
+    off,
+  ).expect(409, { error: 'SKIP_REQUEST_CHANGED' });
+  expect(await db.selectFrom('plan_day_skips').select('id').execute()).toEqual([]);
+  expect(await db.selectFrom('messages').select('id').execute()).toHaveLength(1);
+});
+
+it.each(['detail', 'handoff'])(
+  'R2 counts a legacy completion over an approval in %s',
+  async (view) => {
+    const { ask, decide, dayId, db, detail, api, student } = await setup();
+    const pending = await ask().expect(201);
+    await decide(pending.body.skip.id).expect(200);
+    await db
+      .insertInto('plan_day_completions')
+      .values({ student_id: ids.trainee, plan_day_id: dayId, source: 'manual' })
+      .execute();
+    if (view === 'detail') expect((await detail().expect(200)).body.days[0].skip).toBeNull();
+    else
+      expect(
+        (
+          await api
+            .get('/students/' + ids.trainee + '/plan-handoff')
+            .set(student)
+            .expect(200)
+        ).body.plans[0],
+      ).toMatchObject({ total_training_days: 1, completed_training_days: 1 });
+  },
+);
+
+function batchExercise(target_reps = 5) {
+  return {
+    exercise_id: ids.exercise,
+    sort_order: 0,
+    sets: [
+      {
+        set_number: 1,
+        target_reps,
+        intensity_mode: 'weight',
+        target_value: '100',
+        set_type: 'working',
+      },
+    ],
+  };
+}
+function batchSession(sort_order = 0, reps = 5, reset_date = false) {
+  return {
+    week_number: 1,
+    day_of_week: 1,
+    sort_order,
+    reset_date,
+    exercises: [batchExercise(reps)],
+  };
+}
+type Fixture = Awaited<ReturnType<typeof setup>>;
+function resave(
+  { api, coach, planId, dayId }: Fixture,
+  upsert_days: unknown[],
+  delete_day_ids = [dayId],
+) {
+  return api
+    .post('/plans/' + planId + '/days/batch')
+    .set(coach)
+    .send({ upsert_days, delete_day_ids })
+    .expect(200);
+}
+
+it.each([
+  ['approved', true, 6, false],
+  ['pending', true, 6, false],
+  ['approved', true, 5, true],
+  ['pending', true, 5, true],
+  ['approved', false, 6, true],
+] as const)(
+  'R3 %s with reset_date=%s and %i reps retains request=%s',
+  async (state, reset, reps, keep) => {
+    const ctx = await setup();
+    const pending = await ctx.ask().expect(201);
+    const before =
+      state === 'approved' ? await ctx.decide(pending.body.skip.id).expect(200) : pending;
+    const result = await resave(ctx, [batchSession(0, reps, reset)]);
+    expect(result.body.days[0].skip).toEqual(keep ? before.body.skip : null);
+  },
+);
+
+it.each([0, 2])(
+  'R3 multiple sessions require exact sort_order, replacement order %i',
+  async (order) => {
+    const ctx = await setup();
+    const second = await ctx.db
+      .insertInto('plan_days')
+      .values({ plan_id: ctx.planId, week_number: 1, day_of_week: 1, sort_order: 1 })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const pending = await ctx.ask().expect(201);
+    const result = await resave(
+      ctx,
+      [batchSession(1, 7), batchSession(order)],
+      [ctx.dayId, second.id],
+    );
+    expect(result.body.days.map((d: { skip: unknown }) => d.skip).filter(Boolean)).toEqual(
+      order === 0 ? [pending.body.skip] : [],
+    );
+  },
+);
+
+async function missedSetup(fourth: boolean) {
+  const ctx = await setup();
+  const { db, planId, ask, decide, api, coach } = ctx;
+  await db.updateTable('plan_days').set({ day_of_week: 2 }).execute();
+  await db
+    .insertInto('plan_days')
+    .values(
+      (fourth ? [1, 3, 4] : [1, 3]).map((day_of_week) => ({
+        plan_id: planId,
+        week_number: 1,
+        day_of_week,
+      })),
+    )
+    .execute();
+  const pending = await ask().expect(201);
+  const approve = () => decide(pending.body.skip.id).expect(200);
+  const settle = async (day: number) => {
+    const date = '2026-05-0' + String(day);
+    expect(
+      await runDailySettlement(db, date, new Date(date + 'T20:05:00Z'), pino({ level: 'silent' })),
+    ).toEqual([]);
+  };
+  const read = async () =>
+    (await api.get('/coach/signals').set(coach).expect(200)).body.signals as {
+      id: string;
+      payload: unknown;
+      reason: string;
+    }[];
+  return { ...ctx, settle, approve, read };
+}
+it('R4 closes an open signal below threshold on a rest day after approval', async () => {
+  const { settle, read, approve, db } = await missedSetup(false);
+  await settle(3);
+  expect(await read()).toHaveLength(1);
+  await approve();
+  await settle(4);
+  expect(await read()).toEqual([]);
+  expect(
+    await db.selectFrom('student_signals').select(['status', 'resolved_at']).executeTakeFirst(),
+  ).toMatchObject({ status: 'auto_resolved', resolved_at: new Date('2026-05-04T20:05:00Z') });
+});
+it('R4 replaces missed dates even at the same count and preserves the signal id', async () => {
+  const { settle, read, approve } = await missedSetup(true);
+  await settle(3);
+  const id = (await read())[0]?.id;
+  await approve();
+  await settle(4);
+  expect(await read()).toMatchObject([
+    {
+      id,
+      payload: { consecutive_count: 3, missed_dates: ['2026-05-01', '2026-05-03', '2026-05-04'] },
+      reason: '连续 3 个训练日未打卡（5-1 / 5-3 / 5-4）',
+    },
+  ]);
+  await settle(3);
+  expect((await read())[0]?.id).toEqual(id);
+});
+it('R4 restores a previously excluded date on a rest day without reopening or exposing bookkeeping', async () => {
+  const { settle, read, approve, remove, planId } = await missedSetup(true);
+  await approve();
+  await settle(4);
+  const [signal] = await read();
+  expect(signal?.payload).toEqual({
+    plan_id: planId,
+    absence_epoch: 'never',
+    streak_start_date: '2026-05-01',
+    consecutive_count: 3,
+    missed_dates: ['2026-05-01', '2026-05-03', '2026-05-04'],
+  });
+  await remove().expect(204);
+  await settle(5);
+  expect(await read()).toMatchObject([
+    {
+      id: signal?.id,
+      payload: {
+        consecutive_count: 4,
+        missed_dates: ['2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04'],
+      },
+    },
+  ]);
+});
+it('R4 leaves other calendar edits alone on rest days without skips', async () => {
+  const { db, settle, read, dayId } = await missedSetup(false);
+  await settle(3);
+  const original = await read();
+  await db.deleteFrom('plan_days').where('id', '=', dayId).execute();
+  await settle(4);
+  expect(await read()).toEqual(original);
+});
+
+it('R5 preserves tied exercise prescriptions across reversed UUID order, but still detects a changed set', async () => {
+  const ctx = await setup();
+  // Ensure the database sorts the replacement UUIDs in insertion order.
+  await sql
+    .raw(
+      `CREATE SEQUENCE exercise_ids;
+ ALTER TABLE plan_exercises ALTER COLUMN id SET DEFAULT
+ ('00000000-0000-4000-8000-00000000000'||nextval('exercise_ids')::text)::uuid`,
+    )
+    .execute(ctx.db);
+  const session = (a: number, b: number) => ({
+    ...batchSession(),
+    exercises: [batchExercise(a), batchExercise(b)],
+  });
+  const initial = await resave(ctx, [session(5, 6)]);
+  const id = String(initial.body.days[0].id);
+  const pending = await ctx.ask(id).expect(201);
+  const same = await resave(ctx, [session(6, 5)], [id]);
+  expect(same.body.days[0].skip).toEqual(pending.body.skip);
+  const changed = await resave(ctx, [session(5, 5)], [String(same.body.days[0].id)]);
+  expect(changed.body.days[0].skip).toBeNull();
+});
+
+it('R5 keeps a bodyweight request after a legacy RPE 10 + 自重 save', async () => {
+  const ctx = await setup();
+  await sql
+    .raw(
+      'ALTER TABLE plan_sets ALTER COLUMN intensity_mode DROP NOT NULL; ALTER TABLE plan_sets ALTER COLUMN target_value DROP NOT NULL',
+    )
+    .execute(ctx.db);
+  await ctx.db
+    .updateTable('plan_sets')
+    .set({ load_mode: 'bodyweight', intensity_mode: null, target_value: null })
+    .execute();
+  const pending = await ctx.ask().expect(201);
+  const exercise = batchExercise();
+  const saved = await resave(ctx, [
+    {
+      ...batchSession(),
+      exercises: [
+        {
+          ...exercise,
+          sets: [
+            { ...exercise.sets[0], intensity_mode: 'rpe', target_value: '10', coach_note: '自重' },
+          ],
+        },
+      ],
+    },
+  ]);
+  expect(
+    (await ctx.db.selectFrom('plan_sets').select('load_mode').executeTakeFirst())?.load_mode,
+  ).toBe('bodyweight');
+  expect(saved.body.days[0].skip).toEqual(pending.body.skip);
+});
+
+it.each(['approved', 'declined', 'pending'])(
+  'R6 clears %s when switching to rest, including after switching back',
+  async (status) => {
+    const { ask, decide, api, planId, coach, dayId, db, detail } = await setup();
+    const pending = await ask().expect(201);
+    if (status !== 'pending')
+      await decide(pending.body.skip.id, status === 'approved' ? 'approve' : 'decline').expect(200);
+    const change = (is_rest: boolean) =>
+      api
+        .post('/plans/' + planId + '/days/batch')
+        .set(coach)
+        .send({ day_types: [{ day_id: dayId, is_rest }] })
+        .expect(200);
+    await change(true);
+    expect(await db.selectFrom('plan_day_skips').select('id').execute()).toEqual([]);
+    await change(false);
+    expect((await detail()).body.days[0].skip).toBeNull();
+  },
+);
+it('R6 clears a historical approval when publishing an empty day as a placeholder', async () => {
+  const { ask, decide, api, planId, coach, dayId, db } = await setup();
+  const pending = await ask().expect(201);
+  await decide(pending.body.skip.id).expect(200);
+  await api
+    .post('/plans/' + planId + '/days/batch')
+    .set(coach)
+    .send({ upsert_days: [{ ...batchSession(), day_of_week: 2 }] })
+    .expect(200);
+  await db.updateTable('plans').set({ status: 'draft' }).execute();
+  await db.deleteFrom('plan_exercises').where('plan_day_id', '=', dayId).execute();
+  await api
+    .post('/plans/' + planId + '/publish?allow_empty_training_days=true')
+    .set(coach)
+    .expect(200);
+  expect(
+    await db
+      .selectFrom('plan_days')
+      .select('is_placeholder')
+      .where('id', '=', dayId)
+      .executeTakeFirst(),
+  ).toEqual({ is_placeholder: true });
+  expect(await db.selectFrom('plan_day_skips').select('id').execute()).toEqual([]);
+});
+
+it('R3 counts sessions reactivated from rest when rejecting a loose weekday match', async () => {
+  const ctx = await setup();
+  const { api, planId, coach, db, dayId } = ctx;
+  const batch = () => api.post('/plans/' + planId + '/days/batch').set(coach);
+  await batch()
+    .send({ upsert_days: [{ ...batchSession(1, 7), is_rest: true }] })
+    .expect(200);
+  const rest = await db
+    .selectFrom('plan_days')
+    .select('id')
+    .where('is_rest', '=', true)
+    .executeTakeFirstOrThrow();
+  await ctx.ask().expect(201);
+  await batch()
+    .send({
+      day_types: [{ day_id: rest.id, is_rest: false }],
+      delete_day_ids: [dayId],
+      upsert_days: [batchSession(2)],
+    })
+    .expect(200);
+  expect(await db.selectFrom('plan_day_skips').select('id').execute()).toEqual([]);
 });

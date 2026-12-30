@@ -201,3 +201,30 @@ it.skipIf(!socket)(
   },
   20000,
 );
+
+it.skipIf(!socket)(
+  'R2 commits the stale request deletion before returning 409 to the coach',
+  async () => {
+    const { pool, api, coach, dayId, ask, upgrade } = await fixture();
+    await upgrade();
+    const pending = await ask().expect(201);
+    // Hold a separate connection across the HTTP transaction to observe committed state.
+    const observer = await pool.connect();
+    try {
+      await observer.query(
+        "INSERT INTO plan_day_completions (plan_day_id, student_id, source) VALUES ($1, $2, 'manual')",
+        [dayId, ids.trainee],
+      );
+      await api
+        .post('/plans/days/' + dayId + '/skip-decision')
+        .set(coach)
+        .send({ request_id: pending.body.skip.id, decision: 'approve' })
+        .expect(409, { error: 'SKIP_REQUEST_CHANGED' });
+      expect((await observer.query('SELECT id FROM plan_day_skips')).rows).toEqual([]);
+      expect((await observer.query('SELECT id FROM messages')).rows).toHaveLength(1);
+    } finally {
+      observer.release();
+    }
+  },
+  20000,
+);

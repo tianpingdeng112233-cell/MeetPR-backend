@@ -14,7 +14,11 @@ import type { Kysely, Selectable, Transaction } from 'kysely';
 import { sql } from 'kysely';
 import { z } from 'zod';
 
-import { resolveCanonicalAcceptedBond, resolveCanonicalAcceptedBonds } from '../../db/bonds';
+import {
+  canonicalPairMatches,
+  resolveCanonicalAcceptedBond,
+  resolveCanonicalAcceptedBonds,
+} from '../../db/bonds';
 import type { ConversationsTable, Database, MessagesTable } from '../../db/types';
 import { bodyMatchesSetRef, SetRefV1Schema, type SetRefV1 } from '../../domain/set-ref';
 import { requesterOssSignOptions } from '../../handlers/oss-sign-options';
@@ -466,17 +470,6 @@ async function fetchConversationWire(
     my_last_read: myLastRead.cursor,
     other_last_read: otherLastRead.cursor,
   };
-}
-
-function canonicalPairMatches(
-  conversation: Pick<ConversationRow, 'coach_id' | 'student_id'>,
-  canonical: { coach_id: string; student_id: string } | undefined,
-): boolean {
-  return (
-    canonical !== undefined &&
-    uuidEquals(conversation.coach_id, canonical.coach_id) &&
-    uuidEquals(conversation.student_id, canonical.student_id)
-  );
 }
 
 function messageValidationError(

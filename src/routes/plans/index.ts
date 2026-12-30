@@ -482,7 +482,7 @@ export async function getPlanWithChildren(
         day.completion_source ?? null,
         day.actual_completion_date,
       ),
-      skip: skips.get(day.id) ?? null,
+      skip: day.completion_completed_at != null ? null : (skips.get(day.id) ?? null),
     })),
   };
 }
@@ -719,17 +719,19 @@ export async function writeBatchDays(
     refills,
     dateSources,
     warmupSources,
+    skipSources,
     allowEmptyDays = false,
     legacyTargets = false,
   }: {
     refills?: Map<BatchDay, string>;
     dateSources?: Map<BatchDay, string>;
     warmupSources?: Map<BatchDay, string>;
+    skipSources?: Map<BatchDay, string>;
     allowEmptyDays?: boolean;
     legacyTargets?: boolean;
   } = {},
 ) {
-  const replacements = new Map<string, string>();
+  const replacements = new Map<string, { id: string; resetDate: boolean }>();
   let exercisesCreated = 0;
   let setsCreated = 0;
   for (const day of days) {
@@ -770,9 +772,12 @@ export async function writeBatchDays(
         .execute();
     }
 
+    const skipSource = skipSources?.get(day);
+    if (skipSource)
+      replacements.set(skipSource, { id: createdDay.id, resetDate: day.reset_date === true });
+
     const warmupSource = warmupSources?.get(day);
     if (warmupSource) {
-      replacements.set(warmupSource, createdDay.id);
       await trx
         .updateTable('plan_day_warmups')
         .set({ plan_day_id: createdDay.id })
@@ -2273,6 +2278,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             .returning('id')
             .execute();
           const ids = new Set(marked.map((day) => day.id));
+          await clearDaySkips(trx, [...ids]);
           for (const day of calendar.days) if (ids.has(day.id)) day.is_placeholder = true;
         }
         assertPlanDates(calendar, { ...plan, status: 'published' });
@@ -2735,7 +2741,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         // A weekday may have multiple sessions. Reserve exact matches first,
         // then pair reordered sessions independently of shifts and reset_date.
-        const warmupSources = new Map<(typeof body.data.upsert_days)[number], string>();
+        const warmupSources = new Map<BatchDay, string>();
         for (const exact of [true, false]) {
           for (const upsert of trainingUpserts) {
             if (warmupSources.has(upsert)) continue;
@@ -2779,6 +2785,22 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               sort_order: day.sort_order,
             })),
         ];
+        // Keep the warmup pairing, but only accept a reordered skip if both
+        // calendars have one session, including refills and day-type changes.
+        const skipSources = new Map<BatchDay, string>();
+        for (const [upsert, sourceId] of warmupSources) {
+          const inSlot = (day: (typeof proposedDays)[number]) =>
+            day.week_number === upsert.week_number &&
+            day.day_of_week === upsert.day_of_week &&
+            !day.is_rest &&
+            !day.is_placeholder;
+          const before = calendar.days.filter(inSlot);
+          const exact = before.some(
+            (day) => day.id === sourceId && day.sort_order === upsert.sort_order,
+          );
+          if (exact || (before.length === 1 && proposedDays.filter(inSlot).length === 1))
+            skipSources.set(upsert, sourceId);
+        }
         if (planPatch) {
           const mergedStartDate = normalizeDateOnly(planPatch.start_date ?? currentPlan.start_date);
           const mergedEndDate = normalizeDateOnly(planPatch.end_date ?? currentPlan.end_date);
@@ -2825,7 +2847,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             .executeTakeFirstOrThrow();
         }
 
-        await clearDaySkips(trx, switching, true);
+        await clearDaySkips(trx, [...new Set([...switching, ...placeholderSwitches])]);
         for (const change of body.data.day_types ?? []) {
           await trx
             .updateTable('plan_days')
@@ -2848,6 +2870,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             refills,
             dateSources,
             warmupSources,
+            skipSources,
             allowEmptyDays,
             legacyTargets: !supportsTargets(req),
           },

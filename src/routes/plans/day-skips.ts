@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import type { Transaction } from 'kysely';
 import { z } from 'zod';
-import { hasAcceptedBond } from '../../db/bonds';
+import { canonicalPairMatches, resolveCanonicalAcceptedBond } from '../../db/bonds';
 import type { Database } from '../../db/types';
-import { lastLoggedTimes } from '../../handlers/automatic-day-completion';
+import { dayHasLoggedSets, lastLoggedTimes } from '../../handlers/automatic-day-completion';
 import { approvedDayIds, skipCalendar, toSkip, type SkipDay } from '../../handlers/day-skips';
 import type { PreferredLocale } from '../../i18n/locale';
 import { requireRole } from '../../middleware/auth';
@@ -168,9 +168,15 @@ async function change(
     .selectAll()
     .where('plan_day_id', '=', day.id)
     .executeTakeFirst();
-  if (action.kind === 'remove' && (!old || old.status === 'declined')) return { status: 204 };
-  if (!plan.coach_id || !(await hasAcceptedBond(db, plan.coach_id, student.id, 'for share')))
+  if (
+    !plan.coach_id ||
+    !canonicalPairMatches(
+      { coach_id: plan.coach_id, student_id: student.id },
+      await resolveCanonicalAcceptedBond(db, student.id, 'for share'),
+    )
+  )
     return coach ? forbidden : failure(403, 'CHAT_BIND_REQUIRED');
+  if (action.kind === 'remove' && (!old || old.status === 'declined')) return { status: 204 };
   if (action.kind !== 'remove' && (plan.status !== 'published' || plan.imported_history))
     return failure(409, 'PLAN_NOT_ACTIVE');
   if (action.kind === 'request') {
@@ -182,6 +188,17 @@ async function change(
   if (action.kind === 'decide') {
     if (!old || !uuidEquals(old.id, action.body.request_id))
       return failure(409, 'SKIP_REQUEST_CHANGED');
+    // A previous server version can write completions/logs without clearing skips.
+    const completed = await db
+      .selectFrom('plan_day_completions')
+      .select('plan_day_id')
+      .where('plan_day_id', '=', day.id)
+      .executeTakeFirst();
+    if (completed || (await dayHasLoggedSets(db, student.id, day.id))) {
+      await db.deleteFrom('plan_day_skips').where('id', '=', old.id).execute();
+      // Return the conflict so the transaction commits the cleanup.
+      return failure(409, 'SKIP_REQUEST_CHANGED');
+    }
     if (old.status !== 'pending') {
       if (old.status === (action.body.decision === 'approve' ? 'approved' : 'declined'))
         return { status: 200, skip: toSkip(old) };

@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Kysely, Transaction, Selectable } from 'kysely';
+import { resolveCanonicalAcceptedBonds } from '../db/bonds';
+import { uuidEquals } from '../utils/uuid';
 import type { Database, PlanDaySkipsTable } from '../db/types';
 import { latestShiftByDay, plannedDate } from '../domain/plan-calendar';
 import { normalizeDateOnly } from '../utils/date';
@@ -80,7 +82,7 @@ export async function pendingSkipRequests(
   studentIds: string[],
 ) {
   if (!studentIds.length) return [];
-  const requests = await db
+  const candidates = await db
     .selectFrom('plan_day_skips as s')
     .innerJoin('plan_days as d', 'd.id', 's.plan_day_id')
     .innerJoin('plans as p', 'p.id', 'd.plan_id')
@@ -101,6 +103,13 @@ export async function pendingSkipRequests(
     .orderBy('s.requested_at', 'desc')
     .orderBy('s.id', 'desc')
     .execute();
+  const bonds = await resolveCanonicalAcceptedBonds(db, [
+    ...new Set(candidates.map((r) => r.student_id)),
+  ]);
+  const eligible = new Set(
+    bonds.filter((b) => uuidEquals(coachId, b.coach_id)).map((b) => b.student_id),
+  );
+  const requests = candidates.filter((r) => eligible.has(r.student_id));
   if (!requests.length) return [];
   const calendar = await skipCalendar(db, [...new Set(requests.map((r) => r.plan_id))]);
   const exercises = await db
@@ -140,7 +149,15 @@ export function approvedDayIds(db: Kysely<Database>, students: string[]) {
     .selectFrom('plan_day_skips')
     .select('plan_day_id')
     .where('student_id', 'in', students)
-    .where('status', '=', 'approved');
+    .where('status', '=', 'approved')
+    .where(
+      'plan_day_id',
+      'not in',
+      db
+        .selectFrom('plan_day_completions')
+        .select('plan_day_id')
+        .where('student_id', 'in', students),
+    );
 }
 
 export async function clearDaySkips(db: Kysely<Database>, ids: string[], pendingOnly = false) {
@@ -152,11 +169,27 @@ export async function clearDaySkips(db: Kysely<Database>, ids: string[], pending
       .execute();
 }
 
+// Exercise UUIDs change on every batch save. Within a tied sort order,
+// match each prescription once so duplicate exercises retain their multiplicity.
+function sameContent(before: Map<number, unknown[]>, after: Map<number, unknown[]>) {
+  if (before.size !== after.size) return false;
+  for (const [order, group] of before) {
+    const remaining = [...(after.get(order) ?? [])];
+    if (group.length !== remaining.length) return false;
+    for (const exercise of group) {
+      const index = remaining.findIndex((candidate) => isDeepStrictEqual(exercise, candidate));
+      if (index < 0) return false;
+      remaining.splice(index, 1);
+    }
+  }
+  return true;
+}
+
 // Same-slot batch saves recreate the physical rows. Compare stored prescriptions
 // after legacy normalization, ignoring generated identities and free-form notes.
 export async function transferDaySkips(
   db: Transaction<Database>,
-  replacements: Map<string, string>,
+  replacements: Map<string, { id: string; resetDate: boolean }>,
 ) {
   if (!replacements.size) return;
   const skips = await db
@@ -166,19 +199,17 @@ export async function transferDaySkips(
     .execute();
   if (!skips.length) return;
   const compare = skips
-    .filter((s) => s.status === 'pending')
+    .filter((s) => s.status === 'pending' || replacements.get(s.plan_day_id)?.resetDate)
     .flatMap((s) => {
       const target = replacements.get(s.plan_day_id);
-      return target ? [s.plan_day_id, target] : [];
+      return target ? [s.plan_day_id, target.id] : [];
     });
-  const content = new Map<string, unknown[]>();
+  const content = new Map<string, Map<number, unknown[]>>();
   if (compare.length) {
     const exercises = await db
       .selectFrom('plan_exercises')
       .select(['plan_day_id', 'id', 'exercise_id', 'sort_order', 'target', 'tempo'])
       .where('plan_day_id', 'in', compare)
-      .orderBy('sort_order')
-      .orderBy('id')
       .execute();
     const sets = exercises.length
       ? await db
@@ -195,29 +226,44 @@ export async function transferDaySkips(
     const prescriptions = new Map<string, unknown[]>();
     for (const set of sets) {
       const list = prescriptions.get(set.plan_exercise_id) ?? [];
-      list.push({ ...set, id: null, plan_exercise_id: null, created_at: null, coach_note: null });
+      list.push({
+        ...set,
+        ...(set.load_mode === 'bodyweight' ? { intensity_mode: null, target_value: null } : {}),
+        id: null,
+        plan_exercise_id: null,
+        created_at: null,
+        coach_note: null,
+      });
       prescriptions.set(set.plan_exercise_id, list);
     }
     for (const row of exercises) {
-      const list = content.get(row.plan_day_id) ?? [];
+      const groups = content.get(row.plan_day_id) ?? new Map<number, unknown[]>();
+      const list = groups.get(row.sort_order) ?? [];
       list.push({
         exercise: row.exercise_id,
         tempo: row.tempo,
         target: row.target,
         sets: prescriptions.get(row.id) ?? [],
       });
-      content.set(row.plan_day_id, list);
+      groups.set(row.sort_order, list);
+      content.set(row.plan_day_id, groups);
     }
   }
   for (const skip of skips) {
     const source = skip.plan_day_id;
     const target = replacements.get(source);
     if (!target) continue;
-    if (skip.status === 'pending' && !isDeepStrictEqual(content.get(source), content.get(target)))
+    if (
+      (skip.status === 'pending' || target.resetDate) &&
+      !sameContent(
+        content.get(source) ?? new Map<number, unknown[]>(),
+        content.get(target.id) ?? new Map<number, unknown[]>(),
+      )
+    )
       continue;
     await db
       .updateTable('plan_day_skips')
-      .set({ plan_day_id: target })
+      .set({ plan_day_id: target.id })
       .where('plan_day_id', '=', source)
       .execute();
   }
