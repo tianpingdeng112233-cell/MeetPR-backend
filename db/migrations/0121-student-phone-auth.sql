@@ -1,4 +1,7 @@
 BEGIN;
+-- Fail fast instead of queueing every login behind the users lock.
+SET LOCAL lock_timeout = '5s';
+SET LOCAL search_path TO public;
 
 ALTER TABLE users
   ADD COLUMN phone_verified_at TIMESTAMPTZ,
