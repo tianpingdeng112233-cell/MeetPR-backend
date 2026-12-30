@@ -135,8 +135,7 @@ function registerPgMemFunctions(mem: ReturnType<typeof newDb>): void {
   });
 }
 
-function createSchema(mem: ReturnType<typeof newDb>): void {
-  mem.public.none(`
+export const studentActionSchema = `
     CREATE TABLE users (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       phone TEXT UNIQUE,
@@ -605,8 +604,7 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
       ts_client TIMESTAMPTZ NOT NULL,
       ts_server TIMESTAMPTZ NOT NULL DEFAULT now()
     );
-  `);
-}
+  `;
 
 export async function makeContext(
   logger = pino({ level: 'silent' }),
@@ -623,7 +621,7 @@ export async function makeContext(
   const mem = newDb();
   registerPgMemFunctions(mem);
   registerJsonbFunctions(mem);
-  createSchema(mem);
+  mem.public.none(studentActionSchema);
   mem.public.none(fs.readFileSync('db/migrations/0112-student-week-dates.sql', 'utf8'));
   // Fixtures use text status; exercise the remaining production 0082 schema verbatim.
   mem.public.none(
@@ -651,6 +649,7 @@ export async function makeContext(
   if (!extras.beforeWarmupMigration)
     mem.public.none(fs.readFileSync('db/migrations/0114-warmup-templates.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0122-plan-day-skips.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   {
@@ -828,7 +827,7 @@ export async function makeContext(
 }
 
 export async function createPublishedPlan(
-  ctx: TestContext,
+  ctx: Pick<TestContext, 'db'>,
   coachId = ids.coach,
   studentId = ids.trainee,
 ): Promise<PublishedPlanFixture> {

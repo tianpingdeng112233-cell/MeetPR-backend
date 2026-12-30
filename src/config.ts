@@ -96,6 +96,7 @@ export const ConfigSchema = z
     SILENT_COMPLETION_LEAVES_OPEN: BooleanEnvSchema.default('false'),
     PLAN_REST_DAYS_ENABLED: BooleanEnvSchema,
     STUDENT_WEEK_DATES_ENABLED: BooleanEnvSchema.default('false'),
+    STUDENT_DAY_SKIP_ENABLED: BooleanEnvSchema.default('false'),
     COACH_PLAN_SHIFT_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
@@ -402,6 +403,7 @@ export type Config = Omit<
   | 'SMS_PROVIDER'
   | 'STORAGE_BACKEND'
   | 'STUDENT_WEEK_DATES_ENABLED'
+  | 'STUDENT_DAY_SKIP_ENABLED'
   | 'COACH_PLAN_SHIFT_ENABLED'
   | 'COACH_SELF_SIGNUP_ENABLED'
   | 'DAY_COMPLETION_V2_ENABLED'
@@ -434,6 +436,7 @@ export type Config = Omit<
   COACH_BILLING_ENFORCED?: boolean;
   INJURY_CONSENT_ENFORCED?: boolean;
   STUDENT_WEEK_DATES_ENABLED?: boolean;
+  STUDENT_DAY_SKIP_ENABLED?: boolean;
   COACH_PLAN_SHIFT_ENABLED?: ParsedConfig['COACH_PLAN_SHIFT_ENABLED'];
   GOOGLE_CLIENT_IDS?: ParsedConfig['GOOGLE_CLIENT_IDS'];
 };

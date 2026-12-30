@@ -2520,6 +2520,7 @@ it('097 keeps every legacy field across migration for a logged published plan wi
     updated_at: times.updated_at.toISOString(),
   };
   const day = {
+    skip: null,
     plan_id: plan.planId,
     day_of_week: 1,
     sort_order: 0,

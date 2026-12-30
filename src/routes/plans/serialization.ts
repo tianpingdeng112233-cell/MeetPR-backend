@@ -1,3 +1,4 @@
+import type { toSkip } from '../../handlers/day-skips';
 import type { WarmupContent, WarmupOverrides } from '../../domain/warmups';
 import { formatTempo } from './tempo';
 import {
@@ -128,6 +129,7 @@ export interface PlanExerciseResponse {
 }
 
 export interface PlanDayResponse {
+  skip: ReturnType<typeof toSkip> | null;
   warmup?: { keys: string[]; done_at: string | null } | null;
   warmup_overrides?: WarmupOverrides | null;
   warmup_frozen?: boolean;
@@ -231,6 +233,7 @@ export function toPlanDay(
   actualCompletionDate: string | null = null,
 ): PlanDayResponse {
   return {
+    skip: null,
     id: row.id,
     plan_id: row.plan_id,
     day_of_week: row.day_of_week,

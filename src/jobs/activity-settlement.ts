@@ -1,3 +1,4 @@
+import { approvedDayIds } from '../handlers/day-skips';
 import type { Kysely, Transaction } from 'kysely';
 import { z } from 'zod';
 
@@ -275,6 +276,7 @@ async function settleStudent(
           .selectFrom('plan_days')
           .where('is_rest', '=', false)
           .where('is_placeholder', '=', false)
+          .where('id', 'not in', approvedDayIds(trx, [studentId]))
           .selectAll()
           .where('plan_id', 'in', planIds)
           .orderBy('week_number', 'asc')

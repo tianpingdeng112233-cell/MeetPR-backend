@@ -557,6 +557,179 @@ function isMessageIdempotencyConflict(error: unknown): boolean {
   );
 }
 
+export async function ensureConversation(
+  trx: Transaction<Database>,
+  requestedPair: Pick<ConversationRow, 'coach_id' | 'student_id'>,
+) {
+  // Generate the id up front so "was it created?" never depends on how the
+  // driver reports ON CONFLICT DO NOTHING ... RETURNING. Postgres returns no
+  // row on conflict; pg-mem returns the pre-existing row. Comparing against
+  // the id we minted is correct under both.
+  const newConversationId = randomUUID();
+  const inserted = await trx
+    .insertInto('conversations')
+    .values({ id: newConversationId, ...requestedPair })
+    .onConflict((conflict) => conflict.columns(['coach_id', 'student_id']).doNothing())
+    .returningAll()
+    .executeTakeFirst();
+  const created = inserted !== undefined && uuidEquals(inserted.id, newConversationId);
+  const conversation =
+    inserted ??
+    (await trx
+      .selectFrom('conversations')
+      .selectAll()
+      .where('coach_id', '=', requestedPair.coach_id)
+      .where('student_id', '=', requestedPair.student_id)
+      .executeTakeFirstOrThrow());
+
+  return { conversation, created };
+}
+
+export async function appendMessage(
+  trx: Transaction<Database>,
+  conversation: ConversationRow,
+  senderId: string,
+  data: z.infer<typeof SendMessageBodySchema>,
+  logger: Logger,
+  {
+    setRef = null,
+    exerciseRef = null,
+    videoId = null,
+  }: { setRef?: SetRefV1 | null; exerciseRef?: ExerciseRefV1 | null; videoId?: string | null } = {},
+): Promise<
+  Extract<SendMessageResult, { outcome: 'message' | 'invalid_attachment' | 'not_found' }>
+> {
+  const lockedConversation = await trx
+    .selectFrom('conversations')
+    .select('id')
+    .where('id', '=', conversation.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!lockedConversation) return { outcome: 'not_found' };
+
+  const maxSeq = await trx
+    .selectFrom('messages')
+    .select((eb) => eb.fn.max<number | null>('seq').as('max_seq'))
+    .where('conversation_id', '=', conversation.id)
+    .executeTakeFirstOrThrow();
+  const nextSeq = (maxSeq.max_seq ?? 0) + 1;
+
+  const newMessageId = randomUUID();
+  const insertedRow =
+    data.kind === 'image'
+      ? (
+          await sql<MessageRow>`
+                    INSERT INTO messages (
+                      id, conversation_id, seq, sender_id, kind, body,
+                      attachment_id, client_id, created_at
+                    )
+                    SELECT
+                      ${newMessageId}::uuid, ${conversation.id}::uuid, ${nextSeq}::integer,
+                      ${senderId}::uuid,
+                      'image', NULL::text, eligible.id, ${data.client_id}::text,
+                      clock_timestamp()
+                    FROM attachments AS eligible
+                    WHERE eligible.id = ${data.attachment_id}::uuid
+                      AND eligible.owner_id = ${senderId}::uuid
+                      AND eligible.kind = 'chat_image'
+                      AND eligible.status = 'ready'
+                    ON CONFLICT (conversation_id, sender_id, client_id) DO NOTHING
+                    RETURNING *
+                  `.execute(trx)
+        ).rows[0]
+      : await trx
+          .insertInto('messages')
+          .values({
+            id: newMessageId,
+            conversation_id: conversation.id,
+            seq: nextSeq,
+            sender_id: senderId,
+            kind: 'text',
+            body: data.body,
+            attachment_id: null,
+            set_ref: setRef,
+            exercise_ref: exerciseRef,
+            video_id: videoId,
+            client_id: data.client_id,
+            created_at: sql<Date>`clock_timestamp()`,
+          })
+          .onConflict((conflict) =>
+            conflict.columns(['conversation_id', 'sender_id', 'client_id']).doNothing(),
+          )
+          .returningAll()
+          .executeTakeFirst();
+
+  // Same ON CONFLICT ... RETURNING caveat as conversation creation above:
+  // only the id we minted proves this row is genuinely new.
+  const inserted =
+    insertedRow !== undefined && uuidEquals(insertedRow.id, newMessageId) ? insertedRow : undefined;
+
+  if (!inserted) {
+    const raced =
+      insertedRow ??
+      (await trx
+        .selectFrom('messages')
+        .selectAll()
+        .where('conversation_id', '=', conversation.id)
+        .where('sender_id', '=', senderId)
+        .where('client_id', '=', data.client_id)
+        .executeTakeFirst());
+    if (!raced) return { outcome: 'invalid_attachment' };
+    if (!messagePayloadMatches(raced, data)) {
+      logger.warn(
+        {
+          conversationId: conversation.id,
+          senderId: senderId,
+          existingMessageId: raced.id,
+        },
+        'chat_message_idempotency_payload_mismatch',
+      );
+    }
+    return { outcome: 'message', message: raced, created: false };
+  }
+
+  await trx
+    .updateTable('conversations')
+    .set({
+      last_message_at: sql<Date>`GREATEST(last_message_at, ${inserted.created_at})`,
+    })
+    .where('id', '=', conversation.id)
+    .execute();
+
+  return { outcome: 'message', message: inserted, created: true };
+}
+
+export async function publishMessage(
+  deps: Pick<ConversationsRouterDeps, 'db' | 'logger' | 'hub' | 'pushEnabled'>,
+  conversation: ConversationRow,
+  message: MessageRow,
+) {
+  const { db, hub, logger } = deps;
+  const event = chatMessageEvent({
+    conversation_id: conversation.id,
+    seq: message.seq,
+    sender_id: message.sender_id,
+    ...(message.exercise_ref === null ? {} : { exercise_ref: message.exercise_ref }),
+  });
+  hub?.publish(conversation.coach_id, event);
+  hub?.publish(conversation.student_id, event);
+  if (deps.pushEnabled) {
+    await tryEnqueuePushOutbox(db, logger, 'chat_message', async () => ({
+      aggregateId: message.id,
+      recipientId: otherParticipantId(conversation, message.sender_id),
+      payload: {
+        ...(await pushDisplayNameFields(db, message.sender_id, 'sender_name')),
+        preview: pushMessagePreview(message),
+        ...(message.kind === 'image' || message.set_ref !== null
+          ? { preview_is_system: true }
+          : {}),
+        conversation_id: conversation.id,
+        seq: message.seq,
+      },
+    }));
+  }
+}
+
 export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRouter {
   const router = Router();
   const { db, hub, logger, oss } = deps;
@@ -585,28 +758,7 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
         const canonical = await resolveCanonicalAcceptedBond(trx, requestedPair.student_id);
         if (!canonicalPairMatches(requestedPair, canonical)) return null;
 
-        // Generate the id up front so "was it created?" never depends on how the
-        // driver reports ON CONFLICT DO NOTHING ... RETURNING. Postgres returns no
-        // row on conflict; pg-mem returns the pre-existing row. Comparing against
-        // the id we minted is correct under both.
-        const newConversationId = randomUUID();
-        const inserted = await trx
-          .insertInto('conversations')
-          .values({ id: newConversationId, ...requestedPair })
-          .onConflict((conflict) => conflict.columns(['coach_id', 'student_id']).doNothing())
-          .returningAll()
-          .executeTakeFirst();
-        const created = inserted !== undefined && uuidEquals(inserted.id, newConversationId);
-        const conversation =
-          inserted ??
-          (await trx
-            .selectFrom('conversations')
-            .selectAll()
-            .where('coach_id', '=', requestedPair.coach_id)
-            .where('student_id', '=', requestedPair.student_id)
-            .executeTakeFirstOrThrow());
-
-        return { conversation, created };
+        return ensureConversation(trx, requestedPair);
       });
 
       if (!result) {
@@ -1051,106 +1203,11 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
             }
           }
 
-          const lockedConversation = await trx
-            .selectFrom('conversations')
-            .select('id')
-            .where('id', '=', conversation.id)
-            .forUpdate()
-            .executeTakeFirst();
-          if (!lockedConversation) return { outcome: 'not_found' };
-
-          const maxSeq = await trx
-            .selectFrom('messages')
-            .select((eb) => eb.fn.max<number | null>('seq').as('max_seq'))
-            .where('conversation_id', '=', conversation.id)
-            .executeTakeFirstOrThrow();
-          const nextSeq = (maxSeq.max_seq ?? 0) + 1;
-
-          const newMessageId = randomUUID();
-          const insertedRow =
-            body.data.kind === 'image'
-              ? (
-                  await sql<MessageRow>`
-                    INSERT INTO messages (
-                      id, conversation_id, seq, sender_id, kind, body,
-                      attachment_id, client_id, created_at
-                    )
-                    SELECT
-                      ${newMessageId}::uuid, ${conversation.id}::uuid, ${nextSeq}::integer,
-                      ${user.id}::uuid,
-                      'image', NULL::text, eligible.id, ${body.data.client_id}::text,
-                      clock_timestamp()
-                    FROM attachments AS eligible
-                    WHERE eligible.id = ${body.data.attachment_id}::uuid
-                      AND eligible.owner_id = ${user.id}::uuid
-                      AND eligible.kind = 'chat_image'
-                      AND eligible.status = 'ready'
-                    ON CONFLICT (conversation_id, sender_id, client_id) DO NOTHING
-                    RETURNING *
-                  `.execute(trx)
-                ).rows[0]
-              : await trx
-                  .insertInto('messages')
-                  .values({
-                    id: newMessageId,
-                    conversation_id: conversation.id,
-                    seq: nextSeq,
-                    sender_id: user.id,
-                    kind: 'text',
-                    body: body.data.body,
-                    attachment_id: null,
-                    set_ref: setRef,
-                    exercise_ref: exerciseRef,
-                    video_id: videoId,
-                    client_id: body.data.client_id,
-                    created_at: sql<Date>`clock_timestamp()`,
-                  })
-                  .onConflict((conflict) =>
-                    conflict.columns(['conversation_id', 'sender_id', 'client_id']).doNothing(),
-                  )
-                  .returningAll()
-                  .executeTakeFirst();
-
-          // Same ON CONFLICT ... RETURNING caveat as conversation creation above:
-          // only the id we minted proves this row is genuinely new.
-          const inserted =
-            insertedRow !== undefined && uuidEquals(insertedRow.id, newMessageId)
-              ? insertedRow
-              : undefined;
-
-          if (!inserted) {
-            const raced =
-              insertedRow ??
-              (await trx
-                .selectFrom('messages')
-                .selectAll()
-                .where('conversation_id', '=', conversation.id)
-                .where('sender_id', '=', user.id)
-                .where('client_id', '=', body.data.client_id)
-                .executeTakeFirst());
-            if (!raced) return { outcome: 'invalid_attachment' };
-            if (!messagePayloadMatches(raced, body.data)) {
-              logger.warn(
-                {
-                  conversationId: conversation.id,
-                  senderId: user.id,
-                  existingMessageId: raced.id,
-                },
-                'chat_message_idempotency_payload_mismatch',
-              );
-            }
-            return { outcome: 'message', message: raced, created: false };
-          }
-
-          await trx
-            .updateTable('conversations')
-            .set({
-              last_message_at: sql<Date>`GREATEST(last_message_at, ${inserted.created_at})`,
-            })
-            .where('id', '=', conversation.id)
-            .execute();
-
-          return { outcome: 'message', message: inserted, created: true };
+          return appendMessage(trx, conversation, user.id, body.data, logger, {
+            setRef,
+            exerciseRef,
+            videoId,
+          });
         });
 
       for (let attempt = 1; !result && attempt <= MAX_SEQUENCE_ALLOCATION_ATTEMPTS; attempt += 1) {
@@ -1205,31 +1262,7 @@ export function conversationsRouter(deps: ConversationsRouterDeps): ExpressRoute
       }
 
       if (result.created) {
-        const event = chatMessageEvent({
-          conversation_id: conversation.id,
-          seq: result.message.seq,
-          sender_id: result.message.sender_id,
-          ...(result.message.exercise_ref === null
-            ? {}
-            : { exercise_ref: result.message.exercise_ref }),
-        });
-        hub?.publish(conversation.coach_id, event);
-        hub?.publish(conversation.student_id, event);
-        if (deps.pushEnabled) {
-          await tryEnqueuePushOutbox(db, logger, 'chat_message', async () => ({
-            aggregateId: result.message.id,
-            recipientId: otherParticipantId(conversation, user.id),
-            payload: {
-              ...(await pushDisplayNameFields(db, user.id, 'sender_name')),
-              preview: pushMessagePreview(result.message),
-              ...(result.message.kind === 'image' || result.message.set_ref !== null
-                ? { preview_is_system: true }
-                : {}),
-              conversation_id: conversation.id,
-              seq: result.message.seq,
-            },
-          }));
-        }
+        await publishMessage(deps, conversation, result.message);
       }
 
       const message = await fetchMessageWire(db, result.message.id, oss, signOptions);

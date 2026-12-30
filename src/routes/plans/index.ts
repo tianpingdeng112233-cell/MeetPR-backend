@@ -1,3 +1,4 @@
+import { daySkips, clearDaySkips, transferDaySkips } from '../../handlers/day-skips';
 import type { ZodError } from 'zod';
 import {
   applyWarmupOverrides,
@@ -155,6 +156,7 @@ interface PlansRouterDeps {
   logger: Logger;
   pushEnabled?: boolean;
   coachPlanShiftEnabled?: boolean;
+  studentDaySkipEnabled?: boolean;
   studentWeekDatesEnabled?: boolean;
   restDaysEnabled?: boolean;
 }
@@ -373,6 +375,7 @@ export async function getPlanWithChildren(
     .execute();
 
   const dayIds = dayRows.map((day) => day.id);
+  const skips = await daySkips(db, dayIds);
   const exerciseRows =
     dayIds.length === 0
       ? []
@@ -479,6 +482,7 @@ export async function getPlanWithChildren(
         day.completion_source ?? null,
         day.actual_completion_date,
       ),
+      skip: skips.get(day.id) ?? null,
     })),
   };
 }
@@ -725,6 +729,7 @@ export async function writeBatchDays(
     legacyTargets?: boolean;
   } = {},
 ) {
+  const replacements = new Map<string, string>();
   let exercisesCreated = 0;
   let setsCreated = 0;
   for (const day of days) {
@@ -767,6 +772,7 @@ export async function writeBatchDays(
 
     const warmupSource = warmupSources?.get(day);
     if (warmupSource) {
+      replacements.set(warmupSource, createdDay.id);
       await trx
         .updateTable('plan_day_warmups')
         .set({ plan_day_id: createdDay.id })
@@ -818,6 +824,7 @@ export async function writeBatchDays(
     }
   }
 
+  await transferDaySkips(trx, replacements);
   return { exercisesCreated, setsCreated };
 }
 
@@ -1382,6 +1389,10 @@ export async function createImportedHistory(
     .groupBy('pe.plan_day_id')
     .execute();
   if (assumedDays.length > 0) {
+    await clearDaySkips(
+      db,
+      assumedDays.map((day) => day.plan_day_id),
+    );
     await db
       .insertInto('plan_day_completions')
       .values(
@@ -1449,7 +1460,7 @@ async function lockPlanExercise(db: Transaction<Database>, planId: string, exerc
 
   return db
     .selectFrom('plan_exercises')
-    .select(['exercise_id', 'row_key', 'tempo'])
+    .select(['plan_day_id', 'exercise_id', 'row_key', 'tempo', 'sort_order', 'target'])
     .where('id', '=', exerciseId)
     .forUpdate()
     .executeTakeFirst();
@@ -1907,7 +1918,13 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
               pending_revision_saved_at:
                 pendingRevisionSavedAt === null ? null : timestamp(pendingRevisionSavedAt),
             }
-          : { ...response, actual_completion_date_enabled: true },
+          : {
+              ...response,
+              actual_completion_date_enabled: true,
+              ...(user.role === 'coached_student' &&
+                deps.studentDaySkipEnabled &&
+                plan.coach_id && { day_skip_enabled: true }),
+            },
       );
     }),
   );
@@ -2808,6 +2825,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
             .executeTakeFirstOrThrow();
         }
 
+        await clearDaySkips(trx, switching, true);
         for (const change of body.data.day_types ?? []) {
           await trx
             .updateTable('plan_days')
@@ -3090,7 +3108,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         { planId: result.planId, action: 'day', op: 'update', resourceId: result.day.id },
         'plan_tree_mutated',
       );
-      res.status(200).json(toPlanDay(result.day));
+      const skips = await daySkips(deps.db, [result.day.id]);
+      res.status(200).json({ ...toPlanDay(result.day), skip: skips.get(result.day.id) ?? null });
     }),
   );
 
@@ -3482,16 +3501,15 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         const flags = await lockVisibleMainLiftFlags(trx, [id], user.id);
         const isMainLift = flags.get(id);
         if (isMainLift === undefined) return null;
-        if (body.data.row_key) {
-          await trx
-            .selectFrom('plans')
-            .select('id')
-            .where('id', '=', planId)
-            .forUpdate()
-            .executeTakeFirstOrThrow();
-          if (await duplicateRowKey(trx, planId, [body.data.row_key]))
-            return 'duplicate-key' as const;
-        }
+        await trx
+          .selectFrom('plans')
+          .select('id')
+          .where('id', '=', planId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        if (body.data.row_key && (await duplicateRowKey(trx, planId, [body.data.row_key])))
+          return 'duplicate-key' as const;
+        await clearDaySkips(trx, [params.data.dayId], true);
         if (body.data.tempo) await touchPlanForTempo(trx, planId);
         return trx
           .insertInto('plan_exercises')
@@ -3579,8 +3597,15 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', params.data.exerciseId)
           .returningAll()
           .executeTakeFirstOrThrow();
-        if (!isDeepStrictEqual(current.tempo, planExercise.tempo))
-          await touchPlanForTempo(trx, planId);
+        const tempoChanged = !isDeepStrictEqual(current.tempo, planExercise.tempo);
+        if (tempoChanged) await touchPlanForTempo(trx, planId);
+        if (
+          switched ||
+          current.sort_order !== planExercise.sort_order ||
+          current.target !== planExercise.target ||
+          tempoChanged
+        )
+          await clearDaySkips(trx, [current.plan_day_id], true);
         if (switched) await detachCancelledLogs(trx, [params.data.exerciseId]);
         return { type: 'updated', planId, planExercise } as const;
       });
@@ -3639,6 +3664,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
         await assertEditableReferences(trx, req, planId, [params.data.exerciseId]);
         await assertEditableTargets(trx, req, [params.data.exerciseId]);
         await detachCancelledLogs(trx, [params.data.exerciseId]);
+        await clearDaySkips(trx, [current.plan_day_id], true);
         await trx.deleteFrom('plan_exercises').where('id', '=', params.data.exerciseId).execute();
         return { type: 'deleted', planId } as const;
       });
@@ -3725,6 +3751,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', set.id)
           .executeTakeFirstOrThrow();
         await detachCancelledLogs(trx, [params.data.exerciseId]);
+        await clearDaySkips(trx, [exercise.plan_day_id], true);
         return { type: 'created', planId, set: saved } as const;
       });
 
@@ -3882,6 +3909,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', set.id)
           .executeTakeFirstOrThrow();
         if (!isDeepStrictEqual({ ...existing, coach_note: saved.coach_note }, saved)) {
+          await clearDaySkips(trx, [exercise.plan_day_id], true);
           await detachCancelledLogs(trx, [existing.plan_exercise_id]);
         }
         return { type: 'updated', planId, set: saved } as const;
@@ -3937,7 +3965,8 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
           .where('id', '=', params.data.setId)
           .executeTakeFirst();
         if (!set) return { type: 'not-found' } as const;
-        if (!(await lockPlanExercise(trx, planId, set.plan_exercise_id))) {
+        const exercise = await lockPlanExercise(trx, planId, set.plan_exercise_id);
+        if (!exercise) {
           return { type: 'not-found' } as const;
         }
         if (await planExerciseHasLogs(trx, set.plan_exercise_id)) {
@@ -3946,6 +3975,7 @@ export function plansRouter(deps: PlansRouterDeps): ExpressRouter {
 
         await assertEditableReferences(trx, req, planId, [set.plan_exercise_id]);
         await assertEditableTargets(trx, req, [set.plan_exercise_id]);
+        await clearDaySkips(trx, [exercise.plan_day_id], true);
         await trx.deleteFrom('plan_sets').where('id', '=', params.data.setId).execute();
         await detachCancelledLogs(trx, [set.plan_exercise_id]);
         return { type: 'deleted', planId } as const;
