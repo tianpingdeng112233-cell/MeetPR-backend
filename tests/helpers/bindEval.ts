@@ -414,6 +414,15 @@ function createSchema(mem: ReturnType<typeof newDb>): void {
   `);
 }
 
+// The overview needs the ledger tables, without the historical plan backfill.
+export function activityLedgerSchema() {
+  const ddl = fs
+    .readFileSync('db/migrations/0041-init-activity-ledger.sql', 'utf8')
+    .split('-- Backfill start')[0];
+  if (!ddl) throw new Error('Missing ledger schema');
+  return ddl + ' COMMIT;';
+}
+
 export async function makeContext(
   logger = pino({ level: 'silent' }),
   configOverride: Partial<Config> = {},
@@ -438,6 +447,7 @@ export async function makeContext(
   );
   mem.public.none(fs.readFileSync('db/migrations/0107-security-assessment-hardening.sql', 'utf8'));
   mem.public.none(fs.readFileSync('db/migrations/0119-single-lift-meet.sql', 'utf8'));
+  mem.public.none(fs.readFileSync('db/migrations/0123-training-one-rm-answers.sql', 'utf8'));
   const { Pool } = mem.adapters.createPg();
   const pool = new Pool();
   const db = createDb(pool);

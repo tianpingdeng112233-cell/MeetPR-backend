@@ -594,6 +594,12 @@ export interface StudentEvaluationVersionsTable {
   saved_at: TimestampColumn;
 }
 
+export interface TrainingOneRmAnswersTable {
+  student_id: string;
+  lift: LiftFamily;
+  answered_at: Date;
+}
+
 export interface MeetResultsTable {
   id: Generated<string>;
   student_id: string;
@@ -1376,6 +1382,7 @@ export interface Database {
   student_onboarding_profiles: StudentOnboardingProfilesTable;
   injury_consent_events: InjuryConsentEventsTable;
   meet_results: MeetResultsTable;
+  training_one_rm_answers: TrainingOneRmAnswersTable;
   meet_result_attempts: MeetResultAttemptsTable;
   body_weight_records: BodyWeightRecordsTable;
   onboarding_uploads: OnboardingUploadsTable;

@@ -3,7 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 
 import type { Database } from '../db/types';
-import { overviewMeetPrompts } from '../handlers/meet-results';
+import { oneRmOverview } from '../handlers/one-rm-suggestions';
 import { buildOverviewAlerts, type OverviewAlertsInput } from '../domain/overview-alerts';
 import { requireRole } from '../middleware/auth';
 import { utcDate, utcDateOnly } from '../utils/date';
@@ -137,16 +137,23 @@ export function coachOverviewAlertsRouter({
       const students = await db
         .selectFrom('users as student')
         .innerJoin('bind_requests as br', 'br.student_id', 'student.id')
-        .select(['student.id', 'student.timezone'])
+        .leftJoin('student_onboarding_profiles as profile', 'profile.user_id', 'student.id')
+        .select([
+          'student.id',
+          'student.timezone',
+          'profile.squat_1rm_kg',
+          'profile.bench_1rm_kg',
+          'profile.deadlift_1rm_kg',
+        ])
         .distinct()
         .where('br.coach_id', '=', coachId)
         .where('br.status', '=', 'accepted')
         .execute();
       const studentIds = students.map((student) => student.id);
-      const meet_prompts = await overviewMeetPrompts(db, studentIds);
+      const oneRm = await oneRmOverview(db, students, now);
       const alerts = (input: OverviewAlertsInput) => ({
         ...buildOverviewAlerts(input),
-        meet_prompts,
+        ...oneRm,
       });
       const empty = {
         now,
