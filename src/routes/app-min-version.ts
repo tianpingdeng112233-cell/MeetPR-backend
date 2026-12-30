@@ -10,8 +10,7 @@ export function appMinVersionRouter(config: Config): Router {
   router.get('/config', (_req, res) => {
     res.json({
       coachSelfSignup: config.COACH_SELF_SIGNUP_ENABLED === true,
-      // An unset flag preserves the legacy payload. Explicit false clears cached opt-ins.
-      studentPhoneAuth: config.STUDENT_PHONE_AUTH_ENABLED,
+      studentPhoneAuth: config.STUDENT_PHONE_AUTH_ENABLED === true,
     });
   });
   router.get('/min-version', (req, res) => {

@@ -54,6 +54,7 @@ export type AuthConfig = MailConfig &
     | 'AUTH_ALLOW_LEGACY_TOKENS'
     | 'NODE_ENV'
     | 'COACH_SELF_SIGNUP_ENABLED'
+    | 'STUDENT_PHONE_AUTH_ENABLED'
     | 'TRIAL_LEDGER_KEY'
     | 'REGISTRATION_ENABLED'
     | 'REGISTRATION_ALLOWLIST'
@@ -351,7 +352,10 @@ export function authRouter(deps: AuthRouterDeps): ExpressRouter {
   router.post(
     '/login',
     route(async (req, res) => {
-      const schema = deps.config.COACH_SELF_SIGNUP_ENABLED ? RoleLoginBodySchema : LoginBodySchema;
+      const schema =
+        deps.config.COACH_SELF_SIGNUP_ENABLED || deps.config.STUDENT_PHONE_AUTH_ENABLED
+          ? RoleLoginBodySchema
+          : LoginBodySchema;
       const body = schema.safeParse(req.body);
       if (!body.success) {
         res.status(400).json(validationEnvelope(body.error));

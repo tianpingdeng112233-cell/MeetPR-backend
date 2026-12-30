@@ -104,7 +104,10 @@ it.each([false, true])(
   'publishes coachSelfSignup=%s and gates applications and new routes',
   async (enabled) => {
     const { api } = setup(enabled);
-    expect((await api.get('/app/config')).body).toEqual({ coachSelfSignup: enabled });
+    expect((await api.get('/app/config')).body).toEqual({
+      coachSelfSignup: enabled,
+      studentPhoneAuth: false,
+    });
     if (enabled) {
       const closed = await api.post('/coach-applications').send({});
       expect([closed.status, closed.body.error]).toEqual([410, 'APPLICATIONS_CLOSED']);

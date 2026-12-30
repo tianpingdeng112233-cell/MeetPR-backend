@@ -11,6 +11,8 @@ import { route } from '../http';
 import { CoachSignupError as PhoneError } from '../../services/coach-signup';
 import {
   type StudentPhoneDeps,
+  type StudentSession,
+  requireStudentSession,
   registerStudent,
   requestStudentOtp,
   verifyStudent,
@@ -58,6 +60,12 @@ function parse<T>(schema: z.ZodType<T>, body: unknown) {
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new PhoneError(422, 'VALIDATION_ERROR');
   return parsed.data;
+}
+
+function studentSession(req: Request): StudentSession {
+  if (!req.user || req.accessTokenIat === undefined)
+    throw new PhoneError(401, 'AUTH_INVALID_TOKEN');
+  return { userId: req.user.id, iat: req.accessTokenIat };
 }
 
 export function studentPhoneRouter(deps: StudentPhoneDeps & { requireAuth: RequestHandler }) {
@@ -133,20 +141,33 @@ export function studentPhoneRouter(deps: StudentPhoneDeps & { requireAuth: Reque
             user.id,
             await bcrypt.hash(password, BCRYPT_COST),
           );
+          await trx
+            .updateTable('password_reset_codes')
+            .set({ used_at: new Date() })
+            .where('user_id', '=', user.id)
+            .where('used_at', 'is', null)
+            .execute();
           return { id: user.id, role: user.role };
         },
       );
       res.status(204).end();
     }),
   );
-  const student = [deps.requireAuth, requireRole(...studentRoles)];
+  const checkSession: RequestHandler = (req, _res, next) => {
+    void requireStudentSession(deps.db, studentSession(req))
+      .then(() => {
+        next();
+      })
+      .catch(next);
+  };
+  const student = [deps.requireAuth, requireRole(...studentRoles), checkSession];
   router.post(
     '/me/phone/sms',
     ...student,
     rateLimit({ ...hourly, limit: 10, keyGenerator: (req) => req.user?.id ?? 'unknown' }),
     route(async (req, res) => {
-      if (!req.user) throw new PhoneError(401, 'AUTH_INVALID_TOKEN');
-      await requestStudentOtp(deps, { ...parse(linkBody, req.body), userId: req.user.id });
+      const { userId } = studentSession(req);
+      await requestStudentOtp(deps, { ...parse(linkBody, req.body), userId });
       res.status(204).end();
     }),
   );
@@ -154,9 +175,8 @@ export function studentPhoneRouter(deps: StudentPhoneDeps & { requireAuth: Reque
     '/me/phone',
     ...student,
     route(async (req, res) => {
-      if (!req.user) throw new PhoneError(401, 'AUTH_INVALID_TOKEN');
       const { phone, code } = parse(verification, req.body);
-      await linkPhone(deps, req.user.id, { phone, code, purpose: 'bind' });
+      await linkPhone(deps, studentSession(req), { phone, code, purpose: 'bind' });
       res.json({ phone });
     }),
   );
@@ -164,9 +184,8 @@ export function studentPhoneRouter(deps: StudentPhoneDeps & { requireAuth: Reque
     '/me/phone',
     ...student,
     route(async (req, res) => {
-      if (!req.user) throw new PhoneError(401, 'AUTH_INVALID_TOKEN');
       const body = parse(changeBody, req.body);
-      await linkPhone(deps, req.user.id, { ...body, purpose: 'change' });
+      await linkPhone(deps, studentSession(req), { ...body, purpose: 'change' });
       res.json({ phone: body.phone });
     }),
   );
@@ -174,8 +193,7 @@ export function studentPhoneRouter(deps: StudentPhoneDeps & { requireAuth: Reque
     '/me/password',
     ...student,
     route(async (req, res) => {
-      if (!req.user) throw new PhoneError(401, 'AUTH_INVALID_TOKEN');
-      await setFirstPassword(deps, req.user.id, parse(passwordBody, req.body).newPassword);
+      await setFirstPassword(deps, studentSession(req), parse(passwordBody, req.body).newPassword);
       res.status(204).end();
     }),
   );

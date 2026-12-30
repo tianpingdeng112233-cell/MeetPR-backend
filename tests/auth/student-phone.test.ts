@@ -1,6 +1,6 @@
 import { migrateStudentPhone, studentPhonePostgres } from '../helpers/studentPhoneMigration';
 import bcrypt from 'bcrypt';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import pino from 'pino';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
@@ -32,6 +32,7 @@ function setup(overrides: NodeJS.ProcessEnv = {}, logger = pino({ level: 'silent
     '0039-multi-device-sessions',
     '0044-add-admin-role',
     '0064-global-identity',
+    '0065-email-channel',
     '0066-add-user-timezone',
     '0107-security-assessment-hardening',
   ])
@@ -114,6 +115,19 @@ it('A2 registers a passwordless student beside a coach, with independent session
   await me(api, coach.body.accessToken).expect(200);
 });
 
+it('selects a same-number coach by role with only student phone auth enabled', async () => {
+  const { api, db } = setup({ COACH_SELF_SIGNUP_ENABLED: 'false' });
+  await db
+    .insertInto('users')
+    .values({ phone, role: 'coach', password_hash: await bcrypt.hash(password, 4) })
+    .execute();
+  await sms(api, 'register').expect(204);
+  await register(api).expect(201);
+  const coach = await api.post('/auth/login').send({ phone, password, role: 'coach' }).expect(200);
+  expect(coach.body.user.role).toBe('coach');
+  await api.post('/auth/login').send({ phone, password, role: 'student' }).expect(401);
+});
+
 function clock() {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-30T04:00:00Z'));
@@ -186,6 +200,37 @@ const linkSms = (api: Api, token: string, purpose: string, number?: string) =>
 const bind = (api: Api, token: string, number = phone) =>
   api.post('/me/phone').auth(token, { type: 'bearer' }).send({ phone: number, code });
 
+it('invalidates only the resetting student’s unused email codes after SMS reset', async () => {
+  const tick = clock();
+  const { api, db } = setup();
+  const owner = await emailStudent(api);
+  const peer = await emailStudent(api, 'peer@example.com');
+  await linkSms(api, owner.token, 'bind', phone).expect(204);
+  await bind(api, owner.token).expect(200);
+  tick();
+  const emailCode = '123456';
+  for (const user of [owner, peer]) {
+    await db
+      .insertInto('password_reset_codes')
+      .values({
+        user_id: user.id,
+        code_hash: createHash('sha256').update(emailCode).digest('hex'),
+        expires_at: new Date(Date.now() + 600000),
+      })
+      .execute();
+  }
+  await sms(api, 'reset').expect(204);
+  await reset(api, randomBytes(16).toString('hex')).expect(204);
+  const emailReset = (email: string) =>
+    api.post('/auth/email/reset').send({
+      email,
+      code: emailCode,
+      newPassword: randomBytes(16).toString('hex'),
+    });
+  await emailReset(owner.email).expect(401, { error: 'AUTH_INVALID_RESET_CODE' });
+  await emailReset(peer.email).expect(204);
+});
+
 it('A5 binds an email student beside a coach, preserving all three login methods', async () => {
   const tick = clock();
   const { api, db, sendOtp } = setup();
@@ -221,6 +266,75 @@ const change = (api: Api, token: string, proof: object) =>
     .put('/me/phone')
     .auth(token, { type: 'bearer' })
     .send({ phone: other, code, ...proof });
+
+it('rejects all four credential routes after reset even when the owner signs in again', async () => {
+  const tick = clock();
+  const { api, sendOtp } = setup();
+  await sms(api, 'register').expect(204);
+  const { body } = await register(api).expect(201);
+  const old = body.accessToken as string;
+  tick();
+  await sms(api, 'reset').expect(204);
+  await reset(api, password).expect(204);
+  const denied = async () => {
+    const error = { error: 'AUTH_INVALID_TOKEN' };
+    await linkSms(api, old, 'change', other).expect(401, error);
+    await bind(api, old, other).expect(401, error);
+    await change(api, old, { password }).expect(401, error);
+    await api
+      .post('/me/password')
+      .auth(old, { type: 'bearer' })
+      .send({ newPassword: password })
+      .expect(401, error);
+    expect(sendOtp).toHaveBeenCalledTimes(2);
+  };
+  await denied();
+  const owner = await api.post('/auth/login').send({ phone, password }).expect(200);
+  await denied();
+  // A revoked device must not exhaust the signed-in owner's SMS allowance.
+  for (let i = 0; i < 9; i++)
+    await linkSms(api, old, 'change', other).expect(401, { error: 'AUTH_INVALID_TOKEN' });
+  await linkSms(api, owner.body.accessToken, 'change', other).expect(204);
+});
+
+it('allows at most five seconds of skew between access issuance and session creation', async () => {
+  clock();
+  const { api, db, sendOtp } = setup();
+  const { id, token } = await emailStudent(api);
+  const shift = (ms: number) =>
+    db
+      .updateTable('sessions')
+      .set({ created_at: new Date(Date.now() + ms) })
+      .where('user_id', '=', id)
+      .execute();
+  await shift(5001);
+  await linkSms(api, token, 'bind', phone).expect(401, { error: 'AUTH_INVALID_TOKEN' });
+  expect(sendOtp).not.toHaveBeenCalled();
+  await shift(5000);
+  await linkSms(api, token, 'bind', phone).expect(204);
+  await bind(api, token).expect(200);
+});
+
+it.each(['before', 'after'])(
+  'allows binding with the access token issued %s session refresh',
+  async (when) => {
+    const tick = clock();
+    const { api } = setup();
+    const { body } = await api
+      .post('/auth/email/register')
+      .send({ email: 'student@example.com', password, role: 'coached_student' })
+      .expect(201);
+    tick();
+    const refreshed = await api
+      .post('/auth/refresh')
+      .send({ refreshToken: body.refreshToken })
+      .expect(200);
+    const token = (when === 'before' ? body : refreshed.body).accessToken as string;
+    await linkSms(api, token, 'bind', phone).expect(204);
+    await bind(api, token).expect(200, { phone });
+  },
+);
+
 it.each([true, false])(
   'A6 changes phone with password_set=%s, preserves session and frees old number',
   async (hasPassword) => {
@@ -244,7 +358,12 @@ it.each([true, false])(
       });
     } else {
       await change(api, token, { password }).expect(422, { error: 'INVALID_OTP' });
-      await change(api, token, { currentCode: '999999' }).expect(422, { error: 'INVALID_OTP' });
+      await change(api, token, { code: '999999', currentCode: code }).expect(422, {
+        error: 'INVALID_OTP',
+      });
+      await change(api, token, { currentCode: '999999' }).expect(422, {
+        error: 'INVALID_CURRENT_OTP',
+      });
     }
     await change(api, token, hasPassword ? { password } : { currentCode: code }).expect(200, {
       phone: other,
@@ -473,6 +592,17 @@ it('A11 redacts malformed, oversized, provider and validation errors and attribu
   for (const secret of [phone, code, password]) expect(output.includes(secret)).toBe(false);
 });
 
+it('rejects disabled registration before sending or reserving a daily slot', async () => {
+  const { api, db, sendOtp } = setup({
+    SELF_SIGNUP_ROLES: 'self_train_student',
+    STUDENT_SMS_DAILY_CAP: '1',
+  });
+  await sms(api, 'register').expect(403, { error: 'AUTH_REGISTRATION_DISABLED' });
+  expect(sendOtp).not.toHaveBeenCalled();
+  expect(await db.selectFrom('student_sms_daily').select('sent').execute()).toEqual([]);
+  await sms(clients(db, { STUDENT_SMS_DAILY_CAP: '1' }).api, 'register').expect(204);
+});
+
 it('A1/A2 enforces production prerequisites, self signup roles and student-only access', async () => {
   const production = { NODE_ENV: 'production', COACH_SELF_SIGNUP_ENABLED: 'false' };
   expect(() => setup({ ...production, SMS_PROVIDER: 'stub' })).toThrow(/SMS_PROVIDER/);
@@ -555,7 +685,7 @@ it('A1 keeps legacy student and coach responses when unset and works without coa
     STUDENT_PHONE_AUTH_ENABLED: undefined,
     COACH_SELF_SIGNUP_ENABLED: 'false',
   });
-  await api.get('/app/config').expect(200, { coachSelfSignup: false });
+  await api.get('/app/config').expect(200, { coachSelfSignup: false, studentPhoneAuth: false });
   const { token } = await emailStudent(api);
   const old = await me(api, token).expect(200);
   expect(old.body.user).not.toHaveProperty('hasPassword');
@@ -580,8 +710,10 @@ it('A8 exhausts old-number attempts independently of the new code', async () => 
   await linkSms(api, token, 'current').expect(204);
   await linkSms(api, token, 'change', other).expect(204);
   for (let i = 0; i < 5; i++)
-    await change(api, token, { currentCode: '999999' }).expect(422, { error: 'INVALID_OTP' });
-  await change(api, token, { currentCode: code }).expect(422, { error: 'INVALID_OTP' });
+    await change(api, token, { currentCode: '999999' }).expect(422, {
+      error: 'INVALID_CURRENT_OTP',
+    });
+  await change(api, token, { currentCode: code }).expect(422, { error: 'INVALID_CURRENT_OTP' });
   tick();
   await linkSms(api, token, 'current').expect(204);
   await change(api, token, { currentCode: code }).expect(200, { phone: other });

@@ -24,6 +24,25 @@ export const studentRoles = ['coached_student', 'self_train_student'] as const;
 type Db = Kysely<Database>;
 type Trx = Transaction<Database>;
 
+export interface StudentSession {
+  userId: string;
+  iat: number;
+}
+
+export async function requireStudentSession(db: Db, { userId, iat }: StudentSession) {
+  // Refresh rotates the JTI but preserves created_at. Allow five seconds of clock skew.
+  const latest = new Date((iat + 5) * 1000);
+  if (!Number.isFinite(latest.getTime())) throw new PhoneError(401, 'AUTH_INVALID_TOKEN');
+  const session = await db
+    .selectFrom('sessions')
+    .select('id')
+    .where('user_id', '=', userId)
+    .where('revoked_at', 'is', null)
+    .where('created_at', '<=', latest)
+    .executeTakeFirst();
+  if (!session) throw new PhoneError(401, 'AUTH_INVALID_TOKEN');
+}
+
 function nonCoachByPhone(db: Db, phone: string) {
   return db
     .selectFrom('users')
@@ -137,7 +156,13 @@ async function notifyDailyQuota(deps: StudentPhoneDeps, day: string, sent: numbe
   }
 }
 
+function requireStudentSignup(deps: CoachSignupDeps) {
+  if (!selfSignupRoles(deps.config).has('coached_student'))
+    throw new PhoneError(403, 'AUTH_REGISTRATION_DISABLED');
+}
+
 export async function requestStudentOtp(deps: StudentPhoneDeps, input: SmsRequest) {
+  if (input.purpose === 'register') requireStudentSignup(deps);
   const { db } = deps;
   const cap = deps.config.STUDENT_SMS_DAILY_CAP ?? 500;
   const { phone } = await smsTarget(db, input);
@@ -188,24 +213,31 @@ type LinkRequest = { phone: string; code: string } & (
   | { purpose: 'bind' }
   | { purpose: 'change'; password?: string | undefined; currentCode?: string | undefined }
 );
-export async function linkPhone(deps: CoachSignupDeps, userId: string, input: LinkRequest) {
+export async function linkPhone(
+  deps: CoachSignupDeps,
+  session: StudentSession,
+  input: LinkRequest,
+) {
+  const { userId } = session;
   const { phone, code, purpose } = input;
   const digest = phoneDigest(deps.config, phone);
-  const success = await deps.db.transaction().execute(async (trx) => {
+  const otpError = await deps.db.transaction().execute(async (trx) => {
     const user = await linkAccount(trx, userId, purpose, true);
+    // Password rotation takes the same user lock before revoking sessions.
+    await requireStudentSession(trx, session);
     const row = await lockOtp(trx, digest);
     await available(trx, phone);
     if (
       row?.account_id !== userId ||
       !(await checkOtp(trx, deps.config, row, phone, `student_${purpose}`, code))
     )
-      return false;
+      return 'INVALID_OTP';
     if (input.purpose === 'change') {
       if (user.password_set) {
         if (!input.password || !(await bcrypt.compare(input.password, user.password_hash)))
           throw new PhoneError(403, 'PASSWORD_MISMATCH');
       } else {
-        if (!user.phone || !input.currentCode) return false;
+        if (!user.phone || !input.currentCode) return 'INVALID_OTP';
         const currentDigest = phoneDigest(deps.config, user.phone);
         const current = await lockOtp(trx, currentDigest);
         if (
@@ -219,7 +251,7 @@ export async function linkPhone(deps: CoachSignupDeps, userId: string, input: Li
             input.currentCode,
           ))
         )
-          return false;
+          return 'INVALID_CURRENT_OTP';
         await consumeOtp(trx, currentDigest);
       }
     }
@@ -234,9 +266,10 @@ export async function linkPhone(deps: CoachSignupDeps, userId: string, input: Li
     if (!updated)
       throw new PhoneError(409, purpose === 'bind' ? 'PHONE_ALREADY_BOUND' : 'PHONE_NOT_BOUND');
     await consumeOtp(trx, digest);
-    return true;
+    return null;
   });
-  if (!success) throw new PhoneError(422, 'INVALID_OTP');
+  // Commit the failed attempt against the right number before reporting it.
+  if (otpError) throw new PhoneError(422, otpError);
 }
 
 interface Student {
@@ -290,8 +323,7 @@ export async function registerStudent<T>(
   timezone: string,
   issue: (trx: Trx, user: Student) => Promise<T>,
 ) {
-  if (!selfSignupRoles(deps.config).has('coached_student'))
-    throw new PhoneError(403, 'AUTH_REGISTRATION_DISABLED');
+  requireStudentSignup(deps);
   const digest = phoneDigest(deps.config, phone);
   const result = await deps.db.transaction().execute(async (trx) => {
     const row = await lockOtp(trx, digest);
@@ -317,18 +349,28 @@ export async function registerStudent<T>(
   return result;
 }
 
-export async function setFirstPassword(deps: CoachSignupDeps, userId: string, password: string) {
-  const user = await deps.db
-    .updateTable('users')
-    .set({
-      password_hash: await bcrypt.hash(password, BCRYPT_COST),
-      password_set: true,
-      updated_at: new Date(),
-    })
-    .where('id', '=', userId)
-    .where('role', 'in', studentRoles)
-    .where('password_set', '=', false)
-    .returning('id')
-    .executeTakeFirst();
-  if (!user) throw new PhoneError(409, 'PASSWORD_ALREADY_SET');
+export async function setFirstPassword(
+  deps: CoachSignupDeps,
+  session: StudentSession,
+  password: string,
+) {
+  const hash = await bcrypt.hash(password, BCRYPT_COST);
+  await deps.db.transaction().execute(async (trx) => {
+    await trx
+      .selectFrom('users')
+      .select('id')
+      .where('id', '=', session.userId)
+      .forUpdate()
+      .executeTakeFirst();
+    await requireStudentSession(trx, session);
+    const user = await trx
+      .updateTable('users')
+      .set({ password_hash: hash, password_set: true, updated_at: new Date() })
+      .where('id', '=', session.userId)
+      .where('role', 'in', studentRoles)
+      .where('password_set', '=', false)
+      .returning('id')
+      .executeTakeFirst();
+    if (!user) throw new PhoneError(409, 'PASSWORD_ALREADY_SET');
+  });
 }

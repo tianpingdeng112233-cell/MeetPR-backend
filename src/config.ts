@@ -141,7 +141,7 @@ export const ConfigSchema = z
     ...AlipayCredentials.partial().shape,
     COACH_SELF_SIGNUP_ENABLED: BooleanEnvSchema.default('false'),
     STUDENT_SMS_DAILY_CAP: z.coerce.number().int().positive().max(2147483647).default(500),
-    STUDENT_PHONE_AUTH_ENABLED: BooleanEnvSchema,
+    STUDENT_PHONE_AUTH_ENABLED: BooleanEnvSchema.default('false'),
     TRIAL_LEDGER_KEY: z.string().optional(),
     COACH_BILLING_ENFORCED: BooleanEnvSchema.default('false'),
     INJURY_CONSENT_ENFORCED: BooleanEnvSchema.default('false'),
@@ -418,6 +418,7 @@ export type Config = Omit<
   | 'SMS_PROVIDER'
   | 'STORAGE_BACKEND'
   | 'STUDENT_SMS_DAILY_CAP'
+  | 'STUDENT_PHONE_AUTH_ENABLED'
   | 'STUDENT_WEEK_DATES_ENABLED'
   | 'COACH_PLAN_SHIFT_ENABLED'
   | 'COACH_SELF_SIGNUP_ENABLED'
@@ -451,6 +452,7 @@ export type Config = Omit<
   COACH_BILLING_ENFORCED?: boolean;
   INJURY_CONSENT_ENFORCED?: boolean;
   STUDENT_SMS_DAILY_CAP?: number;
+  STUDENT_PHONE_AUTH_ENABLED?: boolean;
   STUDENT_WEEK_DATES_ENABLED?: boolean;
   COACH_PLAN_SHIFT_ENABLED?: ParsedConfig['COACH_PLAN_SHIFT_ENABLED'];
   GOOGLE_CLIENT_IDS?: ParsedConfig['GOOGLE_CLIENT_IDS'];

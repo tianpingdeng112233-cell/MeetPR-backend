@@ -76,7 +76,7 @@ spec 124 其余规则照旧：logo、渐变、柔金登录按钮、协议默认�
 | `POST /auth/student/reset-password` | `phone`, `code`, `password` | 204 | 404、422 |
 | `POST /me/phone/sms`（要登录） | `purpose`: `bind`（带 `phone`）\| `change`（带 `phone`）\| `current`（不带，发给账号现在的号码） | 204 | 409 `STUDENT_PHONE_TAKEN`、409 `PHONE_ALREADY_BOUND`（bind 而账号已有号码）、409 `PHONE_NOT_BOUND`（change / current 而账号没号码）、429、502 |
 | `POST /me/phone`（要登录） | `phone`, `code` | 200 `{ phone }` | 同上，422 `INVALID_OTP` |
-| `PUT /me/phone`（要登录） | `phone`, `code`，再加 `password` 或 `currentCode` | 200 `{ phone }` | 403 `PASSWORD_MISMATCH`、409、422 `INVALID_OTP` |
+| `PUT /me/phone`（要登录） | `phone`, `code`，再加 `password` 或 `currentCode` | 200 `{ phone }` | 403 `PASSWORD_MISMATCH`、409、422 `INVALID_OTP`（新号验证码错误）、422 `INVALID_CURRENT_OTP`（旧号验证码错误） |
 | `POST /me/password`（要登录） | `newPassword` | 204 | 409 `PASSWORD_ALREADY_SET` |
 
 - `GET /me` 的 `user` 多 `hasPassword: boolean`。App 遇到缺失当 `true`。
