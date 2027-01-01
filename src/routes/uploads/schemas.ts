@@ -16,7 +16,7 @@ interface KindLimit {
 /** Per-kind upload gates (spec 004 §技术决策). */
 export const KIND_LIMITS: Record<AttachmentKind, KindLimit> = {
   set_video: {
-    maxSizeBytes: 200 * MB,
+    maxSizeBytes: 1000 * MB,
     contentTypes: ['video/mp4', 'video/quicktime'],
   },
   onboarding_video: {
