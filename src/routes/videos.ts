@@ -1,4 +1,5 @@
 import { serializeSetLogWeight } from '../handlers/set-log-serialization';
+import { loadFailureLookup } from '../handlers/set-failure';
 import { catalogName } from '../i18n/copy';
 import { videoRestriction } from '../services/coach-entitlements';
 import { Router, type Router as ExpressRouter } from 'express';
@@ -99,6 +100,10 @@ export function studentVideosRouter(deps: StudentVideosRouterDeps): ExpressRoute
       }
 
       const rows = await query.orderBy('a.created_at', 'desc').limit(WALL_LIMIT).execute();
+      const toFailure = await loadFailureLookup(
+        db,
+        rows.map((row) => row.plan_exercise_id),
+      );
 
       const locked =
         isBondedCoach && !!(await videoRestriction(db, deps.billingEnforced, req.user));
@@ -118,6 +123,7 @@ export function studentVideosRouter(deps: StudentVideosRouterDeps): ExpressRoute
               ? null
               : serializeSetLogWeight(row, req.headers['x-meetpr-caps']).weight_kg,
           reps: row.reps,
+          to_failure: toFailure(row.plan_exercise_id, row.set_index),
           rpe: row.rpe === null ? null : Number(row.rpe).toFixed(1),
           actual_rir: row.actual_rir ?? null,
           coach_rpe: row.coach_rpe === null ? null : Number(row.coach_rpe).toFixed(1),

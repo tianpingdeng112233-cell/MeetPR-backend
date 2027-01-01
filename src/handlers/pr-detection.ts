@@ -184,6 +184,7 @@ export async function detectSetLogPr(
       'p.coach_id as plan_coach_id',
     ])
     .where('sl.id', '=', setLogId)
+    .where('sl.reps', '>=', 1)
     .where('sl.student_id', '=', studentId)
     .executeTakeFirst();
   if (trigger?.weight_kg == null || trigger.assumed) return null;
@@ -221,6 +222,7 @@ export async function detectSetLogPr(
     ])
     .where('sl.student_id', '=', studentId)
     .where('sl.id', '!=', setLogId)
+    .where('sl.reps', '>=', 1)
     .where('sl.weight_kg', 'is not', null)
     .where('sl.filled_by', 'is', null)
     // Imported-history rows (assumed=true) never trigger a PR themselves (see

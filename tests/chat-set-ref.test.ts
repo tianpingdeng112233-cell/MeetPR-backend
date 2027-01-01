@@ -2,6 +2,7 @@ import { createContentFilter } from '../src/services/content-filter';
 import type { Request, Response } from 'express';
 import pino from 'pino';
 import { request } from './helpers/inMemoryRequest';
+import { supertestApp } from './helpers/supertest';
 import { describe, expect, it } from 'vitest';
 
 import { formatSetRefFirstLine, type SetRefV1 } from '../src/domain/set-ref';
@@ -184,6 +185,21 @@ async function requestConversationsRouter(
 }
 
 describe('POST /conversations/:id/messages set_ref', () => {
+  it('accepts null reps with ×- in the logged set snapshot', async () => {
+    const ctx = await makeContext();
+    await chooseCanonicalCoach(ctx);
+    const conversation = await createConversation(ctx);
+    const log = await createSetLog(ctx);
+    const snapshot = setRef(log.id, { reps: null });
+    const body = '[训练分享] 低杠位深蹲 第1组 100kg×- @RPE8.5 (2026-07-27)';
+    const sent = await supertestApp(ctx.app)
+      .post(`/conversations/${conversation.id}/messages`)
+      .set(auth(ctx.traineeToken))
+      .send({ kind: 'text', body, set_ref: snapshot, client_id: 'set-ref-no-reps' })
+      .expect(201);
+    expect(sent.body.message).toMatchObject({ body, set_ref: snapshot });
+  });
+
   it('stores the frozen snapshot/body verbatim and enforces student-only direction', async () => {
     const ctx = await makeContext();
     await chooseCanonicalCoach(ctx);

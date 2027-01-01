@@ -42,6 +42,19 @@ function series(squatPoints: { date: string; value: string }[] = []): E1RMSeries
 }
 
 describe('buildTrackingDaily', () => {
+  it('keeps a completed zero-rep set out of rep buckets, volume and e1RM', () => {
+    const logs = [log({ reps: 0 })];
+    const end = '2026-06-29';
+    const estimates = buildE1RMSeries(logs, ONBOARDING, end);
+    expect(estimates.squat.points).toEqual([]);
+    expect(buildTrackingAggregates(logs, estimates, end).rep_distribution.squat).toEqual(
+      Array.from({ length: 8 }, (_, i) => ({ reps: i + 1, count: 0 })),
+    );
+    expect(buildTrackingDaily(logs, ONBOARDING, end).squat).toMatchObject([
+      { e1rm: null, volume_real_kg: '0.00', rep_buckets: [0, 0, 0, 0, 0, 0, 0, 0] },
+    ]);
+  });
+
   it.each(['hold', 'silent', null] as const)(
     'counts a backfill with filled_by=%s without real RPE',
     (filled_by) => {
@@ -60,7 +73,7 @@ describe('buildTrackingDaily', () => {
           rpe_sum_real: '0.00',
           rpe_count_real: 0,
           top_real: null,
-          top_backfilled: { weight_kg: '100.00', reps: 1, intensity: '100.0' },
+          top_backfilled: { weight_kg: '100.00', reps: 1, to_failure: false, intensity: '100.0' },
           intensity_buckets: { lt70: 0, b70_80: 0, b80_90: 0, gte90: 1 },
           rep_buckets: [1, 0, 0, 0, 0, 0, 0, 0],
         },
@@ -89,8 +102,8 @@ describe('buildTrackingDaily', () => {
         volume_backfilled_kg: '370.51',
         rpe_sum_real: '17.50',
         rpe_count_real: 2,
-        top_real: { weight_kg: '97.25', reps: 1, intensity: '97.3' },
-        top_backfilled: { weight_kg: '150.25', reps: 2, intensity: '150.3' },
+        top_real: { weight_kg: '97.25', reps: 1, to_failure: false, intensity: '97.3' },
+        top_backfilled: { weight_kg: '150.25', reps: 2, to_failure: false, intensity: '150.3' },
         intensity_buckets: { lt70: 0, b70_80: 2, b80_90: 0, gte90: 3 },
         rep_buckets: [3, 1, 1, 0, 0, 0, 0, 0],
       },

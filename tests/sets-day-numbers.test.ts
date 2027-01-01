@@ -200,6 +200,7 @@ describe('student set history', () => {
       set_index: 1,
       weight_kg: '100.00',
       reps: 5,
+      to_failure: false,
       rpe: null,
       actual_rir: null,
       coach_rpe: null,
