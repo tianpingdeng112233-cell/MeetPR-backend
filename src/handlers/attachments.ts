@@ -34,7 +34,7 @@ export function serializeAttachment(row: AttachmentRow): AttachmentWire {
     ...(row.kind === 'set_video' ? { duration_seconds: null } : {}),
     oss_key: row.oss_key,
     content_type: row.content_type,
-    // BIGINT arrives as string from node-pg; caps (<= 200 MB) keep Number() exact.
+    // BIGINT arrives as string from node-pg; caps (<= 1000 MB) keep Number() exact.
     size_bytes: Number(row.size_bytes),
     filename: row.filename,
     set_log_id: row.set_log_id,

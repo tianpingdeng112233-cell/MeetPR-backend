@@ -38,7 +38,7 @@ Upstream backend: [001-auth](../001-auth/SPEC.md)(JWT requireAuth 复用)+ [003-
 
   | kind               | content_type 白名单                        | size 上限 |
   | ------------------ | ------------------------------------------ | --------- |
-  | `set_video`        | `video/mp4` `video/quicktime`              | 200 MB    |
+  | `set_video`        | `video/mp4` `video/quicktime`              | 1000 MB（[spec 112](../112-set-video-1000mb/SPEC.md)） |
   | `onboarding_video` | `video/mp4` `video/quicktime`              | 200 MB    |
   | `onboarding_doc`   | `image/png` `image/jpeg` `application/pdf` | 20 MB     |
 

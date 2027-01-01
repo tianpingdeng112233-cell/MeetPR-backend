@@ -128,6 +128,40 @@ describe('POST /uploads/:attachmentId/complete', () => {
     expect(row.oss_upload_id).toBe('fake-upload-1');
   });
 
+  it('marks a 1000 MB set_video ready and lists its exact byte count after HEAD verification', async () => {
+    const sizeBytes = 1_048_576_000;
+    const ctx = await makeUploadsContext({ headObjectResult: sizeBytes });
+    const initiated = await initiateUpload(ctx, ctx.traineeToken, {
+      size_bytes: sizeBytes,
+      part_count: 200,
+    });
+    expect(initiated.status).toBe(201);
+    const id = initiated.body.attachment_id as string;
+
+    const completed = await request(ctx.app)
+      .post(`/uploads/${id}/complete`)
+      .set(auth(ctx.traineeToken))
+      .send({
+        parts: Array.from({ length: 200 }, (_, index) => ({
+          part_number: index + 1,
+          etag: `etag-${String(index + 1)}`,
+        })),
+      });
+    expect(completed.status).toBe(200);
+    expect(completed.body).toMatchObject({
+      id,
+      status: 'ready',
+      size_bytes: sizeBytes,
+      actual_size_bytes: sizeBytes,
+    });
+
+    const wall = await request(ctx.app)
+      .get(`/students/${ids.trainee}/videos`)
+      .set(auth(ctx.coachToken));
+    expect(wall.status).toBe(200);
+    expect(wall.body.videos).toMatchObject([{ id, size_bytes: sizeBytes }]);
+  });
+
   it('returns 404 for non-owner and unknown attachments', async () => {
     const ctx = await makeUploadsContext();
     const attachmentId = await initiatedAttachmentId(ctx, ctx.traineeToken);

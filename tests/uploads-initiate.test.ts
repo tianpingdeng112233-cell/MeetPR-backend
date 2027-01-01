@@ -185,32 +185,46 @@ describe('POST /uploads/initiate', () => {
     expect(ctx.oss.calls.initiate).toHaveLength(0);
   });
 
-  it('enforces per-kind size caps at the exact boundary', async () => {
+  it('returns 200 part URLs for a 1000 MB set_video', async () => {
     const ctx = await makeUploadsContext();
 
-    const videoAtCap = await initiateUpload(ctx, ctx.traineeToken, {
-      size_bytes: 200 * MB,
-    });
-    const videoOverCap = await initiateUpload(ctx, ctx.traineeToken, {
-      size_bytes: 200 * MB + 1,
-    });
-    const docAtCap = await initiateUpload(ctx, ctx.traineeToken, {
-      kind: 'onboarding_doc',
-      content_type: 'image/jpeg',
-      size_bytes: 20 * MB,
-    });
-    const docOverCap = await initiateUpload(ctx, ctx.traineeToken, {
-      kind: 'onboarding_doc',
-      content_type: 'image/jpeg',
-      size_bytes: 20 * MB + 1,
+    const res = await initiateUpload(ctx, ctx.traineeToken, {
+      size_bytes: 1000 * MB,
+      part_count: 200,
     });
 
-    expect(videoAtCap.status).toBe(201);
-    expect(videoOverCap.status).toBe(400);
-    expect(videoOverCap.body.error).toBe('UPLOAD_TOO_LARGE');
-    expect(docAtCap.status).toBe(201);
-    expect(docOverCap.status).toBe(400);
-    expect(docOverCap.body.error).toBe('UPLOAD_TOO_LARGE');
+    expect(res.status).toBe(201);
+    expect(res.body.part_urls).toEqual(
+      Array.from({ length: 200 }, (_, index) => ({
+        part_number: index + 1,
+        url: expect.any(String),
+      })),
+    );
+  });
+
+  it('still accepts a 200 MB set_video from older clients', async () => {
+    const ctx = await makeUploadsContext();
+    const res = await initiateUpload(ctx, ctx.traineeToken, { size_bytes: 200 * MB });
+    expect(res.status).toBe(201);
+  });
+
+  it.each([
+    ['set_video', 'video/mp4', 1000 * MB],
+    ['onboarding_video', 'video/mp4', 200 * MB],
+    ['chat_video', 'video/mp4', 200 * MB],
+    ['onboarding_doc', 'image/jpeg', 20 * MB],
+    ['chat_image', 'image/jpeg', 10 * MB],
+  ] as const)('enforces the exact size cap for %s', async (kind, content_type, cap) => {
+    const ctx = await makeUploadsContext();
+    const upload = (size_bytes: number) =>
+      initiateUpload(ctx, ctx.traineeToken, { kind, content_type, size_bytes });
+
+    const atCap = await upload(cap);
+    const overCap = await upload(cap + 1);
+
+    expect(overCap.status).toBe(400);
+    expect(overCap.body).toEqual({ error: 'UPLOAD_TOO_LARGE', kind, max_size_bytes: cap });
+    expect(atCap.status).toBe(201);
   });
 
   it('validates part_count bounds and body shape', async () => {
