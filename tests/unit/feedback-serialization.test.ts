@@ -24,6 +24,7 @@ const row = {
   video_set_index: 0,
   video_weight_kg: '120',
   video_reps: 5,
+  video_to_failure: false,
   video_rpe: '8',
   video_logged_at: new Date('2026-11-06T11:00:00Z'),
 };

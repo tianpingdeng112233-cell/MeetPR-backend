@@ -62,6 +62,7 @@ export async function fetchWeightSuggestions(
     .orderBy('set_number', 'asc')
     .execute();
   const targets = sets.flatMap((set) => {
+    if (set.set_type === 'failed') return [];
     const rpe = targetRpe(set);
     const exercise = exercises.find((candidate) => candidate.id === set.plan_exercise_id);
     return rpe === null || !exercise ? [] : [{ set, rpe, exercise }];

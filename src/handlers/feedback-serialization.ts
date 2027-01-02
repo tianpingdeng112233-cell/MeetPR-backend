@@ -36,6 +36,7 @@ export interface FeedbackVideoResponse extends VideoPreview {
   set_index: number | null;
   weight_kg: string | null;
   reps: number | null;
+  to_failure: boolean;
   /** Set RPE on the 0.5 scale as a decimal string ("8.5"); null when unrated. */
   rpe: string | null;
   logged_at: string | null;
@@ -54,6 +55,7 @@ export interface FeedbackVideoMetadataRow {
   video_set_index: number | null;
   video_weight_kg: string | null;
   video_reps: number | null;
+  video_to_failure: boolean;
   video_rpe: string | null;
   video_logged_at: Date | null;
 }
@@ -99,6 +101,7 @@ export async function toFeedbackWithVideo(
                 ? null
                 : serializeSetLogWeight({ weight_kg: row.video_weight_kg }, caps).weight_kg,
             reps: row.video_reps,
+            to_failure: row.video_to_failure,
             rpe: row.video_rpe === null ? null : Number(row.video_rpe).toFixed(1),
             logged_at: row.video_logged_at === null ? null : timestamp(row.video_logged_at),
           },

@@ -2,6 +2,7 @@ import { sql, type Kysely, type Selectable } from 'kysely';
 
 import type { Database, SetLogsTable, UserRole } from '../db/types';
 import { dateOnly, timestamp } from './serialization';
+import { loadFailureLookup } from './set-failure';
 
 type SetLogRow = Selectable<SetLogsTable>;
 const setLogColumns = [
@@ -40,6 +41,7 @@ export interface SetLogResponse {
   set_index: number;
   weight_kg: string | null;
   reps: number;
+  to_failure: boolean;
   rpe: string | null;
   actual_rir: number | null;
   coach_rpe: string | null;
@@ -53,8 +55,12 @@ export interface SetLogResponse {
   logged_at: string;
 }
 
-export function toSetLog(row: SerializableSetLogRow): SetLogResponse {
-  return {
+async function setLogSerializer(db: Kysely<Database>, rows: SerializableSetLogRow[]) {
+  const toFailure = await loadFailureLookup(
+    db,
+    rows.map((row) => row.plan_exercise_id),
+  );
+  return (row: SerializableSetLogRow): SetLogResponse => ({
     id: row.id,
     student_id: row.student_id,
     plan_exercise_id: row.plan_exercise_id,
@@ -63,6 +69,7 @@ export function toSetLog(row: SerializableSetLogRow): SetLogResponse {
     set_index: row.set_index,
     weight_kg: row.weight_kg === null ? null : Number(row.weight_kg).toFixed(2),
     reps: row.reps,
+    to_failure: !row.is_warmup && toFailure(row.plan_exercise_id, row.set_index),
     rpe: row.rpe == null ? null : Number(row.rpe).toFixed(1),
     actual_rir: row.actual_rir ?? null,
     coach_rpe: row.coach_rpe == null ? null : Number(row.coach_rpe).toFixed(1),
@@ -74,7 +81,7 @@ export function toSetLog(row: SerializableSetLogRow): SetLogResponse {
     is_warmup: row.is_warmup,
     logged_date: dateOnly(row.logged_date),
     logged_at: timestamp(row.logged_at),
-  };
+  });
 }
 
 export type SetLogScope = 'plan' | 'all';
@@ -162,6 +169,7 @@ async function fetchStudentHistory(
     .orderBy('set_logs.logged_date', 'desc')
     .orderBy('set_logs.logged_at', 'desc')
     .execute();
+  const toSetLog = await setLogSerializer(db, rows);
   return rows.map((row) => ({
     ...toSetLog(row),
     ready_video_id: row.ready_video_id,
@@ -184,7 +192,7 @@ export async function fetchOwnSetLogs(
   }
   const base = db.selectFrom('set_logs').selectAll().where('student_id', '=', studentId);
 
-  // scope=plan reproduces the pre-0031 visible set byte-for-byte: plan-linked
+  // scope=plan preserves the pre-0031 visible set: plan-linked
   // rows only. Deployed builds decode plan_exercise_id
   // as a non-optional UUID, so null rows (adhoc/orphaned) must stay out of
   // their responses. Both scopes use the student's gym-day logged_date so
@@ -222,6 +230,7 @@ export async function fetchOwnSetLogs(
     .execute();
   const latest = new Map<string, string>();
   for (const row of videos) if (!latest.has(row.log)) latest.set(row.log, row.video);
+  const toSetLog = await setLogSerializer(db, rows);
   return rows.map((row) => ({ ...toSetLog(row), ready_video_id: latest.get(row.id) ?? null }));
 }
 
@@ -269,6 +278,7 @@ export async function fetchCoachSetLogs(
     .orderBy('sl.logged_at', 'desc')
     .execute();
 
+  const toSetLog = await setLogSerializer(db, rows);
   if (scope === 'plan') return rows.map(toSetLog);
 
   const added = await db

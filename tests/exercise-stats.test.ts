@@ -807,12 +807,14 @@ describe('GET /coach/students/:id/exercise-stats', () => {
         weight_kg: '110.00',
         logged_at: atTenUtc(daysFromToday(-2)).toISOString(),
         source: 'logged',
+        to_failure: false,
       },
       {
         reps: 5,
         weight_kg: '100.00',
         logged_at: atTenUtc(daysFromToday(-22)).toISOString(),
         source: 'imported',
+        to_failure: false,
       },
     ]);
     expect(response.body.recent_sessions).toHaveLength(3);
@@ -1082,6 +1084,7 @@ describe('spec 051 exercise history detail', () => {
     withoutFill(entries).map(({ planned_sets: _planned, ...rest }) => rest);
 
   const expectedSet = (setIndex: number, videoId: string | null = null) => ({
+    to_failure: false,
     actual_rir: null,
     set_index: setIndex,
     weight_kg: '100.00',
@@ -1306,6 +1309,7 @@ describe('spec 051 exercise history detail', () => {
           weight_kg: '100.00',
           logged_at: '2026-10-16T10:00:00.000Z',
           source: 'imported',
+          to_failure: false,
         },
       ],
       recent_sessions: [{ date: '2026-10-16', sets: [{ ...expectedSet(0), assumed: true }] }],

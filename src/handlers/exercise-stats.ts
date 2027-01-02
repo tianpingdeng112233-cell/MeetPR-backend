@@ -1,4 +1,5 @@
 import { approvedDayIds } from './day-skips';
+import { isToFailure, loadFailureLookup } from './set-failure';
 import { serializeSetLogWeight } from './set-log-serialization';
 import { sql, type Kysely } from 'kysely';
 
@@ -24,7 +25,7 @@ export const EXERCISE_STATS_LIMITS = {
   overviewWindowDays: 90,
 } as const;
 
-type ScopedLog = Awaited<ReturnType<typeof fetchScopedLogs>>[number];
+type ScopedLog = Awaited<ReturnType<typeof fetchScopedLogs>>[number] & { to_failure: boolean };
 
 export type E1RMTrend = 'up' | 'flat' | 'down' | 'new';
 
@@ -82,6 +83,7 @@ export type RepDistribution = Record<LiftFamily, RepDistributionBucket[]>;
 interface TopSet {
   weight_kg: string;
   reps: number;
+  to_failure: boolean;
   intensity: string | null;
 }
 
@@ -130,6 +132,7 @@ export interface ExerciseStatsOverviewResponse {
 }
 
 export interface ExerciseStatsAggregationLog {
+  to_failure?: boolean;
   main_lift_family: LiftFamily | null;
   is_competition_lift: boolean;
   competition_stance: CompetitionStance | null;
@@ -572,8 +575,10 @@ function trackingDay(
     const volume = Math.round(weightKg * 100) * log.reps;
     const intensity = denominator === null ? null : (weightKg / denominator) * 100;
     if (intensity !== null) addIntensityBucket(intensityBuckets, intensity);
-    const index = Math.max(1, Math.min(8, log.reps)) - 1;
-    repBuckets[index] = (repBuckets[index] ?? 0) + 1;
+    if (log.reps >= 1) {
+      const index = Math.min(8, log.reps) - 1;
+      repBuckets[index] = (repBuckets[index] ?? 0) + 1;
+    }
 
     if (log.assumed) {
       backfilledVolume += volume;
@@ -590,6 +595,7 @@ function trackingDay(
       const set = {
         weight_kg: weightKg.toFixed(2),
         reps: log.reps,
+        to_failure: log.to_failure ?? false,
         intensity: intensity?.toFixed(1) ?? null,
       };
       if (log.assumed) topBackfilled = set;
@@ -672,13 +678,21 @@ export async function fetchExerciseStatsOverview(
   studentId: string,
   locale?: PreferredLocale,
 ): Promise<ExerciseStatsOverviewResponse> {
-  const [logs, onboarding, planDates, timezone] = await Promise.all([
+  const [rows, onboarding, planDates, timezone] = await Promise.all([
     fetchScopedLogs(db, coachId, studentId),
     onboardingSnapshot(db, studentId),
     recentPlanDates(db, coachId, studentId),
     studentTimezone(db, studentId),
   ]);
 
+  const toFailure = await loadFailureLookup(
+    db,
+    rows.map((row) => row.plan_exercise_id),
+  );
+  const logs = rows.map((row) => ({
+    ...row,
+    to_failure: toFailure(row.plan_exercise_id, row.set_index),
+  }));
   const byExercise = new Map<
     string,
     { name: string; dates: Set<string>; lastLoggedAt: Date | string }
@@ -773,6 +787,7 @@ function repPrs(logs: ScopedLog[]) {
   for (const log of logs) {
     if (
       log.filled_by !== null ||
+      log.reps < 1 ||
       log.weight_kg === null ||
       !log.completed ||
       log.failed ||
@@ -788,6 +803,7 @@ function repPrs(logs: ScopedLog[]) {
     .sort(([left], [right]) => left - right)
     .map(([reps, log]) => ({
       reps,
+      to_failure: log.to_failure,
       weight_kg: Number(log.weight_kg).toFixed(2),
       logged_at: timestamp(log.logged_at),
       source: log.assumed ? ('imported' as const) : ('logged' as const),
@@ -836,6 +852,7 @@ function sessionSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: st
         set_index: log.set_index,
         weight_kg: serializeSetLogWeight(log, caps).weight_kg,
         reps: log.reps,
+        to_failure: log.to_failure,
         rpe: log.rpe === null ? null : Number(log.rpe).toFixed(1),
         actual_rir: log.actual_rir ?? null,
         completed: log.completed,
@@ -859,7 +876,7 @@ function blockSets(logs: ScopedLog[], videoIds: Map<string, string>, caps?: stri
 interface PlanExercisePlan {
   row_key?: string;
   dayCompleted: boolean;
-  prescribed: { sets: number; reps: number | null } | null;
+  prescribed: { sets: number; reps: number | null; to_failure?: true } | null;
   planned_sets: PlanSetResponse[];
   /** Training-day order, then the block's position inside the day (spec 080 §1). */
   order: [number, number, number, number, string];
@@ -917,6 +934,11 @@ async function planExercisePlans(db: Kysely<Database>, planExerciseIds: string[]
       if (plan.prescribed.reps !== set.target_reps) plan.prescribed.reps = null;
     } else {
       plan.prescribed = { sets: 1, reps: set.target_reps };
+    }
+  }
+  for (const plan of plans.values()) {
+    if (plan.prescribed && plan.planned_sets.every((set) => set.set_type === 'failed')) {
+      plan.prescribed.to_failure = true;
     }
   }
   return plans;
@@ -1012,7 +1034,7 @@ export async function fetchExerciseStatsDetail(
   caps?: string | string[],
   version = 1,
 ) {
-  const [logs, onboarding, exercise] = await Promise.all([
+  const [rows, onboarding, exercise] = await Promise.all([
     fetchScopedLogs(db, coachId, studentId, exerciseId),
     onboardingSnapshot(db, studentId),
     db
@@ -1032,7 +1054,7 @@ export async function fetchExerciseStatsDetail(
       .where('e.id', '=', exerciseId)
       .executeTakeFirst(),
   ]);
-  const logIds = logs.map((log) => log.id);
+  const logIds = rows.map((log) => log.id);
   const videoRows =
     logIds.length === 0
       ? []
@@ -1054,9 +1076,13 @@ export async function fetchExerciseStatsDetail(
   }
   const plans = await planExercisePlans(
     db,
-    [...new Set(logs.map((log) => log.plan_exercise_id))],
+    [...new Set(rows.map((log) => log.plan_exercise_id))],
     version,
   );
+  const logs = rows.map((log) => ({
+    ...log,
+    to_failure: isToFailure(plans.get(log.plan_exercise_id)?.planned_sets, log.set_index),
+  }));
   // A missed set is meaningful once the day is complete. Drop cancellations before counting visits.
   const historyLogs = logs.filter(
     (log) =>
